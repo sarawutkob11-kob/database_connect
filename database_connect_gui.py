@@ -533,19 +533,36 @@ def _target_summary_text(
     return main_text, sub_text
 
 
+def _belongs_to_profile(item: Any, profile_name: str) -> bool:
+    """True when `item` is a dict whose "profile" equals `profile_name` exactly
+    (no strip / case folding). Shared by the Job and Script Group filters of
+    delete_profile and _delete_profile_jobs_and_groups."""
+    return isinstance(item, dict) and item.get("profile") == profile_name
+
+
 def _quote_identifier_if_needed(name: Any, db_type: str) -> str:
-    """Oracle / PostgreSQL (and other non-MySQL / non-SQL Server types): quote with
-    "..." only when the dialect requires it (upper case, special chars, leading
-    digit, reserved word) - SQLAlchemy identifier_preparer.quote."""
+    """Quote with "..." only when the dialect requires it (upper case, special
+    chars, leading digit, reserved word) - SQLAlchemy identifier_preparer.quote.
+
+    Oracle uses OracleDialect rules, PostgreSQL uses PGDialect rules; any other
+    db_type falls back to PGDialect rules (double quotes, never backtick /
+    bracket)."""
     if db_type == "Oracle":
         from sqlalchemy.dialects.oracle.base import OracleDialect as dialect_cls
+    elif db_type == "PostgreSQL":
+        from sqlalchemy.dialects.postgresql.base import PGDialect as dialect_cls
     else:
+        # Intentional fallback: apply PostgreSQL quoting rules to unknown
+        # db_type values, and to MySQL / SQL Server when called directly.
         from sqlalchemy.dialects.postgresql.base import PGDialect as dialect_cls
     return dialect_cls().identifier_preparer.quote(str(name))
 
 
 def _tables_select_sql(db_type: str, database: Any, schema: Any, table: Any) -> str:
-    """SELECT * for a row (Database, Schema, Table) of the Tables window."""
+    """SELECT * for a row (Database, Schema, Table) of the Tables window.
+    SQL Server: [db].[schema].[table]; MySQL: `schema`.`table`;
+    PostgreSQL / Oracle: schema.table quoted only when needed; any other
+    db_type falls back to PostgreSQL rules on purpose."""
     if db_type == "Microsoft SQL Server":
         parts = (str(database), str(schema), str(table))
         return "SELECT * FROM " + ".".join(
@@ -556,9 +573,16 @@ def _tables_select_sql(db_type: str, database: Any, schema: Any, table: Any) -> 
         return "SELECT * FROM " + ".".join(
             "`" + part.replace("`", "``") + "`" for part in parts
         )
+    if db_type == "PostgreSQL":
+        quote_rules = "PostgreSQL"
+    elif db_type == "Oracle":
+        quote_rules = "Oracle"
+    else:
+        # Fallback: unknown db_type intentionally uses PostgreSQL quoting rules.
+        quote_rules = "PostgreSQL"
     return (
-        f"SELECT * FROM {_quote_identifier_if_needed(schema, db_type)}"
-        f".{_quote_identifier_if_needed(table, db_type)}"
+        f"SELECT * FROM {_quote_identifier_if_needed(schema, quote_rules)}"
+        f".{_quote_identifier_if_needed(table, quote_rules)}"
     )
 
 
@@ -11955,11 +11979,11 @@ class DatabaseConnectorGUI:
 
         profile_jobs = [
             job for job in getattr(self, "saved_jobs", [])
-            if isinstance(job, dict) and job.get("profile") == profile_name
+            if _belongs_to_profile(job, profile_name)
         ]
         profile_groups = [
             group for group in self._ensure_script_groups_loaded()
-            if isinstance(group, dict) and group.get("profile") == profile_name
+            if _belongs_to_profile(group, profile_name)
         ]
         delete_owned = False
         if not profile_jobs and not profile_groups:
@@ -12004,13 +12028,12 @@ class DatabaseConnectorGUI:
 
     def _delete_profile_jobs_and_groups(self, profile_name: str) -> List[str]:
         """After the profile itself was saved as deleted: remove its jobs, then its
-        Script Groups. A failed save rolls back that step and skips the next.
+        Script Groups. A job / Script Group belongs to the profile when
+        _belongs_to_profile(item, profile_name) is True. A failed save rolls
+        back that step and skips the next.
         Returns warning lines for the user (empty = all removed)."""
         jobs = getattr(self, "saved_jobs", [])
-        removed_jobs = [
-            job for job in jobs
-            if isinstance(job, dict) and job.get("profile") == profile_name
-        ]
+        removed_jobs = [job for job in jobs if _belongs_to_profile(job, profile_name)]
         if removed_jobs:
             jobs_before = list(jobs)
             removed_ids = {id(job) for job in removed_jobs}
@@ -12029,7 +12052,7 @@ class DatabaseConnectorGUI:
         groups_before = list(groups)
         groups[:] = [
             group for group in groups
-            if not (isinstance(group, dict) and group.get("profile") == profile_name)
+            if not _belongs_to_profile(group, profile_name)
         ]
         if len(groups) == len(groups_before):
             return []
