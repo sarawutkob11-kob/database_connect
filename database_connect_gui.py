@@ -8404,10 +8404,24 @@ class DatabaseConnectorGUI:
         self._stop_event.clear()
         self._log_run_context(target)
 
+    def _current_stop_lines(self) -> List[str]:
+        """Stop lines of the current run, or [] when there are none yet.
+
+        Read only: never creates self._stop_lines (a bare __new__ stub stays
+        without it until Stop is pressed)."""
+        return self._stop_lines if hasattr(self, "_stop_lines") else []
+
+    def _add_stop_line(self, line: str) -> None:
+        """Append one Stop line to the current run; creates the list on a bare
+        __new__ stub (the only place that may create it besides the resets)."""
+        if not hasattr(self, "_stop_lines"):
+            self._stop_lines = []
+        self._stop_lines.append(line)
+
     def _replay_stop_lines(self) -> None:
         """Write the Stop lines of the current run again (Logs were just cleared
         at the end of the run). Not written to the run log: it already has them."""
-        lines = getattr(self, "_stop_lines", None)
+        lines = self._current_stop_lines()
         if not lines:
             return
         insert = getattr(self, "_results_text_raw_insert", None) or self.results_text.insert
@@ -8416,7 +8430,11 @@ class DatabaseConnectorGUI:
 
     def _clear_results_keep_stop_lines(self) -> None:
         """End of a Job / SQL Editor / Tables run: clear Execution Logs, then put
-        back this run's Stop lines first (R16-Q-2)."""
+        back this run's Stop lines first (R16-Q-2).
+
+        Call it only when a run that started through _start_stoppable_run or
+        list_tables ends (those reset _stop_lines). Called anywhere else, it puts
+        back the Stop lines of an older run."""
         self.results_text.delete("1.0", tk.END)
         self._replay_stop_lines()
 
@@ -8539,7 +8557,7 @@ class DatabaseConnectorGUI:
                 "This database driver cannot cancel a running query, so the current one finishes first.\n"
             )
         self.results_text.insert(tk.END, msg)
-        self.__dict__.setdefault("_stop_lines", []).append(msg)
+        self._add_stop_line(msg)
         self.results_text.see(tk.END)
 
     def _register_stop_button(self, button):
