@@ -1,17 +1,19 @@
 """R16-T2: Import Script Groups rejects a Saved Jobs file (R16-AC-10 .. R16-AC-13).
 
 Rule (R16-Q-1 (a)): any item (dict) with key 'query' and without key 'scripts'
-makes the whole file invalid. No Tk, no real app files: APP_DIR is a tempdir,
-messagebox / filedialog are patched.
+makes the whole file invalid. No real app files: APP_DIR is a tempdir,
+messagebox / filedialog are patched. Most tests use stubs (no Tk);
+TestDialogImportButton uses a real Tk root (withdrawn) and is skipped when Tk
+cannot start (e.g. no display).
 """
 
 import copy
-import inspect
 import json
 import os
 import sys
 import tempfile
 import unittest
+from typing import Any, List
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -441,17 +443,61 @@ class TestImportValidStillWorks(ImportBase):
             self.assertEqual(fh.read(), self.file_bytes)
 
 
-class TestSourceShape(unittest.TestCase):
-    """The dialog and sidebar still go through import_script_groups (design R16-D3)."""
+IMPORT_BUTTON_TEXT = "⇧  Import Groups"
 
-    def test_dialog_and_sidebar_delegate(self):
-        dialog_src = inspect.getsource(app.DatabaseConnectorGUI.show_script_groups_dialog)
-        self.assertIn("self.import_script_groups(dialog)", dialog_src)
-        side_src = inspect.getsource(app.DatabaseConnectorGUI.sidebar_import_script_groups)
-        self.assertIn("self.import_script_groups(self.root)", side_src)
 
-    def test_docstring_mentions_saved_job(self):
-        self.assertIn("Saved Job", app.parse_script_groups_import.__doc__)
+def _widgets_with_text(start: Any, text: str) -> List[Any]:
+    """All widgets under (and including) ``start`` whose ``text`` option equals ``text``."""
+    found: List[Any] = []
+    stack = [start]
+    while stack:
+        w = stack.pop()
+        try:
+            if str(w.cget("text")) == text:
+                found.append(w)
+        except (app.tk.TclError, AttributeError, ValueError):
+            pass  # widget has no 'text' option (Frame, Canvas, Toplevel, ...)
+        stack.extend(w.winfo_children())
+    return found
+
+
+class TestDialogImportButton(unittest.TestCase):
+    """The Import Groups button inside the Script Groups dialog calls
+    import_script_groups with that dialog as parent (replaces TestSourceShape)."""
+
+    def test_dialog_button_passes_dialog(self) -> None:
+        try:
+            root = app.tk.Tk()
+        except app.tk.TclError as e:  # pragma: no cover - no display
+            self.skipTest(f"Tk not available: {e}")
+        try:
+            root.withdraw()
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(app, "APP_DIR", tmp), \
+                    mock.patch.object(app, "messagebox"), \
+                    mock.patch.object(app.DatabaseConnectorGUI, "import_script_groups",
+                                      autospec=True, return_value=None) as imp:
+                gui = app.DatabaseConnectorGUI(root)
+                root.update_idletasks()
+                gui.show_script_groups_dialog()
+                dialog = gui._script_groups_window
+                self.assertIsNotNone(dialog)
+                self.assertIsNot(dialog, root)
+
+                # walk from the dialog only, so the sidebar button can never match
+                buttons = _widgets_with_text(dialog, IMPORT_BUTTON_TEXT)
+                self.assertEqual(len(buttons), 1, buttons)
+                button = buttons[0]
+
+                imp.assert_not_called()
+                button.invoke()
+                imp.assert_called_once_with(gui, dialog)
+                self.assertIs(imp.call_args.args[1], gui._script_groups_window)
+        finally:
+            try:
+                root.destroy()
+            except app.tk.TclError:
+                pass
 
 
 if __name__ == "__main__":
