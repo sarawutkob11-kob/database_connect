@@ -14,7 +14,9 @@ import threading
 import traceback
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, BinaryIO, Callable, Iterator, List, Optional, Sequence, Tuple
+from typing import (
+    Any, BinaryIO, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple,
+)
 from urllib.parse import quote_plus
 import tkinter as tk
 import tkinter.font as tkfont
@@ -145,6 +147,60 @@ def redact_secrets(text: str, *secrets: Optional[str]) -> str:
     for pattern in _SECRET_PATTERNS:
         result = pattern.sub(_mask_secret, result)
     return result
+
+
+# Driver error codes only: ORA-00942 / SQLSTATE 42P01 / a plain number.
+# Only known Oracle / python-oracledb prefixes count as "XXX-nnnnn" codes, so a
+# password or SQL literal shaped like a code (PW-2121, INV-20241) is never taken.
+_ERROR_CODE_PREFIXES = "ORA|DPY|DPI|PLS|TNS|SP2"
+_ERROR_CODE_TEXT = re.compile(rf"(?<![\w-])(?:{_ERROR_CODE_PREFIXES})-\d{{4,5}}(?![\w-])")
+_ERROR_CODE_VALUE = re.compile(
+    rf"^(?:(?:{_ERROR_CODE_PREFIXES})-\d{{4,5}}|[0-9A-Z]{{5}}|\d{{1,6}})$"
+)
+
+
+def _error_code_attr(source: object) -> Optional[str]:
+    """Error code the driver keeps on the exception (or on its first arg), if any."""
+    holders = [source]
+    args = getattr(source, "args", None)
+    if isinstance(args, tuple) and args:
+        holders.append(args[0])
+    for attr in ("full_code", "pgcode", "sqlstate", "code"):
+        for holder in holders:
+            value = getattr(holder, attr, None)
+            if value is None or isinstance(value, bool):
+                continue
+            code = str(value).strip()
+            if _ERROR_CODE_VALUE.match(code):
+                return code
+    return None
+
+
+def _error_log_summary(exc: BaseException, *secrets: Optional[str]) -> str:
+    """'<ExceptionType> <code>' for the run log - never any other part of the
+    error message (it may hold SQL). No code found -> '<ExceptionType> code=-'.
+
+    secrets: passwords of the run (masked before the code is looked for, and
+    never returned as a code). Never raises: a failure gives '... code=-'.
+    """
+    try:
+        type_name = type(exc).__name__
+    except Exception:
+        type_name = "Error"
+    try:
+        source = getattr(exc, "orig", None) or exc  # SQLAlchemy keeps the driver error in .orig
+        try:
+            # run passwords + PWD= / password= / URL userinfo are masked first
+            message = redact_secrets(str(source), *secrets)
+        except Exception:
+            message = ""
+        match = _ERROR_CODE_TEXT.search(message)
+        code = match.group(0) if match else _error_code_attr(source)
+        if code and any(secret and code in str(secret) for secret in secrets):
+            code = None  # a password shaped like a code is not a code
+    except Exception:
+        code = None
+    return f"{type_name} {code or 'code=-'}"
 
 
 def preserve_unreadable_file(path):
@@ -5276,6 +5332,7 @@ class DatabaseConnectorGUI:
                 set_enabled(btn, has_script)
             for btn in (run_btn, export_btn):
                 set_enabled(btn, has_scripts and not self._is_busy())
+            set_enabled(run_script_btn, has_script and not self._is_busy())
 
         def on_script_select(_event=None):
             group = current_group()
@@ -5478,6 +5535,16 @@ class DatabaseConnectorGUI:
             # run_selected_job refuses (and logs why) while another run is in progress
             self.run_selected_job(jobs_override=group_jobs(group))
 
+        def run_script():
+            # Only the selected Script - never group_jobs()/run_group (R21-D1)
+            if current_group() is None or current_script_index() is None:
+                return
+            if not self.engine:
+                # same check/parent as Run Group, so the box is not behind this window
+                messagebox.showerror("Error", "Please connect to database first", parent=dialog)
+                return
+            self.run_group_script(current_group(), current_script_index(), state["profile"])
+
         def export_group():
             group = current_group()
             if group is None or not group.get("scripts"):
@@ -5513,6 +5580,11 @@ class DatabaseConnectorGUI:
         add_editor_btn = _btn(script_buttons, "＋ Add SQL", add_sql, side="left", padx=(0, 6))
         add_jobs_btn = _btn(script_buttons, "🕘  From Saved Jobs", add_from_jobs, side="left")
 
+        # Run Script: left of Run Group, same look; never default, no <Return>, no focus (R21-D8)
+        run_script_btn = _btn(
+            run_bar, "▶  Run Script", run_script, "#27ae60", size="md", side="left", padx=(0, 8)
+        )
+        run_script_btn.configure(takefocus=False)
         run_btn = _btn(run_bar, "▶  Run Group", run_group, "#27ae60", size="md", side="left", padx=(0, 8))
         export_btn = _btn(run_bar, "⇩  Export Group to Excel", export_group, size="md", side="left")
 
@@ -5520,8 +5592,13 @@ class DatabaseConnectorGUI:
             group = current_group()
             return "normal" if group is not None and group.get("scripts") else "disabled"
 
+        def script_run_idle_state():
+            has_script = current_group() is not None and current_script_index() is not None
+            return "normal" if has_script else "disabled"
+
         for btn in (run_btn, export_btn):
             self._register_run_lock_button(btn, group_run_idle_state)
+        self._register_run_lock_button(run_script_btn, script_run_idle_state)
         stop_group_btn = ui_rbutton(run_bar, "⏹  Stop", self.stop_running_queries, "danger", "md")
         stop_group_btn.pack(side="left", padx=8)
         self._register_stop_button(stop_group_btn)
@@ -10156,23 +10233,51 @@ class DatabaseConnectorGUI:
         self.results_text.insert(tk.END, f"{separator}\n")
         self.results_text.see(tk.END)
 
-    def run_job(self, job):
-        """Run single saved job"""
+    def run_group_script(
+        self,
+        group: Optional[Mapping[str, Any]],
+        script_index: Optional[int],
+        profile: str,
+    ) -> None:
+        """Script Groups ▶ Run Script: run only the selected Script, once.
+
+        Builds one job from that Script and hands it to run_job (busy, Profile,
+        connection and non-SELECT checks unchanged). Never group_jobs /
+        run_group / run_selected_job, so no other Script of the group runs.
+        No group or an index out of range -> nothing happens.
+        """
+        if not isinstance(group, Mapping) or isinstance(script_index, bool):
+            return
+        scripts = group.get("scripts")
+        if not isinstance(scripts, list) or not isinstance(script_index, int):
+            return
+        if not 0 <= script_index < len(scripts) or not isinstance(scripts[script_index], Mapping):
+            return
+        job: Dict[str, Any] = dict(scripts[script_index], profile=profile)
+        self.run_job(job, log_sql=False, action="Run Script")
+
+    def run_job(self, job, log_sql: bool = True, action: str = "Run Job") -> None:
+        """Run single saved job.
+
+        log_sql=False (Script Groups ▶ Run Script): the run log gets no SQL
+        text and only the error type + code (the full error stays on screen).
+        action: name used in the blocked / mismatch messages.
+        """
         # A second click (or ▶ of another card) while any run is in progress
-        if self._block_if_busy("Run Job"):
+        if self._block_if_busy(action):
             return
         selected_profile = self.profile_combo.get()
         job_profile = job.get("profile", selected_profile)
         if job_profile != selected_profile:
             self.results_text.insert(
                 tk.END,
-                f"⛔ Run Job ไม่ได้เริ่มงาน: Job Profile คือ '{job_profile}' "
+                f"⛔ {action} ไม่ได้เริ่มงาน: Job Profile คือ '{job_profile}' "
                 f"แต่ Profile ที่เลือกคือ '{selected_profile}'\n",
             )
             self.results_text.see(tk.END)
             return
         target = self._capture_run_target()
-        if DatabaseConnectorGUI._block_if_profile_mismatch(self, "Run Job", target=target):
+        if DatabaseConnectorGUI._block_if_profile_mismatch(self, action, target=target):
             return
 
         if not self.engine:
@@ -10227,7 +10332,10 @@ class DatabaseConnectorGUI:
         self.inspect_btn.config(state="disabled")
         self.save_job_btn.config(state="disabled")
 
-        def finish(status, result_data=None, query_type="select", error=None, query_time=0):
+        def finish(
+            status, result_data=None, query_type="select", error=None, query_time=0,
+            error_log=None,
+        ):
             running_jobs.discard(id(job))
             # Success, error and Stop all end here: drop the single-job banner info
             if not running_jobs and getattr(self, "_ui_progress", {}).get("kind") == "job":
@@ -10246,6 +10354,8 @@ class DatabaseConnectorGUI:
                 error=error,
                 query_type=query_type,
                 query_time=query_time,
+                log_sql=log_sql,
+                error_log=error_log,
             )
             if status == "success":
                 self._finish_job_result_report(1, 1, 0)
@@ -10279,9 +10389,24 @@ class DatabaseConnectorGUI:
 
             except Exception as e:
                 elapsed = time.perf_counter() - start_time
-                err_text = redact_secrets(str(e), run_password)
+                # A driver error that cannot be rendered must still reach finish()
+                error_type = type(e).__name__ or "Error"
+                try:
+                    err_text = redact_secrets(str(e), run_password)
+                except Exception:
+                    err_text = error_type
+                # Run Script: the run log gets the error type + code only (R21-D2-sub)
+                err_log = None
+                if not log_sql:
+                    try:
+                        err_log = _error_log_summary(e, run_password)
+                    except Exception:
+                        err_log = f"{error_type} code=-"
                 self.root.after(
-                    0, lambda err=err_text: finish("error", error=err, query_time=elapsed)
+                    0,
+                    lambda err=err_text, err_log=err_log: finish(
+                        "error", error=err, query_time=elapsed, error_log=err_log
+                    ),
                 )
 
         threading.Thread(target=run_in_background, daemon=True).start()
@@ -10521,11 +10646,16 @@ class DatabaseConnectorGUI:
         query_type="select",
         query_time=0,
         show_popup=True,
+        log_sql: bool = True,
+        error_log: Optional[str] = None,
     ):
         """Update job execution status in results.
 
         show_popup=False is used by Run All Jobs: results are written to the
         Results panel only, and one summary window is shown at the end.
+        log_sql=False (Run Script): no "SQL :" line in the run log, and the
+        error line there is only `error_log` (type + code); Execution Logs and
+        the popup still show the full error.
         """
         if status == "running":
             return
@@ -10550,7 +10680,8 @@ class DatabaseConnectorGUI:
                 f"Columns     : {columns}\n"
                 "Status      : Success\n",
             )
-            self._write_run_log(f"SQL         : {' '.join(str(job.get('query', '')).split())}\n")
+            if log_sql:
+                self._write_run_log(f"SQL         : {' '.join(str(job.get('query', '')).split())}\n")
             self.results_text.see(tk.END)
             if not show_popup:
                 return
@@ -10562,16 +10693,22 @@ class DatabaseConnectorGUI:
         elif status == "error":
             separator = "=" * 57
             self.results_text.insert(tk.END, f"{separator}\n")
-            self.results_text.insert(
-                tk.END,
+            summary = (
                 f"Job Name    : {job['name']}\n"
                 f"Query Time  : {query_time:.2f} sec\n"
                 "Rows        : 0\n"
                 "Columns     : 0\n"
                 "Status      : Fail\n"
-                f"Error       : {error}\n",
             )
-            self._write_run_log(f"SQL         : {' '.join(str(job.get('query', '')).split())}\n")
+            if log_sql:
+                self.results_text.insert(tk.END, summary + f"Error       : {error}\n")
+                self._write_run_log(f"SQL         : {' '.join(str(job.get('query', '')).split())}\n")
+            else:
+                self.results_text.insert(tk.END, summary)
+                # Full error on screen only (it may hold SQL); the run log gets type + code
+                raw_insert = getattr(self, "_results_text_raw_insert", None) or self.results_text.insert
+                raw_insert(tk.END, f"Error       : {error}\n")
+                self._write_run_log(f"Error       : {error_log or 'code=-'}\n")
             self.results_text.see(tk.END)
             if not show_popup:
                 return
