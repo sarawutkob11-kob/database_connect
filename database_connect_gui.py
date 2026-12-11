@@ -27,6 +27,10 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import create_engine, inspect, text
 
+# --- Local ---
+import handoff_windows
+from handoff_protocol import HandoffError, HandoffRequest, HandoffStatus, resolve_script_target
+
 # Folder where settings/profiles/logs are kept. When packaged as a single
 # .exe (PyInstaller), __file__ points to a temp folder that is deleted on exit,
 # so use the folder that holds the .exe instead.
@@ -2404,6 +2408,87 @@ class DialogTheme:
             w._ui_hover = True
 
 
+# ---------------------------------------------------------------------------
+# Native dialogs (tk_messageBox / file dialogs) set no Tk grab and Tk keeps
+# running after() callbacks while they are open. The handoff poll must not
+# change the Script Groups selection meanwhile (R20-T4, AC-16), so every
+# messagebox/filedialog call is counted through a thin proxy.
+# ---------------------------------------------------------------------------
+_native_dialog_depth = 0
+
+
+class _GuardedDialogCall:
+    """One dialog function; counts the call, forwards everything else."""
+
+    def __init__(self, func: Callable[..., Any]) -> None:
+        object.__setattr__(self, "_func", func)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        global _native_dialog_depth
+        _native_dialog_depth += 1
+        try:
+            return self._func(*args, **kwargs)
+        finally:
+            _native_dialog_depth -= 1
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._func, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._func, name, value)
+
+
+class _NativeDialogGuard:
+    """Proxy for the `messagebox` / `filedialog` modules: ask*/show* are counted."""
+
+    def __init__(self, target: Any) -> None:
+        object.__setattr__(self, "_target", target)
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._target, name)
+        if callable(value) and name.startswith(("ask", "show")):
+            return _GuardedDialogCall(value)
+        return value
+
+
+def _install_native_dialog_guard() -> None:
+    """Wrap the module-level `messagebox`/`filedialog` once (idempotent)."""
+    module_globals = globals()
+    for name in ("messagebox", "filedialog"):
+        if not isinstance(module_globals[name], _NativeDialogGuard):
+            module_globals[name] = _NativeDialogGuard(module_globals[name])
+
+
+def _thread_has_native_dialog() -> bool:
+    """Fallback: a visible '#32770' (Win32 dialog) window owned by this thread."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32")
+        kernel32 = ctypes.WinDLL("kernel32")
+        found = []
+        proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p)
+
+        def check(hwnd, _lparam):
+            name = ctypes.create_unicode_buffer(16)
+            user32.GetClassNameW(ctypes.c_void_p(hwnd), name, 16)
+            if name.value == "#32770" and user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumThreadWindows(kernel32.GetCurrentThreadId(), proc_type(check), None)
+        return bool(found)
+    except Exception:  # never let the check itself break the poll
+        return False
+
+
+def native_dialog_open() -> bool:
+    return _native_dialog_depth > 0 or _thread_has_native_dialog()
+
+
 class DatabaseConnectorGUI:
 
     # Starter query shown in the SQL editor (app start, new / empty profiles)
@@ -2412,6 +2497,7 @@ class DatabaseConnectorGUI:
     LEGACY_DEFAULT_SQL_QUERIES = {"SELECT * FROM Table WHERE Column1 IN ({ACCOUNT_LIST})"}
 
     def __init__(self, root):
+        _install_native_dialog_guard()  # handoff: see native_dialog_open()
         self.root = root
         self._main_root = root  # polls reschedule here even while self.root is a dialog
         self.root.title("Database Connector")
@@ -5622,8 +5708,24 @@ class DatabaseConnectorGUI:
 
         self._script_groups_refresh = registered
 
+        # Planning Progress handoff (R20-T4): select only - never run, focus the list
+        def select_target(group_name: str, script_index: int) -> bool:
+            refresh_groups(select_name=group_name)
+            group = current_group()
+            if group is None or group.get("name") != group_name:
+                return False
+            if not 0 <= script_index < len(group.get("scripts", [])):
+                return False
+            refresh_scripts(select_index=script_index)
+            scripts_box.focus_set()
+            return True
+
+        self._script_groups_select = select_target
+
         def _on_destroy(event):
             # <Destroy> of every child widget also reaches the Toplevel binding
+            if event.widget is dialog and getattr(self, "_script_groups_select", None) is select_target:
+                self._script_groups_select = None
             if event.widget is dialog and getattr(self, "_script_groups_refresh", None) is registered:
                 self._script_groups_refresh = None
 
@@ -14875,7 +14977,151 @@ class DatabaseConnectorGUI:
         current_profile = self.profile_combo.get()
         if current_profile and current_profile in self.saved_profiles:
             self.save_last_used_profile(current_profile)
+        self.stop_handoff_listener()
         self.root.destroy()
+
+    # ==================================================================
+    # Planning Progress handoff (Round 20 T3/T4): preselect a Script only.
+    # The pipe worker never touches Tk; this main-thread poll takes each
+    # request, resolves it in the current Profile and selects it in Script
+    # Groups. Nothing here runs SQL or connects. Logs: request_id + status.
+    # ==================================================================
+    HANDOFF_POLL_MS = 100
+
+    _HANDOFF_MESSAGES = {
+        HandoffStatus.OK: "เลือก Script ไว้ให้แล้ว — ตรวจ SQL แล้วกด ▶ Run Script เอง",
+        HandoffStatus.NOT_FOUND: "ไม่พบ Group/Script ที่ขอใน Profile ปัจจุบัน — ไม่ได้เปลี่ยนการเลือก",
+        HandoffStatus.AMBIGUOUS: "พบ Group/Script ชื่อซ้ำ ระบุไม่ได้ว่าตัวไหน — ไม่ได้เปลี่ยนการเลือก",
+        HandoffStatus.PROFILE_MISMATCH: (
+            "Script ที่ขออยู่ใน Profile อื่น — สลับ Profile และกด Connect เอง แล้วลองใหม่"
+        ),
+        HandoffStatus.INVALID: "คำขอไม่ถูกต้อง — ไม่ได้เปลี่ยนการเลือก",
+        HandoffStatus.BUSY: "Connector ไม่ว่าง (มีงานรันหรือหน้าต่างค้างอยู่) — คำขอถูกยกเลิก",
+    }
+
+    def start_handoff_listener(self) -> bool:
+        """Start the pipe listener (Windows). Fail closed: on error the app
+        keeps working without handoff and a non-secret warning is logged."""
+        self._handoff_dispatcher = handoff_windows.HandoffDispatcher()
+        server, reason = handoff_windows.start_handoff_server(
+            self._handoff_dispatcher.handle_message
+        )
+        self._handoff_server = server
+        if server is None:
+            if reason:
+                self._handoff_log(f"⚠ Planning Progress handoff ปิดใช้งาน ({reason})")
+            return False
+        self._poll_root().after(self.HANDOFF_POLL_MS, self._poll_handoff)
+        return True
+
+    def stop_handoff_listener(self) -> None:
+        """Stop and join the listener thread; safe to call more than once."""
+        server = getattr(self, "_handoff_server", None)
+        self._handoff_server = None
+        if server is not None:
+            server.stop()
+
+    def _poll_handoff(self) -> None:
+        server = getattr(self, "_handoff_server", None)
+        if server is None:
+            return
+        try:
+            self._drain_handoff()
+        except Exception as e:  # never let one request stop the poll
+            print(f"Handoff poll failed: {type(e).__name__}")
+        if not server.running:  # listener gave up after repeated pipe errors
+            self._handoff_server = None
+            self._handoff_log(
+                "⚠ Planning Progress handoff หยุดทำงาน "
+                f"(listener_error_{int(getattr(server, 'last_error', 0) or 0)})"
+            )
+            return
+        self._poll_root().after(self.HANDOFF_POLL_MS, self._poll_handoff)
+
+    def _drain_handoff(self) -> None:
+        dispatcher = self._handoff_dispatcher
+        for request_id, status in dispatcher.drain_notices():
+            self._report_handoff(request_id, status)
+        while True:
+            pending = dispatcher.next_request()
+            if pending is None:
+                return
+            status = HandoffStatus.BUSY
+            self._handoff_commit = pending.commit
+            try:
+                status = self._apply_handoff_request(pending.request)
+            except Exception as e:
+                print(f"Handoff apply failed: {type(e).__name__}")
+            finally:
+                self._handoff_commit = None
+                pending.finish(status)
+            self._report_handoff(pending.request.request_id, status)
+
+    def _handoff_may_apply(self) -> bool:
+        """Last check before the first UI change: the worker is still waiting
+        with enough time left, so the ACK will report what really happens."""
+        commit = getattr(self, "_handoff_commit", None)
+        return True if commit is None else bool(commit())
+
+    def _handoff_ui_blocked(self) -> bool:
+        """Busy run, a native dialog (messagebox/file dialog: no grab), a modal
+        dialog (grab) or self.root swapped to a dialog."""
+        if self._is_busy() or self.root is not self._poll_root() or native_dialog_open():
+            return True
+        try:
+            return self._poll_root().grab_current() is not None
+        except tk.TclError:
+            return True
+
+    def _apply_handoff_request(self, request: HandoffRequest) -> HandoffStatus:
+        """Main thread: resolve in the current Profile (D3/D4) and preselect.
+        Never switches Profile, never connects, never runs anything."""
+        if self._handoff_ui_blocked():
+            return HandoffStatus.BUSY
+        groups = self._ensure_script_groups_loaded()
+        try:
+            target = resolve_script_target(
+                groups, request.profile_name, request.group_name,
+                request.script_name, self.profile_combo.get(),
+            )
+        except HandoffError as exc:
+            self._raise_main_window()
+            return exc.status
+        if not self._handoff_may_apply():
+            return HandoffStatus.BUSY  # worker gave up / too late: nothing changed
+        self._raise_main_window()
+        self.show_script_groups_dialog()
+        select = getattr(self, "_script_groups_select", None)
+        if select is None or not select(target.group_name, target.script_index):
+            return HandoffStatus.NOT_FOUND
+        return HandoffStatus.OK
+
+    def _raise_main_window(self) -> None:
+        """Bring the existing main window to the front (single instance kept)."""
+        root = self._poll_root()
+        try:
+            if root.state() == "iconic":
+                root.deiconify()
+            root.lift()
+            root.attributes("-topmost", True)
+            root.attributes("-topmost", False)
+            root.focus_force()
+        except tk.TclError:
+            pass
+
+    def _report_handoff(self, request_id: Optional[str], status: HandoffStatus) -> None:
+        """Non-blocking message: request_id + status only (no names/SQL/payload)."""
+        message = self._HANDOFF_MESSAGES.get(status, status.value)
+        self._handoff_log(
+            f"🔗 Planning Progress handoff [{request_id or '-'}] {status.value}: {message}"
+        )
+
+    def _handoff_log(self, line: str) -> None:
+        try:
+            self.results_text.insert(tk.END, line + "\n")
+            self.results_text.see(tk.END)
+        except (AttributeError, tk.TclError):
+            print(line)
 
 
 _SINGLE_INSTANCE_MUTEX_NAME = "Local\\OFSAA_DatabaseConnector_SingleInstance"
@@ -14926,8 +15172,19 @@ def main():
         return
     root = tk.Tk()
     app = DatabaseConnectorGUI(root)
+    # Only the instance that owns the single-instance mutex listens (R20-T3)
+    try:
+        app.start_handoff_listener()
+    except Exception as e:  # fail closed: the app still starts without handoff
+        with contextlib.suppress(Exception):
+            app.stop_handoff_listener()
+        app._handoff_server = None
+        app._handoff_log(f"⚠ Planning Progress handoff ปิดใช้งาน (start_failed_{type(e).__name__})")
     root.state("zoomed")
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        app.stop_handoff_listener()
 
 
 if __name__ == "__main__":
