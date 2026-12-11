@@ -226,8 +226,9 @@ class AckExtraTests(unittest.TestCase):
 
 class ResolveExtraTests(unittest.TestCase):
 
-    def resolve(self, data, profile="P1", group="Daily", script="Check A", current="P1"):
-        return hp.resolve_script_target(data, profile, group, script, current)
+    def resolve(self, data, profile="P1", group="Daily", script="Check A", current="P1",
+                known=("P1", "P2")):
+        return hp.resolve_handoff_target(data, profile, group, script, known, current)
 
     def assert_unchanged_after(self, exc_type, **kw):
         data = groups()
@@ -237,19 +238,36 @@ class ResolveExtraTests(unittest.TestCase):
         self.assertEqual(data, before)
         return ctx.exception
 
-    def test_profile_mismatch_even_if_target_exists_elsewhere(self):  # D3
+    def test_profile_mismatch_even_if_target_exists_elsewhere(self):  # D3 -> D23-6
+        # Round 23: a target in another (known) Profile resolves with switch_profile
+        data = groups()
+        before = copy.deepcopy(data)
+        target = self.resolve(data, profile="P2", group="Only P2", script="X",
+                              current="P1")
+        self.assertEqual(target, hp.ResolvedTarget("P2", "Only P2", 0, True))
+        self.assertEqual(data, before)
+        # profile_mismatch is now only for a Profile the Connector does not know
         err = self.assert_unchanged_after(hp.HandoffProfileMismatch, profile="P2",
-                                          group="Only P2", script="X", current="P1")
-        self.assertEqual(err.reason, "profile_mismatch")
+                                          group="Only P2", script="X", current="P1",
+                                          known=("P1",))
+        self.assertEqual(err.reason, "profile_unknown")
         self.assertIs(err.status, hp.HandoffStatus.PROFILE_MISMATCH)
 
     def test_profile_case_or_space_is_mismatch(self):
+        # exact match against known Profiles: no case/space guessing
         for profile in ("p1", "P1 ", " P1"):
             with self.subTest(profile=repr(profile)):
-                self.assert_unchanged_after(hp.HandoffProfileMismatch, profile=profile)
+                err = self.assert_unchanged_after(hp.HandoffProfileMismatch,
+                                                  profile=profile)
+                self.assertEqual(err.reason, "profile_unknown")
 
     def test_current_profile_empty_is_mismatch(self):
-        self.assert_unchanged_after(hp.HandoffProfileMismatch, current="")
+        # Round 23: an empty current Profile is no longer an error, only a switch
+        data = groups()
+        target = self.resolve(data, current="")
+        self.assertEqual(target, hp.ResolvedTarget("P1", "Daily", 0, True))
+        # a non-str current Profile stays invalid
+        self.assert_unchanged_after(hp.HandoffInvalid, current=None)
 
     def test_case_only_differences_are_exact(self):  # D4
         data = groups()
@@ -274,8 +292,9 @@ class ResolveExtraTests(unittest.TestCase):
     def test_thai_names_resolve(self):
         data = [{"profile": "โปรไฟล์", "name": "กลุ่ม", "scripts": [
             {"name": "อื่น", "query": "SELECT 0"}, {"name": "สคริปต์", "query": "SELECT 1"}]}]
-        target = hp.resolve_script_target(data, "โปรไฟล์", "กลุ่ม", "สคริปต์", "โปรไฟล์")
-        self.assertEqual(target, hp.ResolvedScriptTarget("โปรไฟล์", "กลุ่ม", 1))
+        target = hp.resolve_handoff_target(data, "โปรไฟล์", "กลุ่ม", "สคริปต์",
+                                           ("โปรไฟล์",), "โปรไฟล์")
+        self.assertEqual(target, hp.ResolvedTarget("โปรไฟล์", "กลุ่ม", 1, False))
 
     def test_same_group_in_other_profile_is_not_ambiguous(self):  # AC-7
         self.assertEqual(self.resolve(groups()).script_index, 0)
@@ -284,7 +303,9 @@ class ResolveExtraTests(unittest.TestCase):
         cases = (
             (hp.HandoffNotFound, {"group": "Nope"}, "group_not_found"),
             (hp.HandoffNotFound, {"script": "Nope"}, "script_not_found"),
-            (hp.HandoffProfileMismatch, {"profile": "P2", "current": "P1"}, "profile_mismatch"),
+            (hp.HandoffProfileMismatch, {"profile": "P3", "current": "P1"}, "profile_unknown"),
+            (hp.HandoffNotFound, {"profile": "P2", "current": "P1", "group": "Nope"},
+             "group_not_found"),
             (hp.HandoffInvalid, {"script": ""}, "bad_name"),
             (hp.HandoffInvalid, {"script": "x" * 257}, "bad_name"),
         )
@@ -313,11 +334,16 @@ class ResolveExtraTests(unittest.TestCase):
                     self.assertNotIn(MARK, text)
 
     def test_parse_then_resolve_rejects_other_profile_target(self):  # AC-9 flow
+        # Round 23 (D23-6): another known Profile -> resolved + switch_profile;
+        # a Profile unknown to the Connector -> profile_mismatch
         req = hp.parse_handoff_request(raw(body(profile_name="P2", group_name="Only P2",
                                                 script_name="X")))
+        target = hp.resolve_handoff_target(groups(), req.profile_name, req.group_name,
+                                           req.script_name, ("P1", "P2"), "P1")
+        self.assertEqual(target, hp.ResolvedTarget("P2", "Only P2", 0, True))
         with self.assertRaises(hp.HandoffProfileMismatch):
-            hp.resolve_script_target(groups(), req.profile_name, req.group_name,
-                                     req.script_name, "P1")
+            hp.resolve_handoff_target(groups(), req.profile_name, req.group_name,
+                                      req.script_name, ("P1",), "P1")
 
 
 if __name__ == "__main__":

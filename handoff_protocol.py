@@ -1,9 +1,13 @@
 """Planning Progress handoff protocol: validation, ACK and target resolution.
 
 Pure Python (Round 20 T2). No Tk, no WinAPI, no database access and no path
-to execution: a request can only *name* a Script (Profile + Group + Script,
-exact match, D4). Fields that could start a run or carry SQL/credentials are
-rejected by the allowlist (Round 21, AC-13, AC-20).
+to execution: a request can only *name* a Group, or a Script inside it
+(Profile + Group [+ Script], exact match, D4). Fields that could start a run
+or carry SQL/credentials are rejected by the allowlist (Round 21, AC-13, AC-20).
+
+Round 23: `script_name` is optional (group-only request) and the target is
+resolved in the *requested* Profile, which only has to exist in the
+Connector; the caller switches Profile when `switch_profile` is set.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PROTOCOL_VERSION = 1
 MAX_PAYLOAD_BYTES = 64 * 1024
@@ -22,6 +26,8 @@ REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 VERSION_FIELD = "version"
 NAME_FIELDS: Tuple[str, ...] = ("profile_name", "group_name", "script_name")
 ALLOWED_FIELDS = frozenset((VERSION_FIELD, "request_id") + NAME_FIELDS)
+# script_name may be left out (group-only request, Round 23).
+REQUIRED_FIELDS = frozenset((VERSION_FIELD, "request_id", "profile_name", "group_name"))
 # Not needed for the allowlist (any other field is already rejected); kept so
 # the reason code can tell a run/SQL/credential attempt from a typo.
 FORBIDDEN_FIELDS = frozenset((
@@ -71,21 +77,26 @@ class HandoffProfileMismatch(HandoffError):
 
 @dataclass(frozen=True)
 class HandoffRequest:
-    """A validated request: reference names only, no SQL or run flag."""
+    """A validated request: reference names only, no SQL or run flag.
+
+    `script_name` None = group-only request (select the Group, no Script).
+    """
 
     request_id: str
     profile_name: str
     group_name: str
-    script_name: str
+    script_name: Optional[str] = None
 
 
 @dataclass(frozen=True)
-class ResolvedScriptTarget:
-    """One Script, by index inside `group["scripts"]` at resolve time."""
+class ResolvedTarget:
+    """One Group (and optionally one Script, by index inside
+    `group["scripts"]` at resolve time) in the requested Profile."""
 
     profile_name: str
     group_name: str
-    script_index: int
+    script_index: Optional[int]  # None = group-only
+    switch_profile: bool  # requested Profile differs from the current one
 
 
 def is_valid_request_id(value: Any) -> bool:
@@ -132,7 +143,7 @@ def _check_fields(data: Mapping[str, Any]) -> None:
         raise HandoffInvalid("forbidden_field")
     if extra:
         raise HandoffInvalid("unknown_field")
-    if set(ALLOWED_FIELDS) - set(data):
+    if REQUIRED_FIELDS - set(data):
         raise HandoffInvalid("missing_field")
 
 
@@ -146,10 +157,10 @@ def parse_handoff_request(payload: bytes) -> HandoffRequest:
     if not is_valid_request_id(data["request_id"]):
         raise HandoffInvalid("bad_request_id")
     for field in NAME_FIELDS:
-        if not _is_valid_name(data[field]):
+        if field in data and not _is_valid_name(data[field]):
             raise HandoffInvalid("bad_name")
     return HandoffRequest(data["request_id"], data["profile_name"],
-                          data["group_name"], data["script_name"])
+                          data["group_name"], data.get("script_name"))
 
 
 def encode_ack(request_id: Optional[str], status: HandoffStatus) -> bytes:
@@ -183,20 +194,29 @@ def _single(matches: Sequence[Any], what: str) -> Any:
     return matches[0]
 
 
-def resolve_script_target(groups: Sequence[Any], profile_name: str, group_name: str,
-                          script_name: str, current_profile: str) -> ResolvedScriptTarget:
-    """Exact Profile + Group + Script lookup (D4) in the current Profile only (D3).
+def resolve_handoff_target(groups: Sequence[Any], profile_name: str, group_name: str,
+                           script_name: Optional[str], known_profiles: Collection[str],
+                           current_profile: str) -> ResolvedTarget:
+    """Exact Profile + Group [+ Script] lookup (D4) in the requested Profile.
 
-    Never guesses and never mutates `groups`. Raises HandoffProfileMismatch,
-    HandoffNotFound, HandoffAmbiguous or HandoffInvalid.
+    The Profile only has to be one the Connector knows (`known_profiles`);
+    a different current Profile is not an error, it sets `switch_profile`.
+    `script_name` None = group-only (`script_index` None). Never guesses and
+    never mutates `groups`. Raises HandoffProfileMismatch, HandoffNotFound,
+    HandoffAmbiguous or HandoffInvalid.
     """
-    names = (profile_name, group_name, script_name)
+    names = [profile_name, group_name]
+    if script_name is not None:
+        names.append(script_name)
     if not all(_is_valid_name(n) for n in names) or not isinstance(current_profile, str):
         raise HandoffInvalid("bad_name")
-    if profile_name != current_profile:
-        raise HandoffProfileMismatch("profile_mismatch")
+    if profile_name not in known_profiles:
+        raise HandoffProfileMismatch("profile_unknown")
     if not isinstance(groups, (list, tuple)):
         raise HandoffNotFound("group_not_found")
     group = _single(_matching_groups(groups, profile_name, group_name), "group")
-    index = _single(_matching_script_indexes(group, script_name), "script")
-    return ResolvedScriptTarget(profile_name, group_name, index)
+    index: Optional[int] = None
+    if script_name is not None:
+        index = _single(_matching_script_indexes(group, script_name), "script")
+    return ResolvedTarget(profile_name, group_name, index,
+                          switch_profile=profile_name != current_profile)

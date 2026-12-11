@@ -29,7 +29,7 @@ from sqlalchemy import create_engine, inspect, text
 
 # --- Local ---
 import handoff_windows
-from handoff_protocol import HandoffError, HandoffRequest, HandoffStatus, resolve_script_target
+from handoff_protocol import HandoffError, HandoffRequest, HandoffStatus, resolve_handoff_target
 
 # Folder where settings/profiles/logs are kept. When packaged as a single
 # .exe (PyInstaller), __file__ points to a temp folder that is deleted on exit,
@@ -5380,7 +5380,8 @@ class DatabaseConnectorGUI:
                 groups_box.see(index)
             refresh_scripts()
 
-        def refresh_scripts(select_index=None):
+        def refresh_scripts(select_index=None, select_none: bool = False):
+            # select_none: list the scripts but select none (handoff group-only)
             group = current_group()
             scripts_box.delete(0, tk.END)
             if group is None:
@@ -5396,7 +5397,9 @@ class DatabaseConnectorGUI:
             scripts_title.config(text=f"{group['name']}   ·   {len(scripts)} scripts · รันตามลำดับ")
             for number, script in enumerate(scripts, 1):
                 scripts_box.insert(tk.END, f"{number}. {script.get('name', '')}")
-            if scripts:
+            if scripts and select_none:
+                show_preview("")
+            elif scripts:
                 index = 0 if select_index is None else max(0, min(select_index, len(scripts) - 1))
                 scripts_box.selection_set(index)
                 scripts_box.see(index)
@@ -5708,12 +5711,17 @@ class DatabaseConnectorGUI:
 
         self._script_groups_refresh = registered
 
-        # Planning Progress handoff (R20-T4): select only - never run, focus the list
-        def select_target(group_name: str, script_index: int) -> bool:
+        # Planning Progress handoff (R20-T4, R23): select only - never run, focus the list.
+        # script_index None = group-only: select the group, no script.
+        def select_target(group_name: str, script_index: Optional[int]) -> bool:
             refresh_groups(select_name=group_name)
             group = current_group()
             if group is None or group.get("name") != group_name:
                 return False
+            if script_index is None:
+                refresh_scripts(select_none=True)
+                groups_box.focus_set()
+                return True
             if not 0 <= script_index < len(group.get("scripts", [])):
                 return False
             refresh_scripts(select_index=script_index)
@@ -11812,6 +11820,10 @@ class DatabaseConnectorGUI:
             self.update_jobs_list()
             self.results_text.see(tk.END)
         except Exception as e:
+            if getattr(self, "_handoff_switching", False) is True:
+                # handoff apply: no blocking box; log the error type only
+                self._handoff_log(f"⚠ Failed to load profile: {type(e).__name__}")
+                return
             messagebox.showerror("Error", f"Failed to load profile:\n{str(e)}")
 
     def auto_load_last_profile(self):
@@ -14981,23 +14993,30 @@ class DatabaseConnectorGUI:
         self.root.destroy()
 
     # ==================================================================
-    # Planning Progress handoff (Round 20 T3/T4): preselect a Script only.
-    # The pipe worker never touches Tk; this main-thread poll takes each
-    # request, resolves it in the current Profile and selects it in Script
-    # Groups. Nothing here runs SQL or connects. Logs: request_id + status.
+    # Planning Progress handoff (Round 20 T3/T4, Round 23): preselect a Group
+    # or a Script only. The pipe worker never touches Tk; this main-thread
+    # poll takes each request, resolves it in the requested Profile (switching
+    # Profile like a user pick when needed) and selects it in Script Groups.
+    # Nothing here runs SQL or connects. Logs: request_id + status.
     # ==================================================================
     HANDOFF_POLL_MS = 100
 
     _HANDOFF_MESSAGES = {
         HandoffStatus.OK: "เลือก Script ไว้ให้แล้ว — ตรวจ SQL แล้วกด ▶ Run Script เอง",
-        HandoffStatus.NOT_FOUND: "ไม่พบ Group/Script ที่ขอใน Profile ปัจจุบัน — ไม่ได้เปลี่ยนการเลือก",
+        HandoffStatus.NOT_FOUND: "ไม่พบ Group/Script ที่ขอใน Profile ที่ขอ — ไม่ได้เปลี่ยนการเลือก",
         HandoffStatus.AMBIGUOUS: "พบ Group/Script ชื่อซ้ำ ระบุไม่ได้ว่าตัวไหน — ไม่ได้เปลี่ยนการเลือก",
-        HandoffStatus.PROFILE_MISMATCH: (
-            "Script ที่ขออยู่ใน Profile อื่น — สลับ Profile และกด Connect เอง แล้วลองใหม่"
-        ),
+        HandoffStatus.PROFILE_MISMATCH: "Profile ของ Group ไม่มีใน Connector — ไม่ได้เปลี่ยนการเลือก",
         HandoffStatus.INVALID: "คำขอไม่ถูกต้อง — ไม่ได้เปลี่ยนการเลือก",
         HandoffStatus.BUSY: "Connector ไม่ว่าง (มีงานรันหรือหน้าต่างค้างอยู่) — คำขอถูกยกเลิก",
     }
+    _HANDOFF_GROUP_OK = (
+        "เลือก Group ไว้ให้แล้ว — กด Connect ถ้ายังไม่ได้เชื่อมต่อ แล้วกด ▶ Run Group "
+        "หรือเลือก Script แล้วกด ▶ Run Script เอง"
+    )
+    _HANDOFF_SWITCHED = " · สลับเป็น Profile '{profile}' แล้ว (Not Connected) — กด Connect เอง"
+    _HANDOFF_SWITCH_FAILED = (
+        "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คง Profile เดิมไว้ ไม่ได้เปลี่ยนการเลือก"
+    )
 
     def start_handoff_listener(self) -> bool:
         """Start the pipe listener (Windows). Fail closed: on error the app
@@ -15047,6 +15066,7 @@ class DatabaseConnectorGUI:
             if pending is None:
                 return
             status = HandoffStatus.BUSY
+            self._handoff_note = None
             self._handoff_commit = pending.commit
             try:
                 status = self._apply_handoff_request(pending.request)
@@ -15055,7 +15075,10 @@ class DatabaseConnectorGUI:
             finally:
                 self._handoff_commit = None
                 pending.finish(status)
-            self._report_handoff(pending.request.request_id, status)
+            # note: OK text, or the switch-failed text sent with BUSY
+            note = getattr(self, "_handoff_note", None)
+            self._handoff_note = None
+            self._report_handoff(pending.request.request_id, status, note)
 
     def _handoff_may_apply(self) -> bool:
         """Last check before the first UI change: the worker is still waiting
@@ -15074,27 +15097,56 @@ class DatabaseConnectorGUI:
             return True
 
     def _apply_handoff_request(self, request: HandoffRequest) -> HandoffStatus:
-        """Main thread: resolve in the current Profile (D3/D4) and preselect.
-        Never switches Profile, never connects, never runs anything."""
+        """Main thread: resolve in the requested Profile (D4, D23-6), switch to
+        it when needed (same steps as a user pick: Not Connected) and
+        preselect the Group (+ Script). Never connects, never runs anything."""
         if self._handoff_ui_blocked():
             return HandoffStatus.BUSY
         groups = self._ensure_script_groups_loaded()
         try:
-            target = resolve_script_target(
-                groups, request.profile_name, request.group_name,
-                request.script_name, self.profile_combo.get(),
+            target = resolve_handoff_target(
+                groups, request.profile_name, request.group_name, request.script_name,
+                known_profiles=tuple(getattr(self, "saved_profiles", {}) or ()),
+                current_profile=self.profile_combo.get(),
             )
         except HandoffError as exc:
             self._raise_main_window()
-            return exc.status
+            return exc.status  # Profile untouched (AC-G29a)
         if not self._handoff_may_apply():
             return HandoffStatus.BUSY  # worker gave up / too late: nothing changed
         self._raise_main_window()
+        if target.switch_profile and not self._handoff_switch_profile(target.profile_name):
+            # no protocol change: 'busy' = nothing selected, try again (D23)
+            self._handoff_note = self._HANDOFF_SWITCH_FAILED.format(profile=target.profile_name)
+            return HandoffStatus.BUSY
         self.show_script_groups_dialog()
         select = getattr(self, "_script_groups_select", None)
         if select is None or not select(target.group_name, target.script_index):
             return HandoffStatus.NOT_FOUND
+        note = self._HANDOFF_GROUP_OK if target.script_index is None else None
+        if target.switch_profile:
+            base = note or self._HANDOFF_MESSAGES[HandoffStatus.OK]
+            note = base + self._HANDOFF_SWITCHED.format(profile=target.profile_name)
+        self._handoff_note = note
         return HandoffStatus.OK
+
+    def _handoff_switch_profile(self, profile_name: str) -> bool:
+        """Switch Profile the same way a user pick does (on_profile_selected ->
+        load_profile_data: old connection closed, Not Connected, Excel and
+        parameters cleared). Never connects or runs. True when it took effect."""
+        previous = getattr(self, "_active_profile", None) or ""
+        self.profile_combo.set(profile_name)
+        self._handoff_switching = True
+        try:
+            self.on_profile_selected()
+        finally:
+            self._handoff_switching = False
+        switched = (self.profile_combo.get() == profile_name
+                    and getattr(self, "_active_profile", None) == profile_name)
+        if not switched:
+            # picker back on the Profile that is really loaded
+            self.profile_combo.set(previous)
+        return switched
 
     def _raise_main_window(self) -> None:
         """Bring the existing main window to the front (single instance kept)."""
@@ -15109,9 +15161,11 @@ class DatabaseConnectorGUI:
         except tk.TclError:
             pass
 
-    def _report_handoff(self, request_id: Optional[str], status: HandoffStatus) -> None:
-        """Non-blocking message: request_id + status only (no names/SQL/payload)."""
-        message = self._HANDOFF_MESSAGES.get(status, status.value)
+    def _report_handoff(self, request_id: Optional[str], status: HandoffStatus,
+                        note: Optional[str] = None) -> None:
+        """Non-blocking message: request_id + status (+ fixed note text; the
+        only name it may carry is the Profile switched to). No SQL/payload."""
+        message = note or self._HANDOFF_MESSAGES.get(status, status.value)
         self._handoff_log(
             f"🔗 Planning Progress handoff [{request_id or '-'}] {status.value}: {message}"
         )

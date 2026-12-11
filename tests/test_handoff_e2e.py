@@ -81,6 +81,12 @@ class HandoffEndToEndTests(unittest.TestCase):
 
         self.gui = app.DatabaseConnectorGUI(self.root)
         self.root.update_idletasks()
+        # Round 23: requests resolve against the Connector's saved Profiles
+        # (fake, in memory only - APP_DIR is a temp dir)
+        self.gui.saved_profiles = {
+            name: {"db_type": "FAKE_DB", "db_user": "fake_user", "db_password": "",
+                   "db_host": "fake.invalid", "db_port": "1", "db_name": "FAKE_DB"}
+            for name in (PROFILE, "FAKE_OTHER_PROFILE")}
         self.gui.profile_combo.set(PROFILE)
         self.gui._handoff_dispatcher = hw.HandoffDispatcher()
 
@@ -196,7 +202,8 @@ class HandoffEndToEndTests(unittest.TestCase):
         self.assertIsNone(self.gui._handoff_dispatcher.next_request())  # not applied later
 
     def test_profile_mismatch_keeps_profile_and_selection(self):
-        reply = self.send(payload(profile_name="FAKE_OTHER_PROFILE"))
+        # Round 23: profile_mismatch = Profile unknown to the Connector (D23-6)
+        reply = self.send(payload(profile_name="FAKE_UNKNOWN_PROFILE"))
         self.assertEqual(reply["status"], "profile_mismatch")
         self.assertEqual(self.gui.profile_combo.get(), PROFILE)
         self.assertIsNone(getattr(self.gui, "_script_groups_window", None))
@@ -212,7 +219,7 @@ class HandoffEndToEndTests(unittest.TestCase):
     def test_log_has_request_id_and_status_but_no_names_or_sql(self):
         self.send(payload())
         self.send(payload(request_id="req-bad", sql="DELETE FROM FAKE_T", password="FAKE_PW"))
-        self.send(payload(request_id="req-pm", profile_name="FAKE_OTHER_PROFILE"))
+        self.send(payload(request_id="req-pm", profile_name="FAKE_UNKNOWN_PROFILE"))
         log = self.log_text()
         for expected in ("req-e2e", "req-bad", "req-pm", "ok", "invalid",
                          "profile_mismatch"):

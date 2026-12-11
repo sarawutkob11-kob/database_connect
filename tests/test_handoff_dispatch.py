@@ -574,12 +574,21 @@ def fake_groups():
     ]
 
 
+def fake_saved_profiles():
+    """Profiles the Connector knows (Round 23 resolves against these). Fake only."""
+    return {name: {"db_type": "FAKE_DB", "db_user": "fake_user", "db_password": "",
+                   "db_host": "fake.invalid", "db_port": "1", "db_name": "FAKE_DB"}
+            for name in (PROFILE, "FAKE_OTHER_PROFILE")}
+
+
 def make_gui(busy=False):
     gui = GUI.__new__(GUI)
     gui.root = _FakeRoot()
     gui._main_root = gui.root
     gui.results_text = _FakeText()
     gui.profile_combo = _FakeCombo(PROFILE)
+    gui.saved_profiles = fake_saved_profiles()
+    gui._active_profile = PROFILE
     gui.script_groups = fake_groups()
     gui._is_busy = mock.Mock(return_value=busy)
     gui.selected = []
@@ -631,8 +640,11 @@ class ApplyHandoffTests(unittest.TestCase):
         self.assertIn("deiconify", gui.root.calls)
 
     def test_profile_mismatch_does_not_switch_or_select(self):
+        # Round 23 (D23-6, AC-G28/G29a): profile_mismatch now means the Profile
+        # is unknown to the Connector; a known other Profile is switched to
+        # (covered in tests/test_handoff_group.py).
         gui = make_gui()
-        status = gui._apply_handoff_request(self.request(profile_name="FAKE_OTHER_PROFILE"))
+        status = gui._apply_handoff_request(self.request(profile_name="FAKE_UNKNOWN_PROFILE"))
         self.assertEqual(status, HandoffStatus.PROFILE_MISMATCH)
         gui.show_script_groups_dialog.assert_not_called()
         self.assertEqual(gui.selected, [])

@@ -95,13 +95,19 @@ class ParseInvalidTests(unittest.TestCase):
         self.assert_invalid(raw(body(extra="x")), "unknown_field")
         self.assert_invalid(raw(body(Script_Name="FAKE_S2")), "unknown_field")
 
-    def test_missing_fields_rejected(self):  # AC-4
-        for field in ("version", "request_id", "profile_name", "group_name",
-                      "script_name"):
+    def test_missing_fields_rejected(self):  # AC-4, AC-G27
+        for field in ("version", "request_id", "profile_name", "group_name"):
             data = body()
             del data[field]
             with self.subTest(field=field):
                 self.assert_invalid(raw(data), "missing_field")
+        # Round 23 (AC-G27): script_name is optional -> group-only request
+        data = body()
+        del data["script_name"]
+        req = hp.parse_handoff_request(raw(data))
+        self.assertEqual(req, hp.HandoffRequest("fake-req-001", "FAKE_P1", "FAKE_G1",
+                                                None))
+        self.assertIsNone(req.script_name)
 
     def test_bad_version(self):
         for value in (0, 2, "1", 1.0, True, None, [1]):
@@ -206,8 +212,9 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(self.groups, self.snapshot, "groups must not be mutated")
 
     def resolve(self, profile="FAKE_P1", group="FAKE_G1", script="FAKE_S2",
-                current="FAKE_P1"):
-        return hp.resolve_script_target(self.groups, profile, group, script, current)
+                current="FAKE_P1", known=("FAKE_P1", "FAKE_P2")):
+        return hp.resolve_handoff_target(self.groups, profile, group, script, known,
+                                         current)
 
     def assert_status(self, exc_type, status, **kw):
         with self.assertRaises(exc_type) as ctx:
@@ -216,22 +223,33 @@ class ResolveTests(unittest.TestCase):
         return ctx.exception
 
     def test_exact_match(self):
-        self.assertEqual(self.resolve(), hp.ResolvedScriptTarget("FAKE_P1", "FAKE_G1", 1))
+        self.assertEqual(self.resolve(),
+                         hp.ResolvedTarget("FAKE_P1", "FAKE_G1", 1, False))
         self.assertEqual(self.resolve(script="FAKE_S3").script_index, 2)
 
     def test_same_group_name_other_profile(self):  # AC-7
         target = self.resolve(profile="FAKE_P2", current="FAKE_P2")
-        self.assertEqual(target, hp.ResolvedScriptTarget("FAKE_P2", "FAKE_G1", 0))
+        self.assertEqual(target, hp.ResolvedTarget("FAKE_P2", "FAKE_G1", 0, False))
 
-    def test_profile_mismatch_checked_before_search(self):  # D3
+    def test_profile_mismatch_checked_before_search(self):  # D3 -> D23-6, AC-G28
+        # Round 23: profile_mismatch now means "Profile unknown to the Connector"
+        # and is checked before the Group search.
         err = self.assert_status(hp.HandoffProfileMismatch, S.PROFILE_MISMATCH,
-                                 profile="FAKE_P2", current="FAKE_P1")
-        self.assertEqual(err.reason, "profile_mismatch")
-        # even when the target exists only in the other Profile, no fallback
+                                 profile="FAKE_P2", known=("FAKE_P1",))
+        self.assertEqual(err.reason, "profile_unknown")
+        # unknown Profile wins even when the Group would not exist
         self.assert_status(hp.HandoffProfileMismatch, S.PROFILE_MISMATCH,
-                           profile="FAKE_P1", current="FAKE_P2")
-        self.assert_status(hp.HandoffProfileMismatch, S.PROFILE_MISMATCH,
-                           current="")
+                           profile="FAKE_P9", group="FAKE_NOPE")
+        # a different current Profile is no longer an error: switch_profile
+        target = self.resolve(profile="FAKE_P2", current="FAKE_P1")
+        self.assertEqual(target, hp.ResolvedTarget("FAKE_P2", "FAKE_G1", 0, True))
+        target = self.resolve(profile="FAKE_P1", current="FAKE_P2")
+        self.assertEqual(target, hp.ResolvedTarget("FAKE_P1", "FAKE_G1", 1, True))
+        self.assertTrue(self.resolve(current="").switch_profile)
+        # the lookup stays in the requested Profile: no fallback to the current one
+        err = self.assert_status(hp.HandoffNotFound, S.NOT_FOUND, profile="FAKE_P2",
+                                 script="FAKE_S3", current="FAKE_P1")
+        self.assertEqual(err.reason, "script_not_found")
 
     def test_group_not_found(self):  # AC-5
         err = self.assert_status(hp.HandoffNotFound, S.NOT_FOUND, group="FAKE_NOPE")
@@ -249,7 +267,7 @@ class ResolveTests(unittest.TestCase):
                            profile="fake_p1")
         # case-different group name is a different group, resolved exactly
         target = self.resolve(group="fake_g1")
-        self.assertEqual(target, hp.ResolvedScriptTarget("FAKE_P1", "fake_g1", 0))
+        self.assertEqual(target, hp.ResolvedTarget("FAKE_P1", "fake_g1", 0, False))
 
     def test_duplicate_script_is_ambiguous(self):  # AC-6
         err = self.assert_status(hp.HandoffAmbiguous, S.AMBIGUOUS, script="FAKE_DUP")
@@ -261,10 +279,14 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(err.reason, "group_ambiguous")
 
     def test_invalid_names(self):
-        for kw in ({"profile": ""}, {"group": "   "}, {"script": None},
-                   {"script": "a" * 257}, {"group": 3}, {"current": None}):
+        for kw in ({"profile": ""}, {"group": "   "}, {"script": ""},
+                   {"script": "a" * 257}, {"group": 3}, {"current": None},
+                   {"script": 5}):
             with self.subTest(kw=kw):
                 self.assert_status(hp.HandoffInvalid, S.INVALID, **kw)
+        # Round 23 (AC-G27/G28): script None is a group-only request, not invalid
+        self.assertEqual(self.resolve(script=None),
+                         hp.ResolvedTarget("FAKE_P1", "FAKE_G1", None, False))
 
     def test_malformed_entries_are_skipped_not_guessed(self):
         self.groups[:] = [None, "x", {"profile": "FAKE_P1", "name": "FAKE_G1",
@@ -292,8 +314,9 @@ class ResolveTests(unittest.TestCase):
 
     def test_target_is_frozen_and_has_no_sql(self):
         target = self.resolve()
-        self.assertEqual(set(hp.ResolvedScriptTarget.__dataclass_fields__),
-                         {"profile_name", "group_name", "script_index"})
+        self.assertEqual(set(hp.ResolvedTarget.__dataclass_fields__),
+                         {"profile_name", "group_name", "script_index",
+                          "switch_profile"})
         with self.assertRaises(Exception):
             target.script_index = 0  # type: ignore[misc]
 
@@ -320,8 +343,9 @@ class IsolationTests(unittest.TestCase):  # AC-11, AC-13: no execution path
     def test_parse_then_resolve_flow(self):
         groups = groups_fixture()
         req = hp.parse_handoff_request(raw(body()))
-        target = hp.resolve_script_target(groups, req.profile_name, req.group_name,
-                                          req.script_name, "FAKE_P1")
+        target = hp.resolve_handoff_target(groups, req.profile_name, req.group_name,
+                                           req.script_name, ("FAKE_P1", "FAKE_P2"),
+                                           "FAKE_P1")
         self.assertEqual(groups[0]["scripts"][target.script_index]["name"], "FAKE_S2")
         ack = json.loads(hp.encode_ack(req.request_id, S.OK))
         self.assertEqual(ack, {"request_id": "fake-req-001", "status": "ok"})
