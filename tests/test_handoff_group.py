@@ -666,7 +666,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
                                side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
-        self.load_profile_data.assert_called_once_with(self.gui, P_B)
+        # T105: not connected -> the previous Profile is reloaded after the failure
+        self.assertEqual(self.load_profile_data.call_args_list,
+                         [mock.call(self.gui, P_B), mock.call(self.gui, P_A)])
         self.messagebox.showerror.assert_not_called()
         self.assertEqual(self.gui.profile_combo.get(), P_A)
         self.assertEqual(self.gui._active_profile, P_A)
@@ -676,6 +678,84 @@ class GroupHandoffGuiTests(unittest.TestCase):
         self.assertNotIn("FAKE_SECRET_DETAIL", log)
         self.assertIsNone(getattr(self.gui, "_script_groups_window", None))
         self.assert_nothing_ran()
+
+    # ---- T105: failed switch restores the previous Profile ------------------
+    def _fail_inserts_of(self, value):
+        """Raise inside load_profile_data when a field gets `value` (fake)."""
+        real_insert = app.ttk.Entry.insert
+
+        def insert(entry, index, text):
+            if text == value:
+                raise RuntimeError("FAKE_SECRET_DETAIL")
+            return real_insert(entry, index, text)
+        return mock.patch.object(app.ttk.Entry, "insert", autospec=True, side_effect=insert)
+
+    def test_t105_midway_failure_reloads_previous_profile_fields(self):
+        self.gui.saved_profiles[P_B] = dict(fake_profile(P_B), db_user="fake_user_b",
+                                            db_host="b.fake.invalid")
+        with self._fail_inserts_of("b.fake.invalid"):
+            reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
+        self.assertEqual(reply, {"request_id": "req-g", "status": "busy"})
+        self.assertEqual(self.gui.db_user.get(), "fake_user")
+        self.assertEqual(self.gui.db_host.get(), "fake.invalid")
+        self.assertEqual(self.gui.db_name.get(), f"{P_A}_DB")
+        self.assertEqual(self.gui.profile_combo.get(), P_A)
+        self.assertEqual(self.gui._active_profile, P_A)
+        self.assertIsNone(self.gui.engine)
+        self.assertIn("Not Connected", self.gui.status_label.cget("text"))
+        log = self.gui.results_text.get(self.log_mark, app.tk.END)
+        self.assertIn(f"คืนค่า Profile เดิม '{P_A}' แล้ว (Not Connected)", log)
+        self.assertIn("กด Connect", log)
+        self.messagebox.showerror.assert_not_called()
+        self.assert_nothing_ran()
+
+    def test_t105_failure_after_active_profile_set_is_not_reported_switched(self):
+        # load_profile_data fails after _active_profile = P_B (update_jobs_list):
+        # load returns False -> busy + restore, never "สลับเป็น ... แล้ว"
+        real = app.DatabaseConnectorGUI.update_jobs_list
+        calls = {"n": 0}
+
+        def flaky(gui):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("FAKE_SECRET_DETAIL")
+            return real(gui)
+        with mock.patch.object(app.DatabaseConnectorGUI, "update_jobs_list",
+                               autospec=True, side_effect=flaky):
+            reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
+        self.assertEqual(reply["status"], "busy")
+        self.assertEqual(self.gui.profile_combo.get(), P_A)
+        self.assertEqual(self.gui._active_profile, P_A)
+        self.assertEqual(self.gui.db_name.get(), f"{P_A}_DB")
+        log = self.gui.results_text.get(self.log_mark, app.tk.END)
+        self.assertNotIn(f"สลับเป็น Profile '{P_B}' แล้ว", log)
+        self.assertIn(f"สลับเป็น Profile '{P_B}' ไม่สำเร็จ", log)
+        self.assertIn(f"คืนค่า Profile เดิม '{P_A}'", log)
+        self.assertNotIn("FAKE_SECRET_DETAIL", log)
+        self.assertIsNone(getattr(self.gui, "_script_groups_window", None))
+
+    def test_t105_failure_before_reset_keeps_open_connection(self):
+        # nothing touched yet (connection still open) -> picker only, no reload
+        engine = self.connect_fake()
+        with mock.patch.object(self.gui, "_reset_profile_session_state",
+                               side_effect=RuntimeError("x")):
+            reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
+        self.assertEqual(reply["status"], "busy")
+        self.load_profile_data.assert_called_once_with(self.gui, P_B)
+        self.assertIs(self.gui.engine, engine)
+        self.assertEqual(engine.disposed, 0)
+        self.assertEqual(self.gui.profile_combo.get(), P_A)
+        self.assertEqual(self.gui._active_profile, P_A)
+        self.assertEqual(self.gui.db_name.get(), f"{P_A}_DB")
+        log = self.gui.results_text.get(self.log_mark, app.tk.END)
+        self.assertNotIn("คืนค่า Profile เดิม", log)
+        self.messagebox.showerror.assert_not_called()
+
+    def test_t105_load_profile_data_returns_success_flag(self):
+        self.assertIs(self.gui.load_profile_data(P_B), True)
+        with mock.patch.object(self.gui, "_reset_profile_session_state",
+                               side_effect=RuntimeError("x")):
+            self.assertIs(self.gui.load_profile_data(P_A), False)
 
     def test_user_profile_load_error_still_shows_messagebox(self):
         # outside a handoff the user pick keeps its error box

@@ -11780,8 +11780,10 @@ class DatabaseConnectorGUI:
         self.execute_btn.config(state="disabled")
         self.inspect_btn.config(state="disabled")
 
-    def load_profile_data(self, profile_name):
-        """โหลดข้อมูลจาก profile"""
+    def load_profile_data(self, profile_name) -> bool:
+        """โหลดข้อมูลจาก profile — True เมื่อโหลดครบทุกขั้น, False เมื่อ error
+        (ผลเดียวกันเก็บใน self._profile_load_ok ให้ผู้เรียกผ่าน on_profile_selected)"""
+        self._profile_load_ok = False
         try:
             config = self.saved_profiles[profile_name]
 
@@ -11819,12 +11821,15 @@ class DatabaseConnectorGUI:
 
             self.update_jobs_list()
             self.results_text.see(tk.END)
+            self._profile_load_ok = True
+            return True
         except Exception as e:
             if getattr(self, "_handoff_switching", False) is True:
                 # handoff apply: no blocking box; log the error type only
                 self._handoff_log(f"⚠ Failed to load profile: {type(e).__name__}")
-                return
+                return False
             messagebox.showerror("Error", f"Failed to load profile:\n{str(e)}")
+            return False
 
     def auto_load_last_profile(self):
         """Auto-load profile ล่าสุดที่ใช้"""
@@ -15014,6 +15019,9 @@ class DatabaseConnectorGUI:
         "หรือเลือก Script แล้วกด ▶ Run Script เอง"
     )
     _HANDOFF_SWITCHED = " · สลับเป็น Profile '{profile}' แล้ว (Not Connected) — กด Connect เอง"
+    _HANDOFF_RESTORED = (
+        "↩ คืนค่า Profile เดิม '{profile}' แล้ว (Not Connected) — กด Connect ใหม่เอง"
+    )
     _HANDOFF_SWITCH_FAILED = (
         "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คง Profile เดิมไว้ ไม่ได้เปลี่ยนการเลือก"
     )
@@ -15133,20 +15141,41 @@ class DatabaseConnectorGUI:
     def _handoff_switch_profile(self, profile_name: str) -> bool:
         """Switch Profile the same way a user pick does (on_profile_selected ->
         load_profile_data: old connection closed, Not Connected, Excel and
-        parameters cleared). Never connects or runs. True when it took effect."""
+        parameters cleared). Never connects or runs. True when it took effect;
+        on failure the previous Profile is restored (_handoff_restore_profile)."""
         previous = getattr(self, "_active_profile", None) or ""
+        engine_before = getattr(self, "engine", None)
         self.profile_combo.set(profile_name)
+        self._profile_load_ok = False  # set True only by a complete load_profile_data
         self._handoff_switching = True
         try:
             self.on_profile_selected()
         finally:
             self._handoff_switching = False
-        switched = (self.profile_combo.get() == profile_name
+        switched = (getattr(self, "_profile_load_ok", False) is True and self.profile_combo.get() == profile_name
                     and getattr(self, "_active_profile", None) == profile_name)
         if not switched:
-            # picker back on the Profile that is really loaded
-            self.profile_combo.set(previous)
+            self._handoff_restore_profile(previous, engine_before)
         return switched
+
+    def _handoff_restore_profile(self, previous: str, engine_before: Any) -> None:
+        """Failed handoff switch: put the previous Profile back. Connection
+        still open -> nothing was touched, picker only. Otherwise reload its
+        saved fields like a user pick (Not Connected, no box, never connects)."""
+        self.profile_combo.set(previous)
+        still_connected = engine_before is not None and self.engine is engine_before
+        if still_connected or previous not in getattr(self, "saved_profiles", {}):
+            self._active_profile = previous
+            return
+        self._handoff_switching = True
+        try:
+            restored = self.load_profile_data(previous) is True
+        finally:
+            self._handoff_switching = False
+        self.profile_combo.set(previous)
+        self._active_profile = previous
+        if restored:
+            self._handoff_log(self._HANDOFF_RESTORED.format(profile=previous))
 
     def _raise_main_window(self) -> None:
         """Bring the existing main window to the front (single instance kept)."""
