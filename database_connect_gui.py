@@ -39,6 +39,29 @@ if getattr(sys, "frozen", False):
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Where errors that are deliberately not raised get one short line (see
+# log_suppressed). The app sets this to its result pane; None -> `logging`.
+_suppressed_log_sink: Optional[Callable[[str], None]] = None
+
+
+def log_suppressed(context: str, exc: BaseException) -> None:
+    """One-line note for an error that is swallowed on purpose but worth
+    knowing about: fixed context text + exception class name only (never
+    str(exc), which can echo a connection string or password). Never raises;
+    off the main thread it goes to `logging`, not to Tk."""
+    line = f"⚠ {context}: {type(exc).__name__}"
+    try:
+        sink = _suppressed_log_sink
+        if sink is not None and threading.current_thread() is threading.main_thread():
+            sink(line)
+        else:
+            import logging
+
+            logging.getLogger("database_connect_gui").warning(line)
+    except Exception:
+        pass  # logging must never turn a swallowed error into a new one
+
+
 # ===================================================
 # Show query results the same way DBeaver does
 # (column names as the database returns them, exact numbers,
@@ -2959,7 +2982,7 @@ class DatabaseConnectorGUI:
             password_frame, show="*", font=UI_FONT, style="Password.Fluent.TEntry"
         )
         self.db_password.grid(row=1, column=0, sticky=(tk.W, tk.E))
-        self.db_password.insert(0, "test")
+        # no default value: a pre-filled password could be saved as the real one
 
         # Eye icon sits inside the entry, right-aligned and vertically centered
         self.password_visible = False
@@ -3620,7 +3643,7 @@ class DatabaseConnectorGUI:
                     len(jobs_override) if jobs_override is not None else len(self.get_jobs_to_run())
                 )
             except Exception:
-                total = 0
+                total = 0  # progress banner only; the run itself reports the real error
             self._ui_progress = {"total": total, "index": 0, "name": "", "kind": "jobs"}
             return _orig_run_selected_job(jobs_override)
 
@@ -3702,7 +3725,7 @@ class DatabaseConnectorGUI:
                 try:
                     _sb_log.config(text=f"Log: logs/{os.path.basename(self._run_log_path())}")
                 except Exception:
-                    pass
+                    pass  # status-bar label only; widget may be destroyed
                 line, col = self.sql_context.index(tk.INSERT).split(".")
                 _sb_cursor.config(text=f"Ln {line}, Col {int(col) + 1}")
             except tk.TclError:
@@ -8000,12 +8023,16 @@ class DatabaseConnectorGUI:
         # Clean port - ensure it's just the number
         port_clean = port.strip().split(":")[0] if ":" in port else port.strip()
 
-        if db_type == "PostgreSQL":
+        if db_type in ("PostgreSQL", "MySQL"):
+            # "host:1234" typed in the Host box: the separate Port field wins
+            # (like Oracle). Only a single ":" is cut, so IPv6 stays whole.
+            host_clean = host
+            if port_clean and host.count(":") == 1:
+                host_clean = host.split(":")[0]
+            driver = "postgresql+pg8000" if db_type == "PostgreSQL" else "mysql+pymysql"
             return DatabaseConnectorGUI._render_db_url(
-                "postgresql+pg8000", user, password, host, port_clean, database
+                driver, user, password, host_clean, port_clean, database
             )
-        elif db_type == "MySQL":
-            return DatabaseConnectorGUI._render_db_url("mysql+pymysql", user, password, host, port_clean, database)
         elif db_type == "Microsoft SQL Server":
             # Use ODBC connection string format to avoid DSN length issues.
             # Newest installed driver wins; app_settings.json may name one
@@ -8087,8 +8114,8 @@ class DatabaseConnectorGUI:
             if engine is not None:
                 try:
                     engine.dispose()
-                except Exception:
-                    pass
+                except Exception as dispose_error:
+                    log_suppressed("Dispose of failed engine", dispose_error)
             self._replace_engine(None)
             self.execute_btn.config(state="disabled")
             self.inspect_btn.config(state="disabled")
@@ -8149,8 +8176,8 @@ class DatabaseConnectorGUI:
         if old is not None and old is not engine:
             try:
                 old.dispose()
-            except Exception:
-                pass
+            except Exception as dispose_error:
+                log_suppressed("Dispose of previous engine", dispose_error)
 
     def _capture_run_target(self) -> Optional[RunTarget]:
         """Main thread, once per run: the engine to use and where it points.
@@ -11324,8 +11351,9 @@ class DatabaseConnectorGUI:
 
                                     df[col] = df[col].map(clean_value)
 
-                                except Exception:
-                                    pass
+                                except Exception as clean_error:
+                                    # column is exported as it is (not cleaned)
+                                    log_suppressed("Export cell cleanup skipped", clean_error)
 
                             import re
 
@@ -11437,7 +11465,7 @@ class DatabaseConnectorGUI:
                                     max_len = max(max_len, longest_value + 2)
 
                                 except Exception:
-                                    pass
+                                    pass  # cosmetic: keep the header-based column width
 
                                 ws.column_dimensions[letter].width = min(max_len, 80)
 
@@ -11774,7 +11802,7 @@ class DatabaseConnectorGUI:
             try:
                 self.root.after_cancel(after_id)
             except Exception:
-                pass
+                pass  # timer already fired or the window is gone: nothing to cancel
 
     def _reset_profile_connection_state(self, engine_at_switch):
         """Clear the previous profile's connection; waits if a query/job is still running."""
@@ -11801,8 +11829,8 @@ class DatabaseConnectorGUI:
         if engine is not None:
             try:
                 engine.dispose()
-            except Exception:
-                pass
+            except Exception as dispose_error:
+                log_suppressed("Dispose of old engine", dispose_error)
 
         self.status_label.config(text="❌ Not Connected", foreground="#e74c3c")
         self.execute_btn.config(state="disabled")
@@ -15050,12 +15078,21 @@ class DatabaseConnectorGUI:
     _HANDOFF_RESTORED = (
         "↩ คืนค่า Profile เดิม '{profile}' แล้ว (Not Connected) — กด Connect ใหม่เอง"
     )
+    _HANDOFF_NOT_FOUND_SWITCHED = (
+        "ไม่พบ Group/Script ที่ขอ — ไม่ได้เปลี่ยนการเลือก แต่สลับเป็น Profile "
+        "'{profile}' แล้ว (Not Connected) — กด Connect เอง"
+    )
     _HANDOFF_SWITCH_FAILED = (
         "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คง Profile เดิมไว้ ไม่ได้เปลี่ยนการเลือก"
     )
     _HANDOFF_SWITCH_FAILED_CLOSED = (
         "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คืนค่า Profile เดิมแล้ว แต่ connection เดิมถูกปิด "
         "(Not Connected) กด Connect ใหม่เอง ไม่ได้เปลี่ยนการเลือก"
+    )
+    _HANDOFF_SWITCH_FAILED_CLOSE_PENDING = (
+        "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คืนค่า Profile เดิมไม่ได้ครบ "
+        "connection เดิมอาจถูกปิดภายหลัง (Not Connected) ตรวจสถานะก่อนกด Run "
+        "ไม่ได้เปลี่ยนการเลือก"
     )
     _HANDOFF_RESTORE_FAILED = (
         "⚠ คืนค่า Profile เดิมไม่สำเร็จ ({error}) — เคลียร์การเลือก Profile แล้ว "
@@ -15091,7 +15128,7 @@ class DatabaseConnectorGUI:
         try:
             self._drain_handoff()
         except Exception as e:  # never let one request stop the poll
-            print(f"Handoff poll failed: {type(e).__name__}")
+            self._handoff_log(f"⚠ Handoff poll failed: {type(e).__name__}")
         if not server.running:  # listener gave up after repeated pipe errors
             self._handoff_server = None
             self._handoff_log(
@@ -15115,7 +15152,7 @@ class DatabaseConnectorGUI:
             try:
                 status = self._apply_handoff_request(pending.request)
             except Exception as e:
-                print(f"Handoff apply failed: {type(e).__name__}")
+                self._handoff_log(f"⚠ Handoff apply failed: {type(e).__name__}")
             finally:
                 self._handoff_commit = None
                 pending.finish(status)
@@ -15162,16 +15199,22 @@ class DatabaseConnectorGUI:
         if target.switch_profile and not self._handoff_switch_profile(target.profile_name):
             # no protocol change: 'busy' = nothing selected (the old connection
             # may have been closed, see note), try again (D23)
-            failed = (
-                self._HANDOFF_SWITCH_FAILED_CLOSED
-                if getattr(self, "_handoff_connection_closed", False) is True
-                else self._HANDOFF_SWITCH_FAILED
-            )
+            if getattr(self, "_handoff_connection_closed", False) is True:
+                failed = self._HANDOFF_SWITCH_FAILED_CLOSED
+            elif getattr(self, "_handoff_close_pending", False) is True:
+                failed = self._HANDOFF_SWITCH_FAILED_CLOSE_PENDING
+            else:
+                failed = self._HANDOFF_SWITCH_FAILED
             self._handoff_note = failed.format(profile=target.profile_name)
             return HandoffStatus.BUSY
         self.show_script_groups_dialog()
         select = getattr(self, "_script_groups_select", None)
         if select is None or not select(target.group_name, target.script_index):
+            if target.switch_profile:
+                # not_found says "selection unchanged", but the Profile did switch
+                self._handoff_note = self._HANDOFF_NOT_FOUND_SWITCHED.format(
+                    profile=target.profile_name
+                )
             return HandoffStatus.NOT_FOUND
         note = self._HANDOFF_GROUP_OK if target.script_index is None else None
         if target.switch_profile:
@@ -15243,18 +15286,33 @@ class DatabaseConnectorGUI:
             self.on_profile_selected()
         finally:
             self._handoff_switching = False
-        switched = (
-            getattr(self, "_profile_load_ok", False) is True
-            and self.profile_combo.get() == profile_name
-            and getattr(self, "_active_profile", None) == profile_name
-        )
+        switched = self._handoff_switch_took_effect(profile_name)
         self._handoff_connection_closed = False
+        self._handoff_close_pending = False
         if not switched:
             self._handoff_restore_profile(previous, snapshot)
             self._handoff_connection_closed = (
                 engine_before is not None and self.engine is not engine_before
             )
+            # A deferred reset still queued (restore failed, so it was not
+            # cancelled; fail-safe: it keeps running) closes the old
+            # connection a moment later even though it is still open now.
+            self._handoff_close_pending = (
+                not self._handoff_connection_closed
+                and isinstance(getattr(self, "_reset_after_id", None), str)
+            )
         return switched
+
+    def _handoff_switch_took_effect(self, profile_name: str) -> bool:
+        """True only when load_profile_data finished completely (its result is
+        left in _profile_load_ok because on_profile_selected is an event
+        handler and returns nothing) and combo + active Profile both show
+        the requested Profile."""
+        if getattr(self, "_profile_load_ok", False) is not True:
+            return False
+        if self.profile_combo.get() != profile_name:
+            return False
+        return getattr(self, "_active_profile", None) == profile_name
 
     def _handoff_restore_profile(self, previous: str, snapshot: Optional[dict]) -> None:
         """Failed handoff switch: put back the fields the user had (snapshot
@@ -15358,6 +15416,8 @@ def main():
         return
     root = tk.Tk()
     app = DatabaseConnectorGUI(root)
+    global _suppressed_log_sink
+    _suppressed_log_sink = app._handoff_log  # swallowed errors -> result pane
     # Only the instance that owns the single-instance mutex listens (R20-T3)
     try:
         app.start_handoff_listener()

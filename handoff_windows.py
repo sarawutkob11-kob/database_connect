@@ -276,7 +276,14 @@ class HandoffPipeServer:
         return 0
 
     def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
-        """Unblock and join the worker, then close the pipe. True when stopped."""
+        """Unblock and join the worker, then close the pipe. True when stopped.
+
+        Blocks the caller (the Tk main thread on app exit) only while the
+        worker is still alive: it polls in 50 ms steps and returns as soon as
+        the thread ends, so the usual cost is a few ms. `timeout` (2 s) is the
+        worst case for a worker stuck in I/O and must stay bounded: the handle
+        is closed only after the thread is gone, so a shorter or fire-and-
+        forget stop would risk closing a handle another thread is using."""
         self._stopping.set()
         thread = self._thread
         deadline = time.monotonic() + timeout
@@ -340,7 +347,14 @@ class HandoffPipeServer:
         return error or self._api.flush(self._handle)
 
     def _with_deadline(self, action: Callable[[], Any]) -> Any:
-        """Run blocking pipe I/O; cancel it after `io_timeout` seconds."""
+        """Run blocking pipe I/O; cancel it after `io_timeout` seconds.
+
+        Invariant: CancelSynchronousIo targets the whole worker thread, not
+        this action. If the Timer fires just after `action` returned (and
+        before timer.cancel()), the cancel can hit the NEXT blocking call;
+        that call then fails with ERROR_OPERATION_ABORTED, which _run treats
+        as a stray cancel (`continue`), so the worst case is one dropped
+        request, never a hang or a crash."""
         timer = threading.Timer(self._io_timeout, self._cancel_own_io)
         timer.daemon = True
         timer.start()
