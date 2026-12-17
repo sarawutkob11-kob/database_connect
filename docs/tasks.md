@@ -4,4 +4,5 @@
 
 ## งานค้าง
 
-(ไม่มี)
+- [x] W19: `get_connection_string` สาขา Oracle ต้องไม่ตัด IPv6 (`::1`, `[::1]`); ตัด `:port` เฉพาะ host ที่มี `:` ตัวเดียว หรือ `[ipv6]:port` (ใช้ helper ร่วมกับ PostgreSQL/MySQL)
+- [x] W20: ป้องกัน entry ผิดรูปจากไฟล์ JSON (จุด `.get("profile")` และเส้นทางเดียวกัน): ข้าม ไม่ crash ไม่ทิ้งข้อมูลตอน save กลับ

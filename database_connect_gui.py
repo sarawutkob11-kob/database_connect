@@ -623,6 +623,55 @@ def _belongs_to_profile(item: Any, profile_name: str) -> bool:
     return isinstance(item, dict) and item.get("profile") == profile_name
 
 
+def _is_usable_group(group: Any) -> bool:
+    """True when a Script Group can be shown / run: a dict with a text "name"
+    whose "scripts" (if present) is a list of dicts. Others are only skipped;
+    they stay in memory and in script_groups.json."""
+    if not isinstance(group, dict) or not isinstance(group.get("name"), str):
+        return False
+    scripts = group.get("scripts", [])
+    return isinstance(scripts, list) and all(isinstance(s, dict) for s in scripts)
+
+
+def _usable_profile_groups(groups: list, profile: str) -> list:
+    """The usable Script Groups of one profile, in file order."""
+    return [g for g in groups if _is_usable_group(g) and _belongs_to_profile(g, profile)]
+
+
+def _query_text(item: Mapping[str, Any]) -> str:
+    """The "query" of a job / script for showing or running; "" when it is not
+    text (e.g. null in a hand-edited file). The stored value is not changed."""
+    query = item.get("query")
+    return query if isinstance(query, str) else ""
+
+
+def _group_for_disk(group: Any) -> Any:
+    """Group without runtime script keys ('_*', 'run_index'). Anything
+    malformed is returned as it is, so saving never drops it."""
+    if not isinstance(group, dict):
+        return group
+    scripts = group.get("scripts", [])
+    if not isinstance(scripts, list):
+        return group
+    return dict(group, scripts=[
+        {k: v for k, v in s.items() if not k.startswith("_") and k != "run_index"}
+        if isinstance(s, dict) else s
+        for s in scripts
+    ])
+
+
+def _host_without_port(host: str, cut_single_colon: bool = True) -> str:
+    """Host for URL.create. "[ipv6]" / "[ipv6]:port" give the bare address
+    (URL.create adds the brackets itself). "host:port" (exactly one ":") is cut
+    when cut_single_colon; a bare IPv6 address is never cut."""
+    bracketed = re.fullmatch(r"\[([^\]]*:[^\]]*)\](?::\d*)?", host)
+    if bracketed:
+        return bracketed.group(1)
+    if cut_single_colon and host.count(":") == 1:
+        return host.split(":")[0]
+    return host
+
+
 def _quote_identifier_if_needed(name: Any, db_type: str) -> str:
     """Quote with "..." only when the dialect requires it (upper case, special
     chars, leading digit, reserved word) - SQLAlchemy identifier_preparer.quote.
@@ -1302,7 +1351,7 @@ def parse_script_groups_import(data: Any) -> list:
 
 def _profile_group_names(script_groups: list, profile: str) -> dict:
     """{lower-case name: group} for the groups of one profile."""
-    return {g["name"].lower(): g for g in script_groups if g.get("profile") == profile}
+    return {g["name"].lower(): g for g in _usable_profile_groups(script_groups, profile)}
 
 
 def script_group_name_clashes(script_groups: list, incoming: list, profile: str) -> list:
@@ -4334,7 +4383,8 @@ class DatabaseConnectorGUI:
         current_profile = self.profile_combo.get()
 
         filtered_jobs = [
-            job for job in self.saved_jobs if job.get("profile", current_profile) == current_profile
+            job for job in self.saved_jobs
+            if isinstance(job, dict) and job.get("profile", current_profile) == current_profile
         ]
 
         # Forget ticks of jobs that were deleted
@@ -4467,7 +4517,8 @@ class DatabaseConnectorGUI:
     def _current_profile_jobs(self):
         current_profile = self.profile_combo.get()
         return [
-            job for job in self.saved_jobs if job.get("profile", current_profile) == current_profile
+            job for job in self.saved_jobs
+            if isinstance(job, dict) and job.get("profile", current_profile) == current_profile
         ]
 
     def get_jobs_to_run(self):
@@ -4554,7 +4605,7 @@ class DatabaseConnectorGUI:
     def load_job_to_editor(self, job):
         """Load job to SQL editor - CLEAN output"""
         self.sql_context.delete(1.0, tk.END)
-        self.sql_context.insert(1.0, job["query"])
+        self.sql_context.insert(1.0, _query_text(job))
         self._apply_job_excel_state(job)
 
         self.results_text.delete("1.0", tk.END)
@@ -4622,7 +4673,7 @@ class DatabaseConnectorGUI:
 
         query_scroll.config(command=query_text.yview)
 
-        query_text.insert("1.0", job["query"])
+        query_text.insert("1.0", _query_text(job))
 
         # ===================================================
         # Excel Parameter Tools
@@ -4828,13 +4879,7 @@ class DatabaseConnectorGUI:
             )
             return False
         path = self._script_groups_path()
-        clean = []
-        for group in self.script_groups:
-            scripts = [
-                {k: v for k, v in script.items() if not k.startswith("_") and k != "run_index"}
-                for script in group.get("scripts", [])
-            ]
-            clean.append(dict(group, scripts=scripts))
+        clean = [_group_for_disk(group) for group in self.script_groups]
         try:
             if not getattr(self, "_script_groups_backup_done", False):
                 self._backup_script_groups_once(path)
@@ -5004,7 +5049,7 @@ class DatabaseConnectorGUI:
         """Sidebar "Export Groups": export ALL groups of the current profile."""
         self._ensure_script_groups_loaded()
         profile = self.profile_combo.get()
-        groups = [g for g in self.script_groups if g.get("profile") == profile]
+        groups = _usable_profile_groups(self.script_groups, profile)
         return self.export_script_groups(self.root, groups, profile)
 
     def sidebar_import_script_groups(self) -> Optional[str]:
@@ -5114,7 +5159,7 @@ class DatabaseConnectorGUI:
 
         query_text = scrolledtext.ScrolledText(content, height=14, font=("Courier", 9), undo=True)
         query_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        query_text.insert("1.0", script.get("query", ""))
+        query_text.insert("1.0", _query_text(script))
         query_text.edit_reset()
         name_entry.focus_set()
 
@@ -5390,7 +5435,7 @@ class DatabaseConnectorGUI:
             profile_label.config(text=f"เก็บ Script เป็นชุด แยกจาก Saved Jobs · Profile: {profile or '-'}")
             previous = current_group()
             keep = select_name or (previous["name"] if previous else None)
-            state["groups"] = [g for g in self.script_groups if g.get("profile") == profile]
+            state["groups"] = _usable_profile_groups(self.script_groups, profile)
             groups_box.delete(0, tk.END)
             for g in state["groups"]:
                 groups_box.insert(tk.END, f"{g['name']}  ({len(g.get('scripts', []))})")
@@ -5426,7 +5471,7 @@ class DatabaseConnectorGUI:
                 index = 0 if select_index is None else max(0, min(select_index, len(scripts) - 1))
                 scripts_box.selection_set(index)
                 scripts_box.see(index)
-                show_preview(scripts[index].get("query", ""))
+                show_preview(_query_text(scripts[index]))
             else:
                 show_preview("This group has no scripts yet — add one with the buttons below.")
             update_buttons()
@@ -5450,7 +5495,7 @@ class DatabaseConnectorGUI:
             group = current_group()
             index = current_script_index()
             if group is not None and index is not None:
-                show_preview(group["scripts"][index].get("query", ""))
+                show_preview(_query_text(group["scripts"][index]))
             update_buttons()
 
         def name_taken(name, ignore=None):
@@ -5635,7 +5680,10 @@ class DatabaseConnectorGUI:
 
         def group_jobs(group):
             profile = state["profile"]
-            return [dict(script, profile=profile) for script in group.get("scripts", [])]
+            return [
+                dict(script, profile=profile, query=_query_text(script))
+                for script in group.get("scripts", [])
+            ]
 
         def run_group():
             group = current_group()
@@ -5768,7 +5816,9 @@ class DatabaseConnectorGUI:
         """Save current jobs as a preset"""
         current_profile = self.profile_combo.get()
 
-        profile_jobs = [job for job in self.saved_jobs if job.get("profile") == current_profile]
+        profile_jobs = [
+            job for job in self.saved_jobs if _belongs_to_profile(job, current_profile)
+        ]
 
         for index, job in enumerate(profile_jobs, start=1):
             job["run_index"] = index
@@ -8025,10 +8075,8 @@ class DatabaseConnectorGUI:
 
         if db_type in ("PostgreSQL", "MySQL"):
             # "host:1234" typed in the Host box: the separate Port field wins
-            # (like Oracle). Only a single ":" is cut, so IPv6 stays whole.
-            host_clean = host
-            if port_clean and host.count(":") == 1:
-                host_clean = host.split(":")[0]
+            # (like Oracle); with an empty Port field it is left as typed.
+            host_clean = _host_without_port(host, cut_single_colon=bool(port_clean))
             driver = "postgresql+pg8000" if db_type == "PostgreSQL" else "mysql+pymysql"
             return DatabaseConnectorGUI._render_db_url(
                 driver, user, password, host_clean, port_clean, database
@@ -8051,7 +8099,7 @@ class DatabaseConnectorGUI:
         elif db_type == "Oracle":
             # Oracle connection string format - use oracledb (thin mode - no Oracle Client needed)
             # Clean host in case it contains port
-            host_clean = host.split(":")[0] if ":" in host else host
+            host_clean = _host_without_port(host)
             # oracledb format: host:port/?service_name=<database>
             return DatabaseConnectorGUI._render_db_url(
                 "oracle+oracledb", user, password, host_clean, port_clean,
@@ -10401,7 +10449,8 @@ class DatabaseConnectorGUI:
             return
         if not 0 <= script_index < len(scripts) or not isinstance(scripts[script_index], Mapping):
             return
-        job: Dict[str, Any] = dict(scripts[script_index], profile=profile)
+        script = scripts[script_index]
+        job: Dict[str, Any] = dict(script, profile=profile, query=_query_text(script))
         self.run_job(job, log_sql=False, action="Run Script")
 
     def run_job(self, job, log_sql: bool = True, action: str = "Run Job") -> None:
@@ -10432,7 +10481,7 @@ class DatabaseConnectorGUI:
             messagebox.showerror("Error", "Please connect to database first")
             return
 
-        sql_query = job.get("query", "")
+        sql_query = _query_text(job)
 
         if not sql_query.strip():
             messagebox.showwarning("Warning", "SQL Query is empty")
@@ -10460,7 +10509,7 @@ class DatabaseConnectorGUI:
         # หาเลขลำดับของ Job ตาม Saved Jobs
         current_profile = self.profile_combo.get()
 
-        profile_jobs = [j for j in self.saved_jobs if j.get("profile") == current_profile]
+        profile_jobs = [j for j in self.saved_jobs if _belongs_to_profile(j, current_profile)]
 
         job_index = 1
 
@@ -11610,7 +11659,7 @@ class DatabaseConnectorGUI:
 
         # Load query to editor
         self.sql_context.delete(1.0, tk.END)
-        self.sql_context.insert(1.0, job["query"])
+        self.sql_context.insert(1.0, _query_text(job))
         self._apply_job_excel_state(job)
 
         self.results_text.insert(tk.END, f"📝 Loaded job: {job['name']}\n")
@@ -12409,7 +12458,7 @@ class DatabaseConnectorGUI:
     @staticmethod
     def _excel_state_from_job(job):
         """Return (template, values, rendered) stored on a job."""
-        query = job.get("query", "")
+        query = _query_text(job)
         template = job.get("sql_template")
         stored = job.get("excel_parameters") or {}
         values = {
@@ -15186,7 +15235,9 @@ class DatabaseConnectorGUI:
         groups = self._ensure_script_groups_loaded()
         try:
             target = resolve_handoff_target(
-                groups, request.profile_name, request.group_name, request.script_name,
+                # groups the window hides must not make a name ambiguous
+                _usable_profile_groups(groups, request.profile_name),
+                request.profile_name, request.group_name, request.script_name,
                 known_profiles=tuple(getattr(self, "saved_profiles", {}) or ()),
                 current_profile=self.profile_combo.get(),
             )
