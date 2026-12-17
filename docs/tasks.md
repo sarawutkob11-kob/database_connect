@@ -4,4 +4,4 @@
 
 ## งานค้าง
 
-(ไม่มี)
+- [x] **W21** Saved Jobs ที่ "query" ไม่ใช่ str (เช่น 123, ["x"]) ทำให้ Export ค้างที่ "Exporting..." และ Run All พัง (TypeError ใน find_table_variables) — แก้ที่จุดเข้า `run_selected_job` / `export_jobs_to_excel` ด้วย `_jobs_with_text_query()` (สำเนา job ผ่าน `_query_text()` ค่าบน disk ไม่เปลี่ยน, query ว่างทำงานเหมือนเดิม)

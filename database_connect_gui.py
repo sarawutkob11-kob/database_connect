@@ -645,6 +645,18 @@ def _query_text(item: Mapping[str, Any]) -> str:
     return query if isinstance(query, str) else ""
 
 
+def _jobs_with_text_query(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Jobs for Run All / Export: a job whose "query" is there but not text is
+    replaced by a copy with _query_text(); the saved job itself is not changed.
+    A job without "query" is left as it is."""
+    return [
+        dict(job, query=_query_text(job))
+        if "query" in job and not isinstance(job["query"], str)
+        else job
+        for job in jobs
+    ]
+
+
 def _group_for_disk(group: Any) -> Any:
     """Group without runtime script keys ('_*', 'run_index'). Anything
     malformed is returned as it is, so saving never drops it."""
@@ -10631,6 +10643,7 @@ class DatabaseConnectorGUI:
 
         for job in profile_jobs:
             job["run_index"] = list_numbers.get(id(job), 1)
+        profile_jobs = _jobs_with_text_query(profile_jobs)
 
         if not profile_jobs:
             messagebox.showwarning("Warning", "No jobs to run")
@@ -11103,7 +11116,9 @@ class DatabaseConnectorGUI:
             messagebox.showerror("Export Error", err)
             return
 
-        jobs_to_export = jobs_override if jobs_override is not None else self.get_jobs_to_run()
+        jobs_to_export = _jobs_with_text_query(
+            jobs_override if jobs_override is not None else self.get_jobs_to_run()
+        )
         if not jobs_to_export:
             messagebox.showwarning("Export Excel", "No jobs to export")
             return

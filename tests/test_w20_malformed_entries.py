@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -397,6 +398,141 @@ class TestSavedJobsWithNonDictEntries(_Case):
         self.assertEqual(self.gui.load_jobs(), [])
         with open(self.gui.jobs_file, "rb") as handle:
             self.assertEqual(handle.read(), before)
+
+
+NON_TEXT_QUERIES = [123, ["x"], None]
+
+
+class _ConnectedCase(_Case):
+    """Connected with no real database; the run/export worker is synchronous."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(app.threading, "Thread", _SyncThread)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.gui.engine = mock.MagicMock()
+        self.gui.read_sql_dataframe = mock.Mock(return_value=app.pd.DataFrame({"x": [1]}))
+        self.gui._execute_modification = mock.Mock(return_value=0)
+        self.gui.show_table_popup = mock.Mock()
+        self.gui._confirm_data_change = mock.Mock(return_value=True)
+        self.target = os.path.join(self.tmp, "out.xlsx")
+        self.filedialog.asksaveasfilename.return_value = self.target
+
+    def pump(self):
+        for _ in range(3):
+            self.root.update()
+
+    def read_bytes(self, path):
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def assert_not_stuck(self):
+        self.pump()
+        self.assertFalse(self.gui._is_busy())
+        # buttons are unlocked by a 300 ms poll (_refresh_stop_buttons)
+        deadline = time.monotonic() + 0.7
+        while time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        for name in ("run_all_btn", "execute_btn", "inspect_btn",
+                     "save_job_btn", "export_excel_btn"):
+            self.assertEqual(str(getattr(self.gui, name).cget("state")), "normal", name)
+        self.assertNotIn("Exporting", self.gui.export_excel_btn.cget("text"))
+
+    def assert_export_summary(self, summary):
+        self.messagebox.showerror.assert_not_called()
+        self.assertTrue(os.path.isfile(self.target))
+        self.assertIn(summary, self.messagebox.showinfo.call_args.args[1])
+
+
+class TestSavedJobsWithNonTextQuery(_ConnectedCase):
+    def setUp(self):
+        super().setUp()
+        queries = NON_TEXT_QUERIES + ["SELECT 1"]
+        jobs = [{"name": f"j{i}", "query": q, "profile": PROFILE}
+                for i, q in enumerate(queries)]
+        self.gui.jobs_file = os.path.join(self.tmp, "saved_jobs.json")
+        with open(self.gui.jobs_file, "w", encoding="utf-8") as handle:
+            json.dump(jobs, handle)
+        self.before = self.read_bytes(self.gui.jobs_file)
+        self.gui.saved_jobs = self.gui.load_jobs()
+        self.gui.update_jobs_list()
+
+    def assert_jobs_unchanged(self):
+        self.assertEqual(self.read_bytes(self.gui.jobs_file), self.before)
+        self.assertEqual([j["query"] for j in self.gui.saved_jobs],
+                         NON_TEXT_QUERIES + ["SELECT 1"])
+
+    def test_run_all_completes(self):
+        self.gui.run_selected_job()
+        self.assert_not_stuck()
+        self.messagebox.showerror.assert_not_called()
+        self.gui.read_sql_dataframe.assert_called_once()
+        self.assertEqual(
+            [c.args[0] for c in self.gui._execute_modification.call_args_list], ["", "", ""])
+        self.assert_jobs_unchanged()
+
+    def test_export_completes(self):
+        self.gui.export_jobs_to_excel()
+        self.assert_not_stuck()
+        self.assert_export_summary("Success: 1 | Warning: 0 | Failed: 0 | Skipped: 3")
+        self.gui.read_sql_dataframe.assert_called_once()
+        self.gui._execute_modification.assert_not_called()
+        self.assert_jobs_unchanged()
+
+    def test_export_of_one_non_text_job(self):
+        for job in self.gui.saved_jobs[:3]:
+            with self.subTest(query=job["query"]):
+                self.gui.export_jobs_to_excel(jobs_override=[job])
+                self.assert_not_stuck()
+                self.assert_export_summary("Success: 0 | Warning: 0 | Failed: 0 | Skipped: 1")
+        self.gui.read_sql_dataframe.assert_not_called()
+        self.assert_jobs_unchanged()
+
+    def test_export_after_run_all_reuses_cached_result(self):
+        self.gui.run_selected_job()
+        self.assert_not_stuck()
+        with mock.patch.object(app, "ui_dialog", return_value=True) as dialog:
+            self.gui.export_jobs_to_excel()
+            self.assert_not_stuck()
+        dialog.assert_called_once()
+        self.assert_export_summary("Success: 1 | Warning: 0 | Failed: 0 | Skipped: 3")
+        self.gui.read_sql_dataframe.assert_called_once()  # by Run All only
+        self.assert_jobs_unchanged()
+
+    def test_export_job_without_query_key_is_still_fatal(self):
+        self.gui.export_jobs_to_excel(jobs_override=[{"name": "nokey", "profile": PROFILE}])
+        self.assert_not_stuck()
+        self.messagebox.showerror.assert_called_once()
+        self.assertIn("'query'", self.messagebox.showerror.call_args.args[1])
+        self.messagebox.showinfo.assert_not_called()
+        self.assertFalse(os.path.exists(self.target))
+        self.assert_jobs_unchanged()
+
+
+class TestScriptGroupWithNonTextQuery(_ConnectedCase):
+    groups = [{"name": "A", "profile": PROFILE, "scripts": [
+        {"name": f"s{i}", "query": q}
+        for i, q in enumerate(NON_TEXT_QUERIES + ["SELECT 1"])
+    ]}]
+
+    def test_run_group(self):
+        before = self.read_bytes(self.path)
+        self.open_dialog()
+        self.press("▶  Run Group")
+        self.assert_not_stuck()
+        self.messagebox.showerror.assert_not_called()
+        self.gui.read_sql_dataframe.assert_called_once()
+        self.assertEqual(self.read_bytes(self.path), before)
+
+    def test_export_group(self):
+        before = self.read_bytes(self.path)
+        self.open_dialog()
+        self.press("⇩  Export Group to Excel")
+        self.assert_not_stuck()
+        self.assert_export_summary("Success: 1 | Warning: 0 | Failed: 0 | Skipped: 3")
+        self.assertEqual(self.read_bytes(self.path), before)
 
 
 if __name__ == "__main__":
