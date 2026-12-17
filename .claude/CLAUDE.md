@@ -37,3 +37,17 @@
 - Test framework: unittest (ไม่ได้ติดตั้ง pytest ในเครื่องนี้)
 - คำสั่งรัน test: `python -m unittest discover -s tests -p "test_*.py"`
 - Style: PEP 8, ใช้ type hints
+- Test isolation: ใช้ `tempfile.TemporaryDirectory()` และ stub/mock ห้ามแตะไฟล์ข้อมูลจริง (Excel จริง, database จริง)
+- แอป: Database Connector (Tkinter ต่อ Oracle / PostgreSQL / MySQL / SQL Server) ไฟล์หลัก `database_connect_gui.py` ยาวกว่า 11,000 บรรทัด
+
+## จุดเสี่ยงสำหรับ bug-hunter
+อ่าน `CLAUDE_CODE_FIX_PLAN.md` ก่อน (ข้อห้าม: ห้ามเปลี่ยนผลลัพธ์ที่ผู้ใช้เห็น)
+- **ข้อมูลหาย**: อ่าน/เขียน `db_profiles.json`, `saved_jobs.json`, `script_groups.json`, preset (โฟลเดอร์อยู่ใน OneDrive ไฟล์อาจถูกล็อก)
+- **รันผิดฐานข้อมูล**: profile ที่เลือก, ช่องเชื่อมต่อ, `self.engine` และรายการ Jobs ต้องเป็นของ profile เดียวกันเสมอ
+- **SQL**: การแยก/จำแนกคำสั่ง (`assess_sql`, `split_sql_statements`), `;` และ `/` ท้ายคำสั่ง, PL/SQL, bind parameter (`:name`), `%` บน MySQL
+- **ค่าจาก Excel / table data**: float `1234.0`, quote, NULL, วันที่, การแทน parameter (ขอบคำ, regex replacement ที่มี `\`)
+- **Export Excel**: ค่าที่ขึ้นต้นด้วย `=`, bytes, workbook ที่ไม่มีชีต, ข้อจำกัด 1,048,576 แถว / 32,767 ตัวอักษรต่อเซลล์
+- **Thread**: worker thread ห้ามแตะ widget หรือ `tk.Variable` (`.get()` / `.set()`), ปุ่มที่เปิด/ปิดระหว่างรัน, การรันซ้อนกัน, Stop
+- **โค้ดที่ไม่มีทางถูกเรียก** และ `except: pass` ที่กลืน error เงียบๆ
+- ตรวจด้วยสคริปต์ได้: regex, pandas, openpyxl, SQLAlchemy, sqlite; ห้ามอ่านรหัสผ่านจาก profile
+
