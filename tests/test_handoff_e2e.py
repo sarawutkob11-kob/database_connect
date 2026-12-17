@@ -93,7 +93,8 @@ class HandoffEndToEndTests(unittest.TestCase):
     def _destroy_root(self):
         try:
             for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
-                self.root.after_cancel(timer)
+                # raw Tcl cancel: some timers carry a list script (tuple)
+                self.root.tk.call("after", "cancel", timer)
             self.root.destroy()
         except app.tk.TclError:
             pass

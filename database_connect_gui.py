@@ -7973,28 +7973,39 @@ class DatabaseConnectorGUI:
 
         cancel_btn.pack(side="left", padx=5)
 
+    @staticmethod
+    def _render_db_url(drivername, user, password, host, port, database=None, query=None):
+        """Build the URL with sqlalchemy URL.create so user/password/host/
+        database are percent-encoded (a '@ : / ? #' in a value cannot change
+        the host or add a query parameter)."""
+        from sqlalchemy.engine import URL
+
+        port_text = str(port).strip()
+        if port_text and not port_text.isdigit():
+            raise ValueError("Port must be a number")
+        return URL.create(
+            drivername,
+            username=user,
+            password=password,
+            host=host,
+            port=int(port_text) if port_text else None,
+            database=database or None,
+            query=query or {},
+        ).render_as_string(hide_password=False)
+
     def get_connection_string(self, db_type, user, password, host, port, database):
         """Generate connection string based on database type"""
-        # URL encode password to handle special characters
         from urllib.parse import quote_plus
-
-        encoded_password = quote_plus(password)
 
         # Clean port - ensure it's just the number
         port_clean = port.strip().split(":")[0] if ":" in port else port.strip()
 
         if db_type == "PostgreSQL":
-            if database:
-                return (
-                    f"postgresql+pg8000://{user}:{encoded_password}@{host}:{port_clean}/{database}"
-                )
-            else:
-                return f"postgresql+pg8000://{user}:{encoded_password}@{host}:{port_clean}"
+            return DatabaseConnectorGUI._render_db_url(
+                "postgresql+pg8000", user, password, host, port_clean, database
+            )
         elif db_type == "MySQL":
-            if database:
-                return f"mysql+pymysql://{user}:{encoded_password}@{host}:{port_clean}/{database}"
-            else:
-                return f"mysql+pymysql://{user}:{encoded_password}@{host}:{port_clean}"
+            return DatabaseConnectorGUI._render_db_url("mysql+pymysql", user, password, host, port_clean, database)
         elif db_type == "Microsoft SQL Server":
             # Use ODBC connection string format to avoid DSN length issues.
             # Newest installed driver wins; app_settings.json may name one
@@ -8014,11 +8025,11 @@ class DatabaseConnectorGUI:
             # Oracle connection string format - use oracledb (thin mode - no Oracle Client needed)
             # Clean host in case it contains port
             host_clean = host.split(":")[0] if ":" in host else host
-            if database:
-                # Use oracledb format: host:port/service_name
-                return f"oracle+oracledb://{user}:{encoded_password}@{host_clean}:{port_clean}/?service_name={database}"
-            else:
-                return f"oracle+oracledb://{user}:{encoded_password}@{host_clean}:{port_clean}"
+            # oracledb format: host:port/?service_name=<database>
+            return DatabaseConnectorGUI._render_db_url(
+                "oracle+oracledb", user, password, host_clean, port_clean,
+                query={"service_name": database} if database else None,
+            )
         else:
             raise ValueError(f"Unsupported database type: {db_type}")
 
@@ -11751,6 +11762,20 @@ class DatabaseConnectorGUI:
         # Connection session
         self._reset_profile_connection_state(self.engine)
 
+    def _run_deferred_connection_reset(self, engine_at_switch):
+        self._reset_after_id = None  # this timer has fired
+        self._reset_profile_connection_state(engine_at_switch)
+
+    def _cancel_deferred_connection_reset(self) -> None:
+        """Drop a pending deferred reset (see _reset_profile_connection_state)."""
+        after_id = getattr(self, "_reset_after_id", None)
+        self._reset_after_id = None
+        if after_id is not None:
+            try:
+                self.root.after_cancel(after_id)
+            except Exception:
+                pass
+
     def _reset_profile_connection_state(self, engine_at_switch):
         """Clear the previous profile's connection; waits if a query/job is still running."""
         if self.engine is not engine_at_switch:
@@ -11764,9 +11789,12 @@ class DatabaseConnectorGUI:
             or bool(getattr(self, "_running_job_ids", None))
         )
         if busy:
-            self.root.after(500, lambda: self._reset_profile_connection_state(engine_at_switch))
+            self._cancel_deferred_connection_reset()  # never stack two timers
+            self._reset_after_id = self.root.after(
+                500, lambda: self._run_deferred_connection_reset(engine_at_switch))
             return
 
+        self._cancel_deferred_connection_reset()
         engine, self.engine = self.engine, None
         self._run_target = None
         self._connected_password = None
@@ -15025,6 +15053,14 @@ class DatabaseConnectorGUI:
     _HANDOFF_SWITCH_FAILED = (
         "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คง Profile เดิมไว้ ไม่ได้เปลี่ยนการเลือก"
     )
+    _HANDOFF_SWITCH_FAILED_CLOSED = (
+        "สลับเป็น Profile '{profile}' ไม่สำเร็จ — คืนค่า Profile เดิมแล้ว แต่ connection เดิมถูกปิด "
+        "(Not Connected) กด Connect ใหม่เอง ไม่ได้เปลี่ยนการเลือก"
+    )
+    _HANDOFF_RESTORE_FAILED = (
+        "⚠ คืนค่า Profile เดิมไม่สำเร็จ ({error}) — เคลียร์การเลือก Profile แล้ว "
+        "ตรวจค่าในฟอร์มก่อน Save/Connect"
+    )
 
     def start_handoff_listener(self) -> bool:
         """Start the pipe listener (Windows). Fail closed: on error the app
@@ -15124,8 +15160,14 @@ class DatabaseConnectorGUI:
             return HandoffStatus.BUSY  # worker gave up / too late: nothing changed
         self._raise_main_window()
         if target.switch_profile and not self._handoff_switch_profile(target.profile_name):
-            # no protocol change: 'busy' = nothing selected, try again (D23)
-            self._handoff_note = self._HANDOFF_SWITCH_FAILED.format(profile=target.profile_name)
+            # no protocol change: 'busy' = nothing selected (the old connection
+            # may have been closed, see note), try again (D23)
+            failed = (
+                self._HANDOFF_SWITCH_FAILED_CLOSED
+                if getattr(self, "_handoff_connection_closed", False) is True
+                else self._HANDOFF_SWITCH_FAILED
+            )
+            self._handoff_note = failed.format(profile=target.profile_name)
             return HandoffStatus.BUSY
         self.show_script_groups_dialog()
         select = getattr(self, "_script_groups_select", None)
@@ -15138,13 +15180,62 @@ class DatabaseConnectorGUI:
         self._handoff_note = note
         return HandoffStatus.OK
 
+    def _handoff_form_snapshot(self) -> dict:
+        """Connection fields as they are now (incl. unsaved edits), so a failed
+        switch can put exactly these back instead of reloading from disk."""
+        return {
+            "db_type": self.db_type.get(),
+            "entries": [
+                (w, w.get()) for w in (self.db_user, self.db_password, self.db_host,
+                                       self.db_port, self.db_name)
+            ],
+            "sql": self.sql_context.get("1.0", "end-1c"),
+            # Excel session that _reset_profile_session_state clears at the
+            # start of a switch (the Excel strip / status bar read from these).
+            "excel": {
+                "loaded_excel_data": self.loaded_excel_data,
+                "parameter_values": dict(self._excel_parameter_values),
+                "parameterized_sql": self._excel_parameterized_sql,
+                "sql_template": self.sql_template,
+                "selected_values": list(self._excel_selected_values or []),
+            },
+        }
+
+    def _handoff_restore_form(self, snap: dict) -> None:
+        if snap["db_type"]:
+            self.db_type.set(snap["db_type"])
+        for widget, value in snap["entries"]:
+            widget.delete(0, tk.END)
+            widget.insert(0, value)
+        # A disabled Text ignores delete/insert: enable while writing, then put back
+        sql_state = str(self.sql_context.cget("state"))
+        self.sql_context.config(state="normal")
+        try:
+            self.sql_context.delete("1.0", tk.END)
+            self.sql_context.insert("1.0", snap["sql"])
+        finally:
+            self.sql_context.config(state=sql_state)
+        excel = snap.get("excel")
+        if excel is not None:
+            self.loaded_excel_data = excel["loaded_excel_data"]
+            self._excel_parameter_values.clear()
+            self._excel_parameter_values.update(excel["parameter_values"])
+            self._excel_parameterized_sql = excel["parameterized_sql"]
+            self.sql_template = excel["sql_template"]
+            self._excel_selected_values = list(excel["selected_values"])
+
     def _handoff_switch_profile(self, profile_name: str) -> bool:
         """Switch Profile the same way a user pick does (on_profile_selected ->
         load_profile_data: old connection closed, Not Connected, Excel and
         parameters cleared). Never connects or runs. True when it took effect;
-        on failure the previous Profile is restored (_handoff_restore_profile)."""
+        on failure the form is put back (_handoff_restore_profile) and
+        self._handoff_connection_closed says whether the old engine is gone."""
         previous = getattr(self, "_active_profile", None) or ""
         engine_before = getattr(self, "engine", None)
+        try:
+            snapshot = self._handoff_form_snapshot()
+        except (AttributeError, tk.TclError):
+            snapshot = None
         self.profile_combo.set(profile_name)
         self._profile_load_ok = False  # set True only by a complete load_profile_data
         self._handoff_switching = True
@@ -15152,29 +15243,41 @@ class DatabaseConnectorGUI:
             self.on_profile_selected()
         finally:
             self._handoff_switching = False
-        switched = (getattr(self, "_profile_load_ok", False) is True and self.profile_combo.get() == profile_name
-                    and getattr(self, "_active_profile", None) == profile_name)
+        switched = (
+            getattr(self, "_profile_load_ok", False) is True
+            and self.profile_combo.get() == profile_name
+            and getattr(self, "_active_profile", None) == profile_name
+        )
+        self._handoff_connection_closed = False
         if not switched:
-            self._handoff_restore_profile(previous, engine_before)
+            self._handoff_restore_profile(previous, snapshot)
+            self._handoff_connection_closed = (
+                engine_before is not None and self.engine is not engine_before
+            )
         return switched
 
-    def _handoff_restore_profile(self, previous: str, engine_before: Any) -> None:
-        """Failed handoff switch: put the previous Profile back. Connection
-        still open -> nothing was touched, picker only. Otherwise reload its
-        saved fields like a user pick (Not Connected, no box, never connects)."""
-        self.profile_combo.set(previous)
-        still_connected = engine_before is not None and self.engine is engine_before
-        if still_connected or previous not in getattr(self, "saved_profiles", {}):
-            self._active_profile = previous
-            return
-        self._handoff_switching = True
+    def _handoff_restore_profile(self, previous: str, snapshot: Optional[dict]) -> None:
+        """Failed handoff switch: put back the fields the user had (snapshot
+        taken before the switch) and the previous Profile. Decided by the
+        snapshot, not by the engine: the reset of the old connection can be
+        deferred (after 500 ms) while the fields were already overwritten.
+        Cannot restore -> clear Profile selection so a Save/Connect does not
+        mix two Profiles, and warn in the log."""
         try:
-            restored = self.load_profile_data(previous) is True
-        finally:
-            self._handoff_switching = False
-        self.profile_combo.set(previous)
-        self._active_profile = previous
-        if restored:
+            if snapshot is None:
+                raise RuntimeError("no snapshot")
+            self._handoff_restore_form(snapshot)
+            self.profile_combo.set(previous)
+            self._active_profile = previous
+            # Previous Profile is back: its still-open connection must stay,
+            # so the deferred reset queued by the failed switch is dropped.
+            self._cancel_deferred_connection_reset()
+        except Exception as e:
+            self.profile_combo.set("")
+            self._active_profile = ""
+            self._handoff_log(self._HANDOFF_RESTORE_FAILED.format(error=type(e).__name__))
+            return
+        if previous and self.engine is None:
             self._handoff_log(self._HANDOFF_RESTORED.format(profile=previous))
 
     def _raise_main_window(self) -> None:

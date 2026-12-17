@@ -109,20 +109,22 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
                                             db_password="FAKE_PW_B", db_host="b.fake.invalid")
 
     def test_qa_t105_restore_load_also_fails(self):
+        # W3/W4: restore no longer reloads; when putting the snapshot back
+        # fails, the Profile selection is cleared and a warning is logged
         self._secret_profiles()
-        with self._fail_hosts("b.fake.invalid", "fake.invalid"):
+        with self._fail_hosts("b.fake.invalid"), mock.patch.object(
+                self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply, {"request_id": "req-g", "status": "busy"})
-        self.assertEqual(self.load_profile_data.call_args_list,
-                         [mock.call(self.gui, P_B), mock.call(self.gui, P_A)])
-        self.assertEqual(self.gui.profile_combo.get(), P_A)
-        self.assertEqual(self.gui._active_profile, P_A)
+        self.load_profile_data.assert_called_once_with(self.gui, P_B)
+        self.assertEqual(self.gui.profile_combo.get(), "")
+        self.assertEqual(self.gui._active_profile, "")
         self.assertFalse(self.gui._handoff_switching)
         self.assertIs(self.gui._profile_load_ok, False)
         self.messagebox.showerror.assert_not_called()
         log = self._log()
-        self.assertNotIn("คืนค่า Profile เดิม", log)
-        self.assertEqual(log.count("Failed to load profile: RuntimeError"), 2)
+        self.assertIn("คืนค่า Profile เดิมไม่สำเร็จ (RuntimeError)", log)
+        self.assertNotIn("↩ คืนค่า Profile เดิม", log)
         self.assertIn(f"สลับเป็น Profile '{P_B}' ไม่สำเร็จ", log)
         self.assertNotIn(f"สลับเป็น Profile '{P_B}' แล้ว", log)
         for secret in ("FAKE_SECRET_DETAIL", "FAKE_PW_A", "FAKE_PW_B", "FAKE_USER_A",
@@ -137,9 +139,14 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
 
     def test_qa_t105_restore_log_has_no_credentials(self):
         self._secret_profiles()
+        # the form (not the saved copy) is what gets restored
+        for entry, value in ((self.gui.db_user, "FAKE_USER_A"), (self.gui.db_password, "FAKE_PW_A")):
+            entry.delete(0, tg.app.tk.END)
+            entry.insert(0, value)
         with self._fail_hosts("b.fake.invalid"):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
+        self.load_profile_data.assert_called_once_with(self.gui, P_B)
         self.assertEqual(self.gui.db_user.get(), "FAKE_USER_A")
         self.assertEqual(self.gui.db_password.get(), "FAKE_PW_A")
         log = self._log()
@@ -200,7 +207,11 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self.gui.profile_combo.get(), "")
         self.assertEqual(self.gui._active_profile, "")
-        self.assertNotIn("คืนค่า Profile เดิม", self._log())
+        log = self._log()
+        # the insert stub also breaks the snapshot restore ("fake.invalid"):
+        # selection cleared + warning, never the "restored" line
+        self.assertIn("คืนค่า Profile เดิมไม่สำเร็จ", log)
+        self.assertNotIn("↩ คืนค่า Profile เดิม", log)
         self.messagebox.showerror.assert_not_called()
 
     def test_qa_t105_user_pick_failure_shows_box_and_no_restore(self):

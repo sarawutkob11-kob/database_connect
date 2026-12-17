@@ -666,9 +666,8 @@ class GroupHandoffGuiTests(unittest.TestCase):
                                side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
-        # T105: not connected -> the previous Profile is reloaded after the failure
-        self.assertEqual(self.load_profile_data.call_args_list,
-                         [mock.call(self.gui, P_B), mock.call(self.gui, P_A)])
+        # W3/W4: restore puts back the pre-switch form snapshot; no reload from disk
+        self.load_profile_data.assert_called_once_with(self.gui, P_B)
         self.messagebox.showerror.assert_not_called()
         self.assertEqual(self.gui.profile_combo.get(), P_A)
         self.assertEqual(self.gui._active_profile, P_A)
