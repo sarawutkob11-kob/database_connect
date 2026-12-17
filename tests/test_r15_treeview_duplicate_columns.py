@@ -58,7 +58,9 @@ class _TkCase(unittest.TestCase):
         items = list(tree.get_children("")) if items is None else items
         tree.selection_set(items)
         self.root.clipboard_clear()
+        self.root.update()  # W18
         self.gui.copy_selected_rows(tree)
+        self.root.update()  # W18
         self.mb.showerror.assert_not_called()
         self.mb.showwarning.assert_not_called()
         return self.root.clipboard_get()
@@ -254,6 +256,7 @@ class _ResultsGridCase(_TkCase):
     def ctrl_c(self) -> str:
         self.tree.selection_set(list(self.tree.get_children("")))
         self.root.clipboard_clear()
+        self.root.update()  # W18: let the clear settle (Windows clipboard timing)
         # A withdrawn window gets no keyboard focus, so run the bound
         # <Control-KeyPress> script itself with Ctrl+C event fields.
         script = self.tree.bind("<Control-KeyPress>")

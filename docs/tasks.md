@@ -21,5 +21,6 @@
 - [x] W15 PostgreSQL/MySQL ตัด `:port` จาก host (เมื่อ Port แยกมีค่าและ host มี `:` ตัวเดียว) + แก้บรรทัดยาว
 - [x] W16 `stop()` handoff: ไม่แก้พฤติกรรม (bounded 2 วินาที, test ยึดไว้) เพิ่ม comment invariant
 - [x] W17 design.md บันทึกพฤติกรรม port ว่าง/password None
+- [x] W18 test ctrl_c/copy ใน test_r15_treeview_duplicate_columns.py flaky (clipboard ค้างจาก test ก่อนหน้าบน Windows): เพิ่ม `root.update()` หลัง `clipboard_clear()` (และหลัง copy) แก้เฉพาะ test
 
 (ยังไม่มี Round ที่กำลังทำ)
