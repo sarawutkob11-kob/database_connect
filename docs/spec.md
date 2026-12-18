@@ -10,7 +10,7 @@
 `database_connect_gui.py` ยาว ~15,000 บรรทัดในคลาสเดียว (ข้อ Suggestion ใน `docs/review.md`). ย้ายโค้ดฝั่ง GUI ของ Planning Progress handoff ไปโมดูลใหม่ เพื่อให้ผู้ดูแลอ่าน/แก้/review handoff ได้เป็นไฟล์เดียว. เป็น refactor ล้วน: พฤติกรรม, ACK, ข้อความ log และ "Live contract" ใน `docs/design.md` ต้องเหมือนเดิม.
 
 ### ขอบเขต (In scope)
-โมดูลใหม่ (ชื่อที่เสนอ: `handoff_gui.py` ที่ root) มี `class HandoffGlueMixin`; `DatabaseConnectorGUI(HandoffGlueMixin)`. ย้ายแบบไม่แก้เนื้อใน (ยกเว้นข้อ `native_dialog_open`) พร้อม comment banner ของ section.
+โมดูลใหม่ (ชื่อที่เสนอ: `handoff_gui.py` ที่ root) มี `class HandoffGlueMixin`; `DatabaseConnectorGUI(HandoffGlueMixin)`. ย้ายแบบไม่แก้เนื้อใน (ยกเว้นจุดเรียก `native_dialog_open` และ `_usable_profile_groups`) พร้อม comment banner ของ section.
 
 - **Constant (10):** `HANDOFF_POLL_MS`, `_HANDOFF_MESSAGES`, `_HANDOFF_GROUP_OK`, `_HANDOFF_SWITCHED`, `_HANDOFF_RESTORED`, `_HANDOFF_NOT_FOUND_SWITCHED`, `_HANDOFF_SWITCH_FAILED`, `_HANDOFF_SWITCH_FAILED_CLOSED`, `_HANDOFF_SWITCH_FAILED_CLOSE_PENDING`, `_HANDOFF_RESTORE_FAILED`
 - **Method (15):** `start_handoff_listener`, `stop_handoff_listener`, `_poll_handoff`, `_drain_handoff`, `_handoff_may_apply`, `_handoff_ui_blocked`, `_apply_handoff_request`, `_handoff_form_snapshot`, `_handoff_restore_form`, `_handoff_switch_profile`, `_handoff_switch_took_effect`, `_handoff_restore_profile`, `_raise_main_window`, `_report_handoff`, `_handoff_log`
@@ -42,6 +42,8 @@
 - `native_dialog_open` (ใช้ใน `_handoff_ui_blocked`) อยู่ไฟล์หลัก:
   - **ห้าม** โมดูลใหม่ import `database_connect_gui` ไม่ว่า top-level หรือใน function. Top-level = circular import. Lazy import อันตรายกว่า: แอปจริงรันเป็น `__main__` จึงได้สำเนาโมดูลที่สองซึ่ง `_native_dialog_depth` เป็น 0 เสมอ ทำให้การเช็ค busy เสียแบบเงียบ ขณะที่ test (import ด้วยชื่อ `database_connect_gui`) ยังผ่าน
   - **วิธีที่กำหนด:** คลาสหลักมี method `_native_dialog_open(self) -> bool` ที่คืน `native_dialog_open()` แล้ว `_handoff_ui_blocked` เรียก `self._native_dialog_open()`. mixin **ต้องไม่ประกาศ** hook นี้ (ไม่มี default/fallback) เพราะ default ที่คืน `False` จะปิดการเช็ค busy แบบเงียบ
+- `_usable_profile_groups` (ใช้ใน `_apply_handoff_request`) อยู่ไฟล์หลัก (คลาสหลักใช้ด้วย) ห้าม import จากโมดูลใหม่ด้วยเหตุผลเดียวกับข้างบน:
+  - **วิธีที่กำหนด (D1):** คลาสหลักมี method `_handoff_usable_groups(self, groups: list, profile: str) -> list` ที่คืน `_usable_profile_groups(groups, profile)` แล้ว `_apply_handoff_request` เรียก `self._handoff_usable_groups(groups, request.profile_name)` แทน. mixin **ต้องไม่ประกาศ** hook นี้ (แบบเดียวกับ `_native_dialog_open`)
 - `handoff_windows`: mixin ต้องเรียกแบบ `handoff_windows.<name>` ตอน runtime (ห้าม `from handoff_windows import ...`) และไฟล์หลักยังต้องมีชื่อ `handoff_windows` เพราะ test patch ผ่าน `app.handoff_windows`
 - ไฟล์หลักไม่ต้องคง import `HandoffError`, `HandoffRequest`, `HandoffStatus`, `resolve_handoff_target` (ไม่พบ test อ้างผ่าน `app.`)
 
@@ -97,7 +99,7 @@
 - **AC-6** Given ไฟล์หลักหลัง refactor, When import, Then `app.handoff_windows is handoff_windows`
 - **AC-7** Given จำนวน test `Ran N` และ skip `S` ที่บันทึกจาก commit ฐานก่อนเริ่ม refactor (หลังงาน W19/W20 รวมแล้ว) บนเครื่องเดียวกัน, When รัน `python -m unittest discover -s tests -p "test_*.py"`, Then 0 failure, 0 error, จำนวน test ≥ N + test ใหม่ของ AC ข้างต้น และ skip ไม่เกิน S
 - **AC-8** (ตรวจด้วย diff ตอน review ไม่ใช่ unittest) ไม่มีการแก้ไฟล์ test เดิมใน `tests/` (เพิ่มไฟล์ใหม่ได้). ถ้าจำเป็นต้องแก้ ให้หยุดและแจ้งผู้ใช้พร้อมเหตุผลก่อน; ห้ามลบ test หรือผ่อน assertion
-- **AC-9** (ตรวจด้วย diff ตอน review) เนื้อใน method ที่ย้ายเหมือนเดิม ต่างได้เฉพาะจุดเรียก `native_dialog_open`; ไฟล์หลักเปลี่ยนเฉพาะการลบส่วนที่ย้าย, import, ประกาศ base class และ method hook
+- **AC-9** (ตรวจด้วย diff ตอน review) เนื้อใน method ที่ย้ายเหมือนเดิม ต่างได้เฉพาะจุดเรียก `native_dialog_open` (เป็น `self._native_dialog_open()`) และ `_usable_profile_groups` (เป็น `self._handoff_usable_groups(...)`); ไฟล์หลักเปลี่ยนเฉพาะการลบส่วนที่ย้าย, import, ประกาศ base class และ method hook ทั้งสอง
 
 Test ใหม่ต้องครอบคลุม AC-1 ถึง AC-6. พฤติกรรม ACK/log ตรวจด้วย test handoff เดิม (AC-7).
 
@@ -114,9 +116,8 @@ Test ใหม่ต้องครอบคลุม AC-1 ถึง AC-6. พ�
 5. **เครื่องมือที่ copy เฉพาะไฟล์หลัก:** `manual/capture_screens.py` copy แค่ `database_connect_gui.py` ไป temp และไม่ตั้ง `sys.path` — จากการอ่านโค้ด การหา `handoff_*` น่าจะมีข้อจำกัดอยู่ก่อนแล้ว (ยังไม่ได้รันยืนยัน); โมดูลใหม่จะอยู่ในเงื่อนไขเดียวกัน
 6. Mixin แยกแค่ไฟล์ ไม่ได้ลด coupling — glue ยังพึ่ง attribute ของคลาสหลักตามรายการข้างต้น
 
-### คำถามที่ยังไม่มีคำตอบ (รอผู้ใช้ตัดสินใจ)
-- **Q1 รูปแบบการแยก:** (ก) mixin — test เดิมไม่ต้องแก้ **[แนะนำ]** (ข) class แยกแบบ composition — coupling ชัดกว่า แต่ต้องแก้ test จำนวนมาก
-- **Q2 `handoff_windows` ที่ไฟล์หลักไม่ใช้เองแล้ว:** (ก) คง import พร้อม `# noqa: F401` และ comment **[แนะนำ]** (ข) ลบ แล้วแก้ test 5 จุดให้ patch ผ่าน `hw.` (ถ้าเลือกข้อนี้ AC-6 และ AC-8 ต้องปรับ)
-- **Q3 `_handoff_log` และ `_raise_main_window`:** (ก) ย้ายไป mixin ทั้งคู่ **[แนะนำ]** (ข) คง `_handoff_log` ในคลาสหลักเพราะเป็น log sink ทั่วแอปด้วย และ/หรือคง `_raise_main_window`
-- **Q4 เวลาเริ่มงาน:** (ก) หลัง W19/W20 commit แล้ว **[แนะนำ]** (ข) ทำขนานใน branch/worktree แยกแล้ว rebase
-- **Q5 คำสั่ง build exe ที่ใช้จริงคืออะไร** (มี `.spec` อยู่นอก repo หรือไม่) และให้ build ตรวจเป็นส่วนของงานนี้หรือไม่ **[แนะนำ: build ตรวจหนึ่งครั้ง]**
+### การตัดสินใจของผู้ใช้ (อนุมัติ spec แล้ว 2026-12-17)
+- Q1 mixin · Q2 คง `import handoff_windows` (`# noqa: F401` + comment) · Q3 ย้าย `_handoff_log` และ `_raise_main_window` ไป mixin · Q4 เริ่มได้เลย · Q5 build exe ตรวจหนึ่งครั้ง (คำสั่ง build ยังไม่ทราบ)
+- D1 (อนุมัติ 2026-12-17): เพิ่ม hook ที่สอง `_handoff_usable_groups(self, groups: list, profile: str) -> list` บน `DatabaseConnectorGUI` คืน `_usable_profile_groups(groups, profile)`; mixin ไม่ประกาศ และ `_apply_handoff_request` เรียก hook นี้แทน
+- commit ฐาน: `b7da5b1` (รวม W19–W21 แล้ว ข้อจำกัด/ความเสี่ยงเรื่องงานขนานด้านบนจึงหมดไป)
+- AC-7 baseline บนเครื่องนี้: `Ran 2033`, skip 0, OK
