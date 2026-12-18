@@ -30,6 +30,9 @@
 - งานที่ไม่ได้อยู่ใน spec ห้ามทำเอง ให้ถามผู้ใช้ก่อน (ป้องกัน scope creep)
 - ห้าม commit, push หรือลบไฟล์โดยไม่ได้รับอนุมัติจากผู้ใช้
 - สถานะ task ใน `docs/tasks.md` ใช้: `[ ]` ยังไม่เริ่ม, `[~]` กำลังทำ, `[x]` เสร็จและ test ผ่าน, `[!]` ติดปัญหา
+- **Build exe ทุกครั้งหลังแก้โค้ดเสร็จ**: เมื่อ test ผ่านและแก้โค้ดของแอปเสร็จ (ก่อนสรุปให้ผู้ใช้) หัวหน้าต้อง build exe ด้วย PyInstaller เสมอ แล้วรายงานผล (สำเร็จ/ล้มเหลว + path) — เปิด exe ตรวจว่าไม่ crash ตอนเริ่ม; ไม่ต้อง build ถ้าแก้เฉพาะ `docs/`, `tests/` หรือไฟล์ที่ไม่เข้า exe
+  - build ลงโฟลเดอร์ `dist/DatabaseConnector_YYYY-MM-DD/` (onedir, ชื่อ exe `DatabaseConnector.exe`, วันที่ = วันที่ build) เช่น `python -m pyinstaller --noconfirm --windowed --name DatabaseConnector --distpath dist/DatabaseConnector_<วันที่> database_connect_gui.py` (ใน repo ยังไม่มี build script / `.spec` — ถ้าผู้ใช้มีคำสั่ง build จริง ให้แทนที่บรรทัดนี้)
+  - ห้ามเขียนทับ/ลบโฟลเดอร์ dist เดิม และห้ามคัดลอก `db_profiles.json` / `saved_jobs.json` จริงเข้า exe ที่ build ใหม่โดยไม่ถามผู้ใช้
 - งานที่เสร็จและ commit แล้ว ให้ลบเนื้อหาออกจาก `docs/` (spec, design, tasks, review) เพื่อลด token: ไม่ย้ายไปไฟล์ archive, เหลือไว้เฉพาะข้อที่ยังเปิดอยู่และบรรทัดชี้ไป git history, ห้ามลบขณะ agent อื่นกำลังแก้ไฟล์นั้น
 
 ## ข้อมูลโปรเจกต์
