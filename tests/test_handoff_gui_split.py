@@ -119,7 +119,7 @@ class TestAc4BlockedByNativeDialogInSecondCopy(unittest.TestCase):
         self.addCleanup(sys.modules.pop, self.NAME, None)
         spec.loader.exec_module(self.copy)
         self.assertIsNot(self.copy, app)
-        self.assertNotIn("database_connect_gui_copy", sys.modules)
+        self.assertIs(sys.modules["database_connect_gui"], app)
 
         self.root = mock.Mock()
         self.root.grab_current.return_value = None
