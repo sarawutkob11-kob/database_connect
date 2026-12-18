@@ -1,60 +1,6 @@
 # Design — database_connect_gui
 
-> งานที่เสร็จแล้ว (Round 1–21) ถูกลบออกจากไฟล์นี้เพื่อลด token ตามคำสั่งผู้ใช้ — ดูย้อนหลังได้จาก git history (Round 1–15: `git show ef6d896:docs/<file>`, Round 16: `git show 1373c92:docs/<file>`, Round 17: `git show b790c74:docs/<file>`, Round 18: `git show 356eab5:docs/<file>`, Round 19: `git show ce76624:docs/<file>`, Round 20–21: `git show 5604d6e:docs/<file>`)
-
-## Refactor — แยก handoff glue (กำลังทำ, commit ฐาน `b7da5b1`)
-
-### แนวทาง
-ย้ายส่วน "Planning Progress handoff" ท้าย `class DatabaseConnectorGUI` (comment banner + constant 10 + method 15 ตาม `docs/spec.md`) ไปไว้ใน `class HandoffGlueMixin` ในไฟล์ใหม่ `handoff_gui.py` ที่ root แล้วประกาศ `class DatabaseConnectorGUI(HandoffGlueMixin):`. ใช้ mixin (Q1) เพราะ test เดิมเรียกผ่าน `GUI.<ชื่อ>`, `GUI.__new__`, `patch.object(gui, ...)` และ `inspect.getmembers(GUI)` ซึ่งได้ผ่าน inheritance ทั้งหมด จึงไม่ต้องแก้ test เดิม. ย้ายแบบ cut/paste ไม่แก้เนื้อใน ยกเว้นจุดเรียก function ระดับโมดูลของไฟล์หลัก (ดูหัวข้อ Hook).
-
-### ตรวจซ้ำบน `b7da5b1` (Grep + อ่านโค้ด)
-- ส่วนที่ย้ายอยู่ต่อจาก `on_closing` จนจบคลาส (ก่อน `_SINGLE_INSTANCE_MUTEX_NAME`): constant 10 และ method 15 ตรงกับ spec ครบ ไม่มีเกิน/ขาด
-- ชื่อระดับโมดูลที่ส่วนที่ย้ายใช้ (ตรวจด้วยการอ่านทุกบรรทัด ไม่ได้รัน AST script — developer ให้เดิน AST ยืนยันอีกรอบใน T2): `tk`, `Optional`, `handoff_windows`, `HandoffStatus`, `HandoffError`, `HandoffRequest`, `resolve_handoff_target`, `native_dialog_open`, **`_usable_profile_groups`** (ใน `_apply_handoff_request`) + builtin (`getattr`, `isinstance`, `print`, `type`, ...)
-- **`_usable_profile_groups` ไม่อยู่ในรายการของ spec** — ดูข้อตัดสินใจ D1
-- นอกส่วนที่ย้าย ไฟล์หลักไม่ใช้ `HandoffError` / `HandoffRequest` / `HandoffStatus` / `resolve_handoff_target` และใช้ `handoff_windows` เฉพาะใน glue → ลบ `from handoff_protocol import ...` ได้, `import handoff_windows` คงไว้แบบ `# noqa: F401` (Q2)
-- `handoff_protocol.py` / `handoff_windows.py` ไม่ import ไฟล์หลัก → AC-5 ทำได้
-- test เดิมที่เรียก `_apply_handoff_request` ตรง (เช่น `test_w20_malformed_entries.py::TestHandoffWithHiddenTwin`) จะจับได้ถ้าชื่อใดหลุด (NameError) — แต่ design ต้องกันไว้ก่อน
-
-### ไฟล์
-| ไฟล์ | การเปลี่ยน |
-|---|---|
-| `handoff_gui.py` (ใหม่) | `class HandoffGlueMixin` บรรจุ banner + constant 10 + method 15 ตามลำดับเดิม; import เอง: `import tkinter as tk`, `from typing import Optional`, `import handoff_windows`, `from handoff_protocol import HandoffError, HandoffRequest, HandoffStatus, resolve_handoff_target`. ห้าม import `database_connect_gui` (ทุกรูปแบบ) และห้าม `from handoff_windows import ...` |
-| `database_connect_gui.py` | ลบส่วนที่ย้าย; `from handoff_gui import HandoffGlueMixin`; ลบ `from handoff_protocol import ...`; คง `import handoff_windows  # noqa: F401` + comment ว่าคงไว้เพื่อ test ที่ patch `app.handoff_windows`; `class DatabaseConnectorGUI(HandoffGlueMixin):`; เพิ่ม hook (ดูล่าง) ไว้ท้ายคลาสตรงตำแหน่งเดิมของ banner. คง comment `# handoff: see native_dialog_open()` ใน `__init__`, `on_closing`, `load_profile_data`, `main()` ไม่แตะ |
-| `tests/test_handoff_constants_char.py` (ใหม่, T1) | characterization AC-2 — ห้ามแก้หลังเขียน |
-| `tests/test_handoff_gui_split.py` (ใหม่, T3) | AC-1, AC-3, AC-4, AC-5, AC-6 |
-
-### Hook ที่คลาสหลักต้องมี (mixin ไม่ประกาศ ไม่มี default)
-```python
-class DatabaseConnectorGUI(HandoffGlueMixin):
-    def _native_dialog_open(self) -> bool:
-        """Handoff busy check: the dialog guard counts in this module's globals."""
-        return native_dialog_open()
-
-    # D1 (รออนุมัติ) — ทางที่แนะนำ:
-    def _handoff_usable_groups(self, groups: list, profile: str) -> list:
-        """Handoff resolve: the same usable-group filter the Script Groups window uses."""
-        return _usable_profile_groups(groups, profile)
-```
-ใน mixin เปลี่ยนเฉพาะ:
-- `_handoff_ui_blocked`: `native_dialog_open()` → `self._native_dialog_open()` (ตาม spec)
-- `_apply_handoff_request`: `_usable_profile_groups(groups, request.profile_name)` → `self._handoff_usable_groups(groups, request.profile_name)` (ถ้า D1 อนุมัติ)
-
-hook ใน mixin ห้ามมี stub/fallback: default ของ `_native_dialog_open` ที่คืน `False` ปิด busy check แบบเงียบ; default ของ `_handoff_usable_groups` ที่คืน `groups` ทั้งหมดทำให้ group ที่หน้าต่างซ่อนกลับมาทำให้ชื่อ ambiguous. ไม่มี hook → `AttributeError` ใน apply → log `Handoff apply failed` + `busy` (fail closed).
-
-### D1 — ช่องว่างใน spec (ต้องให้ผู้ใช้ตัดสิน ก่อน T2)
-`_apply_handoff_request` เรียก `_usable_profile_groups` (function ระดับโมดูลของไฟล์หลัก, เพิ่มใน W20) ซึ่ง spec ไม่ได้ระบุ. ทางเลือก:
-1. **(แนะนำ)** hook ที่สอง `_handoff_usable_groups` ตามข้างบน — แบบเดียวกับ `_native_dialog_open`. ขัด AC-9 ตามตัวอักษร (AC-9 ให้ต่างได้เฉพาะจุด `native_dialog_open` และ "method hook" หนึ่งตัว) → ต้องขยาย AC-9 ให้รวมจุดนี้
-2. ย้าย `_belongs_to_profile` / `_is_usable_group` / `_usable_profile_groups` ไปโมดูลอื่น — **ใช้ไม่ได้**: `test_r18_profile_predicate_quote.py` ตรวจ `_belongs_to_profile.__module__ == app.__name__` และ `mock.patch("database_connect_gui._belongs_to_profile")` ต้องมีผลกับผู้เรียกในไฟล์หลัก → ต้องแก้ test เดิม (AC-8)
-3. import จาก `database_connect_gui` ใน mixin — ห้ามตาม AC-3
-4. ไฟล์หลักเขียนชื่อใส่ globals ของ `handoff_gui` ตอน import (monkeypatch) — ไม่แนะนำ: ซ่อน dependency, สำเนาโมดูลที่สอง (`__main__`) เขียนทับกันได้
-
-### ความเสี่ยง / ผลกระทบ
-- ชื่อระดับโมดูลหลุด → NameError ตอน apply แต่ถูกกลืนเป็น `busy` + log (ACK ยังส่ง) — กันด้วย AST check ใน T2 และ test handoff เดิม (AC-7)
-- `patch.object(app, "<ชื่อ>")` ไม่มีผลกับโค้ดใน `handoff_gui` อีกต่อไป (เช่น `app.tk`); ปัจจุบันไม่พบ test ที่พึ่งพาแบบนี้ (spec ตาราง). test ใหม่ในอนาคตต้อง patch ที่ `handoff_gui`
-- `patch.object(app, "tk", ...)` ใน 5 ไฟล์ (`test_profile_password.py`, `test_r15_*`, `test_r2_reset_*`): `_handoff_log` จะใช้ `tk` จริงแทน `app.tk` ที่ถูก patch. ตรวจแล้ว: ทางเดียวที่ไฟล์หลักเรียก `_handoff_log` นอก glue คือ `load_profile_data` เมื่อ `_handoff_switching is True` ซึ่ง test เหล่านั้นไม่ได้ตั้ง → คาดว่าไม่กระทบ. ถ้า test ใดล้มเพราะเรื่องนี้ให้หยุดและรายงาน (AC-8) ห้ามแก้ test และห้าม re-export `tk` เพื่อแก้
-- `inspect.getsource(GUI)` จะไม่เห็นโค้ด glue — test ที่มีอยู่ไม่ตรวจข้อความ glue
-- Exe: `handoff_gui` ถูก import แบบ top-level จึงควรถูก PyInstaller รวมเอง — หัวหน้าตรวจด้วยการ build + เปิด exe + ส่ง handoff หนึ่งครั้งหลัง test ผ่าน (Q5) ไม่ใช่ task ของ developer
-- `manual/capture_screens.py` copy เฉพาะไฟล์หลัก — ข้อจำกัดเดิมเหมือน `handoff_*` (นอกขอบเขต)
+> งานที่เสร็จแล้ว (Round 1–21) ถูกลบออกจากไฟล์นี้เพื่อลด token ตามคำสั่งผู้ใช้ — ดูย้อนหลังได้จาก git history (Round 1–15: `git show ef6d896:docs/<file>`, Round 16: `git show 1373c92:docs/<file>`, Round 17: `git show b790c74:docs/<file>`, Round 18: `git show 356eab5:docs/<file>`, Round 19: `git show ce76624:docs/<file>`, Round 20–21: `git show 5604d6e:docs/<file>`; Refactor handoff glue: `git show 394427a:docs/<file>`)
 
 ## Connection string (`get_connection_string` / `_render_db_url`)
 
@@ -69,7 +15,7 @@ hook ใน mixin ห้ามมี stub/fallback: default ของ `_native_d
 
 ## Live contract — Planning Progress handoff
 
-ใช้ร่วมกับฝั่ง Planning Progress; แก้ข้อใดต้องแก้ทั้งสองฝั่ง. โค้ด: `handoff_protocol.py` (validate/resolve/ACK, pure), `handoff_windows.py` (named pipe server + reference client), `handoff_gui.py` (`HandoffGlueMixin`: poll/apply/ACK log บน main thread; คลาสหลักต้องมี hook `_native_dialog_open` และ `_handoff_usable_groups` (ถ้าผู้ใช้อนุมัติ D1 ตัวเลือก 1) — mixin ไม่มี default).
+ใช้ร่วมกับฝั่ง Planning Progress; แก้ข้อใดต้องแก้ทั้งสองฝั่ง. โค้ด: `handoff_protocol.py` (validate/resolve/ACK, pure), `handoff_windows.py` (named pipe server + reference client), `handoff_gui.py` (`HandoffGlueMixin`: poll/apply/ACK log บน main thread; คลาสหลักต้องมี hook `_native_dialog_open` และ `_handoff_usable_groups` — mixin ไม่มี default).
 
 - **ชื่อ pipe:** `\\.\pipe\OFSAA_DatabaseConnector_Handoff_v1_<user SID>_<session id>` (`handoff_windows.pipe_name`).
 - **Pipe:** `PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE`, `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, `nMaxInstances=1`; protected DACL `O:<SID>D:P(D;;GA;;;NU)(A;;GA;;;<SID>)`. ชื่อถูกจอง → Connector ปิด handoff (fail closed) แต่แอปทำงานต่อ.
