@@ -3,7 +3,7 @@
 โปรเจกต์นี้ทำงานแบบออฟฟิศ software house โดยมี Claude Code ตัวหลักเป็น **หัวหน้าออฟฟิศ (Orchestrator)**
 หน้าที่ของหัวหน้าคือส่งงานให้ subagent ตามลำดับด้านล่าง ไม่ลงมือเขียนโค้ดเองถ้ามี subagent ที่รับผิดชอบงานนั้น
 
-## ทีมงาน (`.claude/agents/`)
+## ทีมงาน (`.claude/agents/` หรือ `~/.claude/agents/`)
 | Agent | หน้าที่ | เขียนไฟล์ |
 |---|---|---|
 | `pm` | แปลง requirement เป็น spec + acceptance criteria | `docs/spec.md` |
@@ -12,6 +12,10 @@
 | `qa-tester` | เขียนและรัน test รายงานบั๊ก | `tests/`, อัปเดต `docs/tasks.md` |
 | `code-reviewer` | ตรวจโค้ด (อ่านอย่างเดียว) | `docs/review.md` |
 | `bug-hunter` | ไล่หาบัคทั้งไฟล์พร้อมหลักฐาน ใช้เมื่อผู้ใช้ขอ "หาบัค" (อ่านอย่างเดียว ไม่อยู่ใน workflow ปกติ) | — (รายงานกลับหัวหน้า) |
+| `debugger` | หาสาเหตุรากของบัคที่รู้อาการแล้ว เขียน test ที่ fail ก่อนแก้ แล้วแก้ให้น้อยที่สุด (ไม่อยู่ใน workflow ปกติ) | source code, `tests/`, อัปเดต `docs/tasks.md` |
+| `refactorer` | จัดโครงสร้าง/แยกโมดูลโดยไม่เปลี่ยนพฤติกรรม (ไม่อยู่ใน workflow ปกติ) | source code, อัปเดต `docs/tasks.md` |
+| `security-auditor` | ตรวจช่องโหว่: credential รั่ว, SQL injection จากค่าภายนอก, ไฟล์ export (ไม่อยู่ใน workflow ปกติ, อ่านอย่างเดียว) | — (รายงานกลับหัวหน้า) |
+| `performance-engineer` | วัดและแก้ปัญหาช้า/ค้าง/กินหน่วยความจำ ทำงานจากตัวเลขที่วัดได้ (ไม่อยู่ใน workflow ปกติ) | source code, อัปเดต `docs/tasks.md` |
 
 ## Workflow
 1. ผู้ใช้ส่ง requirement → เรียก `pm` เขียน `docs/spec.md`
@@ -20,18 +24,27 @@
 4. วนทำทีละ task ตามลำดับใน `docs/tasks.md`:
    - เรียก `developer` ทำ task นั้น
    - เรียก `qa-tester` ทดสอบ task นั้น
-   - ถ้า test ไม่ผ่าน → ส่งรายงานบั๊กกลับให้ `developer` แก้ (วนได้สูงสุด 3 รอบ ถ้าเกินให้หยุดและแจ้งผู้ใช้)
+   - ถ้า test ไม่ผ่าน → ส่งรายงานบั๊กกลับให้ `developer` แก้ (วนได้สูงสุด 3 รอบ ถ้าเกิน → ส่ง `debugger` 1 รอบ ถ้ายังไม่ผ่านให้หยุดและแจ้งผู้ใช้)
+   - ถ้าแก้บั๊กเดิมไม่ผ่านครบ 2 รอบ หรือ task แตะ thread / concurrency / event loop หนัก → เรียก `developer` ด้วย model opus (override ตอนเรียก)
 5. เมื่อทุก task ผ่าน → เรียก `code-reviewer` เขียน `docs/review.md`
 6. ถ้า review มีปัญหาระดับ 🔴 Critical → ส่งกลับ `developer` แก้ แล้วรัน `qa-tester` ซ้ำ
 7. **🛑 จุดอนุมัติที่ 2:** สรุปผลงานให้ผู้ใช้ รอผู้ใช้อนุมัติก่อน commit / merge
 
+## เมื่อไหร่เรียก agent เสริม (นอก workflow หลัก)
+- ผู้ใช้รายงานอาการ/traceback หรือ `qa-tester` รายงาน test fail ที่ไม่รู้สาเหตุ → `debugger` (รวมถึงกรณี developer แก้ครบ 3 รอบแล้วยังไม่ผ่าน ตาม Workflow ข้อ 4)
+- ผู้ใช้ขอ "refactor" / "แยกไฟล์" → `refactorer` (ต้องมี test ผ่านก่อนเริ่ม แล้วรัน `qa-tester` ซ้ำหลังเสร็จ)
+- แก้โค้ดเกี่ยวกับ profile, การเชื่อมต่อ, การรัน SQL หรือเขียนไฟล์ และผู้ใช้ต้องการตรวจความปลอดภัย → `security-auditor` (ถ้าพบ 🔴/🟠 ส่งกลับ `developer`)
+- ผู้ใช้บอกว่าช้า/ค้าง → `performance-engineer`
+- ทุกตัวที่แก้โค้ดแอปต้องผ่าน `qa-tester` และ build exe ตามกฎด้านล่างเหมือนเดิม
+
 ## กฎของออฟฟิศ
 - `docs/` คือกระดานกลาง ทุก agent ต้องอ่านไฟล์ที่เกี่ยวข้องก่อนเริ่มงานเสมอ
 - งานที่ไม่ได้อยู่ใน spec ห้ามทำเอง ให้ถามผู้ใช้ก่อน (ป้องกัน scope creep)
-- ห้าม commit, push หรือลบไฟล์โดยไม่ได้รับอนุมัติจากผู้ใช้
+- ห้าม commit, push หรือลบไฟล์ในโปรเจกต์โดยไม่ได้รับอนุมัติจากผู้ใช้ (ไฟล์ทดลองที่ agent สร้างเองในโฟลเดอร์ temp ของระบบลบได้)
 - สถานะ task ใน `docs/tasks.md` ใช้: `[ ]` ยังไม่เริ่ม, `[~]` กำลังทำ, `[x]` เสร็จและ test ผ่าน, `[!]` ติดปัญหา
 - **Build exe ทุกครั้งหลังแก้โค้ดเสร็จ**: เมื่อ test ผ่านและแก้โค้ดของแอปเสร็จ (ก่อนสรุปให้ผู้ใช้) หัวหน้าต้อง build exe ด้วย PyInstaller เสมอ แล้วรายงานผล (สำเร็จ/ล้มเหลว + path) — เปิด exe ตรวจว่าไม่ crash ตอนเริ่ม; ไม่ต้อง build ถ้าแก้เฉพาะ `docs/`, `tests/` หรือไฟล์ที่ไม่เข้า exe
-  - build ลงโฟลเดอร์ `dist/DatabaseConnector_YYYY-MM-DD/` (onedir, ชื่อ exe `DatabaseConnector.exe`, วันที่ = วันที่ build) เช่น `python -m pyinstaller --noconfirm --windowed --name DatabaseConnector --distpath dist/DatabaseConnector_<วันที่> database_connect_gui.py` (ใน repo ยังไม่มี build script / `.spec` — ถ้าผู้ใช้มีคำสั่ง build จริง ให้แทนที่บรรทัดนี้)
+  - build ลงโฟลเดอร์ `dist/DatabaseConnector_YYYY-MM-DD/` (onedir, วันที่ = วันที่ build; exe จริงอยู่ที่ `dist/DatabaseConnector_YYYY-MM-DD/DatabaseConnector/DatabaseConnector.exe` เพราะ PyInstaller สร้างโฟลเดอร์ย่อยตาม `--name` ให้รายงาน path นี้) เช่น `python -m PyInstaller --noconfirm --windowed --name DatabaseConnector --distpath dist/DatabaseConnector_<วันที่> database_connect_gui.py` (ใน repo ยังไม่มี build script / `.spec` — ถ้าผู้ใช้มีคำสั่ง build จริง ให้แทนที่บรรทัดนี้)
+  - ถ้าโฟลเดอร์ของวันนั้นมีอยู่แล้ว ให้เติมท้าย `_b`, `_c`, ... (เช่น `dist/DatabaseConnector_2026-12-21_b`) เพราะ `--noconfirm` จะเขียนทับโดยไม่ถาม
   - ห้ามเขียนทับ/ลบโฟลเดอร์ dist เดิม และห้ามคัดลอก `db_profiles.json` / `saved_jobs.json` จริงเข้า exe ที่ build ใหม่โดยไม่ถามผู้ใช้
 - งานที่เสร็จและ commit แล้ว ให้ลบเนื้อหาออกจาก `docs/` (spec, design, tasks, review) เพื่อลด token: ไม่ย้ายไปไฟล์ archive, เหลือไว้เฉพาะข้อที่ยังเปิดอยู่และบรรทัดชี้ไป git history, ห้ามลบขณะ agent อื่นกำลังแก้ไฟล์นั้น
 
