@@ -124,7 +124,10 @@ def same_path(candidate, target):
 
 class _UnprintableName:
     """A job name whose str() raises: a fatal error outside the per-job try (R24-B3
-    made a job without "query" a normal empty-query job, so it is no longer a trigger)."""
+    made a job without "query" a normal empty-query job, so it is no longer a trigger).
+
+    str() is first called by the f-string log(f"DEBUG Job Name : {job_name}\n") in
+    database_connect_gui.py, which is outside the per-job try."""
 
     def __str__(self):
         raise ValueError("fatal: bad job name")
@@ -634,7 +637,13 @@ class FatalExportTests(_R10Case):
     ]
     FATAL_BEFORE_SHEET = [broken_job(), {"name": "Good", "query": "SELECT 1"}]
 
-    def assert_fatal_keyerror(self):
+    def assert_fatal_job_error(self):
+        # The ValueError comes from _UnprintableName.__str__ when the f-string
+        # log(f"DEBUG Job Name : {job_name}\n") in database_connect_gui.py is
+        # evaluated. That line sits before the per-job try, so the error is
+        # fatal (whole export aborted, old file kept). If that line is ever moved
+        # inside the per-job try, this becomes a non-fatal case and these tests
+        # must be changed accordingly.
         self.assert_target_unchanged()
         self.assert_no_temp_left()
         self.assertEqual(self.replace_calls, [])
@@ -647,13 +656,13 @@ class FatalExportTests(_R10Case):
     def test_ac9_fatal_after_a_sheet_keeps_the_old_file(self):
         self.make_old_file()
         self.run_export(self.FATAL_AFTER_SHEET)
-        self.assert_fatal_keyerror()
+        self.assert_fatal_job_error()
         self.assertEqual(self.read_sql_calls, ["SELECT id, name FROM data_table"])
 
     def test_ac10_fatal_before_any_sheet_shows_the_real_error(self):
         self.make_old_file()
         self.run_export(self.FATAL_BEFORE_SHEET)
-        self.assert_fatal_keyerror()
+        self.assert_fatal_job_error()
         self.assertEqual(self.read_sql_calls, [])
 
     def test_ac9_ac10_fatal_without_an_old_file_creates_nothing(self):

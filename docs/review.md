@@ -4,4 +4,3 @@
 
 ## 🔵 Suggestion (ยังไม่ได้ทำ)
 - ยังไม่ได้ทดสอบส่ง handoff จริงจาก Planning Progress กับ exe ที่ build หลัง refactor (`dist/DatabaseConnector_2026-12-18`)
-- **[tests/test_r10_export_atomic_write.py:637]** เปลี่ยนชื่อ `assert_fatal_keyerror` → `assert_fatal_job_error` และใส่ comment ว่า test ผูกกับบรรทัด `log(f"DEBUG Job Name : {job_name}\n")` (อยู่นอก `try` ราย job) ถ้าย้ายเข้า `try` test จะกลายเป็นเคส non-fatal

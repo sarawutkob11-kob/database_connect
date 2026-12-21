@@ -122,12 +122,38 @@ class ThaiLayoutClipboardTest(unittest.TestCase):
         self.assertEqual(e.get(), "")
 
     # ---- extra checks: real Tk dispatch / widget-level handler precedence ----
+    def _skip_unless_latin_layout(self):
+        """event_generate('<Control-v>') needs Tk to map keysym 'v' to a key on
+        the current layout; on a Thai layout the event comes out broken."""
+        seen = []
+        probe = tk.Frame(self.top)
+        probe.pack()
+        probe.bind("<KeyPress>", lambda ev: seen.append((ev.keysym, ev.keycode)))
+        probe.focus_force()
+        self.top.update()
+        probe.event_generate("<Control-v>")
+        self.top.update()
+        probe.destroy()
+        if not seen or seen[-1][0] != "v" or seen[-1][1] == 0:
+            self.skipTest("current keyboard layout is not Latin")
+
     def test_english_ctrl_v_real_event_pastes_once(self):
+        self._skip_unless_latin_layout()
         e, c, te, t = self._widgets()
         for w in (e, c, te, t):
             w.focus_force()
             self.top.update()
             w.event_generate("<Control-v>")
+            self.top.update()
+            self.assertEqual(self._val(w), "XYZ", type(w).__name__)
+
+    def test_ctrl_keycode_86_real_dispatch_pastes_once(self):
+        """Real Tk dispatch by keycode, independent of keyboard layout: Latin
+        layout -> standard <<Paste>> binding, Thai -> class handler. Never twice."""
+        for w in self._widgets():
+            w.focus_force()
+            self.top.update()
+            w.event_generate("<Control-KeyPress>", keycode=86)
             self.top.update()
             self.assertEqual(self._val(w), "XYZ", type(w).__name__)
 
