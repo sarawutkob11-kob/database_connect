@@ -128,6 +128,20 @@ class StripTerminatorTests(unittest.TestCase):
         self.assertEqual(strip(None), "")
         self.assertEqual(strip("   \n "), "")
 
+    def test_fast_path_edges(self):
+        # No ';', '/', '--': returned as is (also unterminated literals)
+        self.assertEqual(strip("  SELECT 'a b  "), "SELECT 'a b")
+        self.assertEqual(strip("SELECT $$ x $$ FROM t"), "SELECT $$ x $$ FROM t")
+        # Terminator-like text that is not at the end must still be scanned
+        self.assertEqual(strip("SELECT 'a;--/' FROM t;"), "SELECT 'a;--/' FROM t")
+        self.assertEqual(strip("SELECT q'[;]' FROM t;"), "SELECT q'[;]' FROM t")
+        self.assertEqual(strip("SELECT 1 FROM t -- x"), "SELECT 1 FROM t -- x")
+        self.assertEqual(strip("SELECT 1\x1e"), "SELECT 1")
+
+    def test_many_statements_unchanged(self):
+        text = "".join(f"INSERT INTO t VALUES ({i});\n" for i in range(50)).strip()
+        self.assertEqual(strip(text), text[:-1])  # only the last ';' goes
+
     def test_pg_function_loses_trailing_semicolon(self):
         sql = "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;"
         self.assertEqual(strip(sql), sql[:-1])

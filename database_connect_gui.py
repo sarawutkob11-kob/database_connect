@@ -5,6 +5,7 @@ import copy
 import ctypes
 import datetime as _dt
 import decimal
+import itertools
 import json
 import os
 import re
@@ -983,26 +984,20 @@ def _is_plsql_block(
     return False
 
 
-def split_sql_statements(sql):
-    """Split SQL into statements on ';' (or an Oracle '/' line) outside
-    strings and comments. PL/SQL blocks stay whole. Returns the original
-    text of each non-empty statement, without its terminator."""
+def _iter_sql_statements(sql):
+    """Lazily yield the statements of split_sql_statements, in order."""
     sql = sql or ""
     marked = _mark_oracle_slash_lines(sql)
-    statements = []
     start, has_content, words, head = 0, False, [], []
     prev: Tuple[str, str] = ("", "")
     body_closed = False  # PG "AS $$ ... $$" body ended: next ';' ends the statement
-
-    def close(end):
-        if has_content:
-            statements.append(sql[start:end].strip())
 
     for kind, value, depth, s, e in _scan_sql(marked):
         if kind == "sep" or (
             kind == "semi" and (body_closed or not _is_plsql_block(words, head))
         ):
-            close(s)
+            if has_content:
+                yield sql[start:s].strip()
             start, has_content, words, head = e, False, [], []
             prev, body_closed = ("", ""), False
             continue
@@ -1020,8 +1015,15 @@ def split_sql_statements(sql):
             head.append((kind, value))
         if kind == "word" and len(words) < 8:
             words.append(value)
-    close(len(sql))
-    return statements
+    if has_content:
+        yield sql[start:].strip()
+
+
+def split_sql_statements(sql):
+    """Split SQL into statements on ';' (or an Oracle '/' line) outside
+    strings and comments. PL/SQL blocks stay whole. Returns the original
+    text of each non-empty statement, without its terminator."""
+    return list(_iter_sql_statements(sql))
 
 
 def _classify_sql_statement(statement):
@@ -1076,7 +1078,19 @@ def strip_sql_terminator(sql):
     no trailing ';' — except for PL/SQL blocks, whose final 'END;' needs it.
     Comments after the terminator are dropped too (single statement only)."""
     sql = (sql or "").strip()
-    pieces = split_sql_statements(sql)
+    if not sql:
+        return sql
+    # Fast path: with no ';', '/', '--' or marker char there is no terminator,
+    # comment or separator, so the scan below would give the text back as is.
+    if (
+        ";" not in sql
+        and "/" not in sql
+        and "--" not in sql
+        and _SQL_SLASH_MARK not in sql
+    ):
+        return sql
+    # At most 2 statements are needed: more than one leaves the text alone
+    pieces = list(itertools.islice(_iter_sql_statements(sql), 2))
     if len(pieces) == 1 and sql.startswith(pieces[0]):
         sql = pieces[0]  # drops trailing terminator(s) and trailing comments
     while sql.endswith("/") and not sql.endswith("*/"):
@@ -2668,6 +2682,50 @@ def native_dialog_open() -> bool:
     return _native_dialog_depth > 0 or _thread_has_native_dialog()
 
 
+_THAI_LAYOUT_CLIPBOARD_VIRTUAL = {
+    67: "<<Copy>>",  # C
+    88: "<<Cut>>",  # X
+    86: "<<Paste>>",  # V
+    65: "<<SelectAll>>",  # A
+    90: "<<Undo>>",  # Z
+    89: "<<Redo>>",  # Y
+}
+_THAI_LAYOUT_LATIN_KEYSYMS = {"c", "x", "v", "a", "z", "y"}
+_THAI_LAYOUT_CLASSES = ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox", "Text")
+_WIN_ALT_STATE_MASK = 0x20000  # Alt/AltGr held: not a plain Ctrl shortcut
+
+
+def _thai_layout_ctrl_key(event):
+    """Class-level Ctrl+key fallback for non-Latin keyboard layouts (Thai).
+
+    With a Thai layout the keysym of the V key is a Thai letter, so Tk's own
+    <Control-Key-v> binding (<<Paste>>) never fires. Map the Windows keycode
+    to the standard virtual event instead. Latin keysyms are left to Tk, so
+    nothing is pasted twice on an English layout.
+    """
+    virtual = _THAI_LAYOUT_CLIPBOARD_VIRTUAL.get(event.keycode)
+    if virtual is None:
+        return None
+    if str(event.keysym).lower() in _THAI_LAYOUT_LATIN_KEYSYMS:
+        return None
+    if isinstance(event.state, int) and event.state & _WIN_ALT_STATE_MASK:
+        return None
+    try:
+        event.widget.event_generate(virtual, when="now")
+    except tk.TclError:
+        pass
+    return "break"
+
+
+def install_thai_layout_clipboard_bindings(root) -> None:
+    """Bind the Thai-layout Ctrl fallback once for every current/future widget."""
+    if getattr(root, "_thai_layout_clipboard_installed", False):
+        return
+    for cls in _THAI_LAYOUT_CLASSES:
+        root.bind_class(cls, "<Control-KeyPress>", _thai_layout_ctrl_key, add="+")
+    root._thai_layout_clipboard_installed = True
+
+
 class DatabaseConnectorGUI(HandoffGlueMixin):
 
     # Starter query shown in the SQL editor (app start, new / empty profiles)
@@ -2679,6 +2737,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         _install_native_dialog_guard()  # handoff: see native_dialog_open()
         self.root = root
         self._main_root = root  # polls reschedule here even while self.root is a dialog
+        install_thai_layout_clipboard_bindings(root)  # Ctrl+C/X/V/A/Z/Y on Thai layout
         self.root.title("Database Connector")
         self.root.geometry("1200x900")
         self.root.configure(bg=UI["bg"])
