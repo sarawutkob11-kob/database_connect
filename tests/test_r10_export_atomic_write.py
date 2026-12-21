@@ -122,6 +122,20 @@ def same_path(candidate, target):
     )
 
 
+class _UnprintableName:
+    """A job name whose str() raises: a fatal error outside the per-job try (R24-B3
+    made a job without "query" a normal empty-query job, so it is no longer a trigger)."""
+
+    def __str__(self):
+        raise ValueError("fatal: bad job name")
+
+    __repr__ = __str__
+
+
+def broken_job():
+    return {"name": _UnprintableName(), "query": "SELECT 1"}
+
+
 def standard_jobs():
     return [
         {"name": "Success job", "query": "SELECT id, name FROM data_table"},
@@ -384,9 +398,9 @@ class OldFileUntouchedDuringExportTests(_R10Case):
         }
         cases = (
             ("success", standard_jobs(), True),
-            ("fatal_before_sheet", [{"name": "Broken job"}], False),
+            ("fatal_before_sheet", [broken_job()], False),
             ("fatal_after_sheet",
-             [{"name": "Good", "query": "SELECT v FROM t1"}, {"name": "Broken job"}], False),
+             [{"name": "Good", "query": "SELECT v FROM t1"}, broken_job()], False),
         )
         for label, jobs, succeeds in cases:
             with self.subTest(case=label):
@@ -408,7 +422,7 @@ class OldFileUntouchedDuringExportTests(_R10Case):
                     self.assert_success_dialog()
                 else:
                     self.assert_target_unchanged()
-                    self.assert_one_error("KeyError")
+                    self.assert_one_error("ValueError")
 
     def test_ac4_killed_process_leaves_the_old_file_intact(self):
         old_bytes = self.make_old_file()
@@ -616,19 +630,19 @@ class SuccessfulExportTests(_R10Case):
 class FatalExportTests(_R10Case):
     FATAL_AFTER_SHEET = [
         {"name": "Good", "query": "SELECT id, name FROM data_table"},
-        {"name": "Broken job"},
+        broken_job(),
     ]
-    FATAL_BEFORE_SHEET = [{"name": "Broken job"}, {"name": "Good", "query": "SELECT 1"}]
+    FATAL_BEFORE_SHEET = [broken_job(), {"name": "Good", "query": "SELECT 1"}]
 
     def assert_fatal_keyerror(self):
         self.assert_target_unchanged()
         self.assert_no_temp_left()
         self.assertEqual(self.replace_calls, [])
         self.assert_one_error(
-            "KeyError", "query",
+            "ValueError", "bad job name",
             absent=("IndexError", "At least one sheet must be visible"),
         )
-        self.assert_output_has("Error: KeyError: ")
+        self.assert_output_has("Error: ValueError: ")
 
     def test_ac9_fatal_after_a_sheet_keeps_the_old_file(self):
         self.make_old_file()
@@ -651,7 +665,7 @@ class FatalExportTests(_R10Case):
                 self.run_export(jobs)
                 self.assertFalse(os.path.exists(self.export_path))
                 self.assert_no_temp_left()
-                self.assert_one_error("KeyError", absent=("IndexError",))
+                self.assert_one_error("ValueError", absent=("IndexError",))
 
     @staticmethod
     def _failing_save(written):
@@ -696,7 +710,7 @@ class FatalExportTests(_R10Case):
     def test_ac12_temp_that_cannot_be_deleted_is_logged_not_raised(self):
         denied = PermissionError(13, "Access is denied")
         cases = (
-            ("keyerror", FatalExportTests.FATAL_AFTER_SHEET, [], "KeyError"),
+            ("fatal_job", FatalExportTests.FATAL_AFTER_SHEET, [], "ValueError"),
             ("disk_full", [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
              [mock.patch.object(_OpenpyxlWorkbook, "save", autospec=True,
                                 side_effect=self._failing_save([]))],

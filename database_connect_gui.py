@@ -647,12 +647,12 @@ def _query_text(item: Mapping[str, Any]) -> str:
 
 
 def _jobs_with_text_query(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Jobs for Run All / Export: a job whose "query" is there but not text is
-    replaced by a copy with _query_text(); the saved job itself is not changed.
-    A job without "query" is left as it is."""
+    """Jobs for Run All / Export: a job whose "query" is missing or not text is
+    replaced by a copy with _query_text() (""); the saved job itself is not
+    changed. A job whose "query" is text is returned as it is."""
     return [
         dict(job, query=_query_text(job))
-        if "query" in job and not isinstance(job["query"], str)
+        if not isinstance(job.get("query"), str)
         else job
         for job in jobs
     ]
@@ -757,6 +757,24 @@ _SQL_DDL_MODIFIERS = {
 _SQL_PLSQL_OBJECTS = {"PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "TYPE"}
 
 
+_SQL_Q_QUOTE_CLOSERS = {"[": "]", "{": "}", "<": ">", "(": ")"}
+
+
+def _oracle_q_quote_end(sql: str, i: int) -> Optional[int]:
+    """If an Oracle q-quote literal (q'[..]', nq'!..!') starts at `i`, return its
+    end offset; otherwise None (also None when no closer is found, so the text
+    scans as a plain word + string exactly as before q-quote support)."""
+    n = len(sql)
+    p = i + 2 if sql[i:i + 2].lower() == "nq" else i + 1
+    if sql[i:p].lower() not in ("q", "nq") or p + 1 >= n or sql[p] != "'":
+        return None
+    delim = sql[p + 1]
+    if delim.isspace():
+        return None
+    j = sql.find(_SQL_Q_QUOTE_CLOSERS.get(delim, delim) + "'", p + 2)
+    return None if j < 0 else j + 2
+
+
 def _scan_sql(sql):
     """Yield (kind, value, depth, start, end) for SQL text outside comments.
 
@@ -808,6 +826,12 @@ def _scan_sql(sql):
                 tag = m.group(0)
                 j = sql.find(tag, m.end())
                 end = n if j < 0 else j + len(tag)
+                yield ("string", sql[i:end], depth, i, end)
+                i = end
+                continue
+        if c in "qQnN":
+            end = _oracle_q_quote_end(sql, i)
+            if end is not None:
                 yield ("string", sql[i:end], depth, i, end)
                 i = end
                 continue
@@ -889,8 +913,61 @@ def _detect_sql_placeholders(sql):
     return list(dict.fromkeys(placeholders))
 
 
-def _is_plsql_block(words):
-    """True when ';' inside this statement does not end it (PL/SQL code)."""
+_SQL_HEAD_TOKENS = 16  # tokens kept per statement for the CREATE TYPE check
+
+
+def _is_pg_create_type(head: Sequence[Tuple[str, str]]) -> bool:
+    """True for PostgreSQL CREATE TYPE forms that end at ';':
+    <name> AS ENUM / AS RANGE / AS ( ... ) and <name> ( ... ).
+    head: first (kind, value) tokens of the statement (words upper-cased)."""
+    if not head or head[0] != ("word", "CREATE"):
+        return False
+    i = 1
+    while i < len(head) and head[i][0] == "word" and head[i][1] in _SQL_DDL_MODIFIERS:
+        i += 1
+    if i >= len(head) or head[i] != ("word", "TYPE"):
+        return False
+    i += 1
+    if i >= len(head) or head[i][0] not in ("word", "ident"):
+        return False
+    i += 1
+    while (
+        i + 1 < len(head)
+        and head[i] == ("punct", ".")
+        and head[i + 1][0] in ("word", "ident")
+    ):
+        i += 2
+    if i >= len(head):
+        return False
+    if head[i] == ("punct", "("):
+        return True
+    if head[i] == ("word", "AS") and i + 1 < len(head):
+        nxt = head[i + 1]
+        return nxt in {("word", "ENUM"), ("word", "RANGE"), ("punct", "(")}
+    return False
+
+
+def _sql_statement_head(sql: str) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """(first 8 words, first _SQL_HEAD_TOKENS (kind, value) tokens) of a statement."""
+    words: List[str] = []
+    head: List[Tuple[str, str]] = []
+    for kind, value, _depth, _s, _e in _scan_sql(sql):
+        if len(head) < _SQL_HEAD_TOKENS:
+            head.append((kind, value))
+        if kind == "word" and len(words) < 8:
+            words.append(value)
+        if len(head) >= _SQL_HEAD_TOKENS and len(words) >= 8:
+            break
+    return words, head
+
+
+def _is_plsql_block(
+    words: Sequence[str],
+    head: Optional[Sequence[Tuple[str, str]]] = None,
+) -> bool:
+    """True when ';' inside this statement does not end it (PL/SQL code).
+    CREATE TYPE is PL/SQL unless head shows a PostgreSQL form; head None keeps
+    the old behavior (TYPE is always PL/SQL)."""
     if not words:
         return False
     if words[0] == "DECLARE":
@@ -900,6 +977,8 @@ def _is_plsql_block(words):
         return len(words) > 1 and words[1] not in {"TRAN", "TRANSACTION", "WORK"}
     if words[0] == "CREATE":
         obj = next((w for w in words[1:] if w not in _SQL_DDL_MODIFIERS), "")
+        if obj == "TYPE" and head is not None and _is_pg_create_type(head):
+            return False
         return obj in _SQL_PLSQL_OBJECTS
     return False
 
@@ -911,18 +990,34 @@ def split_sql_statements(sql):
     sql = sql or ""
     marked = _mark_oracle_slash_lines(sql)
     statements = []
-    start, has_content, words = 0, False, []
+    start, has_content, words, head = 0, False, [], []
+    prev: Tuple[str, str] = ("", "")
+    body_closed = False  # PG "AS $$ ... $$" body ended: next ';' ends the statement
 
     def close(end):
         if has_content:
             statements.append(sql[start:end].strip())
 
-    for kind, value, _depth, s, e in _scan_sql(marked):
-        if kind == "sep" or (kind == "semi" and not _is_plsql_block(words)):
+    for kind, value, depth, s, e in _scan_sql(marked):
+        if kind == "sep" or (
+            kind == "semi" and (body_closed or not _is_plsql_block(words, head))
+        ):
             close(s)
-            start, has_content, words = e, False, []
+            start, has_content, words, head = e, False, [], []
+            prev, body_closed = ("", ""), False
             continue
+        if (
+            kind == "string"
+            and depth == 0
+            and value.startswith("$")
+            and prev == ("word", "AS")
+            and _is_plsql_block(words, head)
+        ):
+            body_closed = True
+        prev = (kind, value)
         has_content = True
+        if len(head) < _SQL_HEAD_TOKENS:
+            head.append((kind, value))
         if kind == "word" and len(words) < 8:
             words.append(value)
     close(len(sql))
@@ -978,19 +1073,18 @@ def _classify_sql_statement(statement):
 
 def strip_sql_terminator(sql):
     """Statement text as the driver wants it: no trailing Oracle '/' line and
-    no trailing ';' — except for PL/SQL blocks, whose final 'END;' needs it."""
+    no trailing ';' — except for PL/SQL blocks, whose final 'END;' needs it.
+    Comments after the terminator are dropped too (single statement only)."""
     sql = (sql or "").strip()
+    pieces = split_sql_statements(sql)
+    if len(pieces) == 1 and sql.startswith(pieces[0]):
+        sql = pieces[0]  # drops trailing terminator(s) and trailing comments
     while sql.endswith("/") and not sql.endswith("*/"):
         sql = sql[:-1].rstrip()
-    words = []
-    for kind, value, _depth, _s, _e in _scan_sql(sql):
-        if kind == "word":
-            words.append(value)
-            if len(words) >= 8:
-                break
-    if _is_plsql_block(words):
+    words, head = _sql_statement_head(sql)
+    if _is_plsql_block(words, head):
         return sql
-    while sql.endswith(";"):
+    while sql.endswith(";") or (sql.endswith("/") and not sql.endswith("*/")):
         sql = sql[:-1].rstrip()
     return sql
 
@@ -8367,10 +8461,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         """
         if engine is None:
             engine = self.engine
-        sql = sql_query.strip()
         # DBeaver accepts a trailing ';' or '/', the driver does not
-        while sql.endswith(";") or (sql.endswith("/") and not sql.endswith("*/")):
-            sql = sql[:-1].rstrip()
+        sql = strip_sql_terminator(sql_query)
 
         raw_connection = engine.raw_connection()
         try:

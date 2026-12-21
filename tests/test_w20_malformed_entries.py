@@ -501,13 +501,12 @@ class TestSavedJobsWithNonTextQuery(_ConnectedCase):
         self.gui.read_sql_dataframe.assert_called_once()  # by Run All only
         self.assert_jobs_unchanged()
 
-    def test_export_job_without_query_key_is_still_fatal(self):
+    def test_export_job_without_query_key_is_not_fatal(self):
+        # R24-B3: a job without "query" is an empty query (same as W21), not a KeyError
         self.gui.export_jobs_to_excel(jobs_override=[{"name": "nokey", "profile": PROFILE}])
         self.assert_not_stuck()
-        self.messagebox.showerror.assert_called_once()
-        self.assertIn("'query'", self.messagebox.showerror.call_args.args[1])
-        self.messagebox.showinfo.assert_not_called()
-        self.assertFalse(os.path.exists(self.target))
+        self.assert_export_summary("Success: 0 | Warning: 0 | Failed: 0 | Skipped: 1")
+        self.gui.read_sql_dataframe.assert_not_called()
         self.assert_jobs_unchanged()
 
 
