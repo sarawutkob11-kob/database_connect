@@ -1,108 +1,43 @@
 # Code Review — ข้อที่ยังเปิดอยู่
 
-> ข้อที่แก้แล้วถูกลบออกเพื่อลด token — ดู git history (Review 15–17 Dec: `git show d35d6eb:docs/review.md`, Review Round 24: `git show 2dbef2a:docs/review.md`)
-
-# Code Review — ทั้ง codebase — 2026-12-21
-
-ขอบเขต: `database_connect_gui.py` (15,347 บรรทัด), `handoff_gui.py` (334), `handoff_protocol.py` (222), `handoff_windows.py` (661) — review ทั้งไฟล์ ไม่ใช่ diff
-เน้นคุณภาพโค้ด/โครงสร้าง (bug-hunter 3 ตัวไล่ correctness แยกต่างหาก) ตรวจด้วยสคริปต์ `ast` + regex ใน scratchpad และอ่านโค้ดยืนยันทุกข้อ; test ทั้งชุด ณ เวลารีวิว: Ran 2190 tests — OK (skipped=1)
-
-## สรุป
-**ต้องแก้** — 🔴 1, 🟡 11, 🔵 13
-
-ภาพรวม: syntax ผ่านทุกไฟล์ ไม่พบชื่อที่ไม่ได้นิยาม, mutable default argument, `is` กับ literal หรือ unreachable code; ไฟล์ handoff ทั้ง 3 ไฟล์สะอาด (type hints 100%, ไม่มี bare except). ปัญหาหลักอยู่ที่ไฟล์หลัก: ขนาด/การซ้อนของฟังก์ชัน, dead code ~730 บรรทัด, การเขียน JSON เสริมที่ไม่ใช้ helper ที่มีอยู่ (มี 1 จุดที่ทำข้อมูลหายจริง)
-
-### สถิติ
-| รายการ | `database_connect_gui.py` | handoff (3 ไฟล์รวม) |
-|---|---|---|
-| ฟังก์ชัน/เมธอดระดับบนสุด (ไม่นับ nested) | 377 (คลาสหลัก 246 เมธอด) | 84 |
-| type hints ครบ / บางส่วน / ไม่มี | 148 / 15 / 214 | 84 / 0 / 0 |
-| ไม่มี docstring | 84 | 53 |
-| เมธอด >100 บรรทัด / >200 บรรทัด | 25 / 12 | 0 / 0 |
-| บรรทัด >79 / >100 / >120 ตัวอักษร | 1,490 / 101 / 15 (ยาวสุด 394 ที่ 10068) | 75 / 3 / 0 |
-| trailing whitespace | 2 (10054–10055 อยู่ในสตริง SQL) | 0 |
-| bare `except:` / `except Exception` / `except …: pass` | 16 / 88 / 50 | 0 / 4 / 2 |
-| import ภายในฟังก์ชัน | 39 จุด (`import re` 7, `import time` 7) | 2 |
-| f-string ไม่มี placeholder | 16 | 0 |
-| ตัวแปร local ที่ไม่ได้ใช้ | 6 | 0 |
-| ฟังก์ชันที่ไม่มีใครเรียก (dead) | 10 (+1 ที่เรียกเฉพาะใน test) ≈ 730 บรรทัด | 0 |
-| ระดับ indent ลึกสุด | 15 ระดับ (`list_tables` บรรทัด 10170) | — |
-
-## 🔴 Critical (ต้องแก้ก่อน merge)
-- [database_connect_gui.py:3008, 7210–7262, 7293–7313] **Save Template เขียนทับ template เก่าทั้งหมด** — `self.query_templates` เริ่มเป็น `{}` และอ่านจากไฟล์เฉพาะตอนเปิด Load Template (7313) แต่ `save()` ใน `save_query_template_dialog` (7248–7257) dump ทั้ง dict ลง `query_templates.json` ด้วย `open(..., "w")` — สถานการณ์: เปิดแอปใหม่ → Table Data dialog → "💾 Save as Template" (ปุ่มที่ 6572) ก่อนเคยกด Load → ไฟล์เหลือแค่ template ใหม่ ตัวเก่าหายถาวร; และการเขียนไม่ atomic (ถ้า OneDrive ล็อกระหว่างเขียน ไฟล์ถูก truncate) — แนวทาง: ก่อน save ให้อ่าน+`validate_query_templates` จากไฟล์แล้ว merge (ถ้าอ่านไม่ได้ให้ปฏิเสธการ save แบบเดียวกับ `_handle_unreadable_file`/`preserve_unreadable_file`) และเขียนด้วย `write_json_atomic`; ไม่มี test ครอบ (`tests/` อ้างแค่ `validate_query_templates`) ต้องเพิ่ม test
+> ข้อที่แก้แล้วถูกลบออกเพื่อลด token — ดู git history (Review 15–17 Dec: `git show d35d6eb:docs/review.md`, Review Round 24: `git show 2dbef2a:docs/review.md`, Review ทั้ง codebase + Round 25 ฉบับเต็ม: `git show 45f5e94:docs/review.md`)
+> เลขบรรทัดด้านล่างอ้างอิงโค้ดก่อน Round 25 (อาจเลื่อน) — ค้นด้วยชื่อฟังก์ชัน
 
 ## 🟡 Warning (ควรแก้)
-- [database_connect_gui.py:7170–7187] `table_mappings.json`: `load_table_mappings` ใช้ bare `except:` → `{}` เงียบๆ ถ้าไฟล์ล็อก/เสีย แล้ว `save_table_mappings` (เรียกจากการแทรกแบบ variable ~7027) เขียนทับด้วย `open("w")` ไม่ atomic — ข้อมูล mapping เดิมหายเมื่อไฟล์อ่านไม่ได้ตอนเปิดแอป (ข้อมูลแค่ช่วย auto-select คอลัมน์ จึงเป็น 🟡) — ใช้ `write_json_atomic` + บล็อกการเขียนเมื่ออ่านไม่สำเร็จ
-- [database_connect_gui.py:8693–8708] `_save_app_setting` อ่านไฟล์ล้มเหลว → `{}` แล้วเขียน `{key: value}` ทับ → ค่า `sqlserver_odbc_driver` ที่ผู้ใช้ตั้งเองหาย เมื่อแค่ติ๊ก checkbox "open result windows" (3024) ขณะไฟล์ถูกล็อก; เขียนไม่ atomic เช่นกัน — แยก "ไฟล์ไม่มี" ออกจาก "อ่านไม่ได้" และใช้ `write_json_atomic`
-- [database_connect_gui.py:4025, 5115, 7174, 7256, 8705] การเขียน JSON 5 จุดไม่ใช้ `write_json_atomic` (บรรทัด 115) ที่โปรเจกต์มีอยู่แล้ว — ไม่สอดคล้องกับไฟล์หลัก (profiles/jobs/groups ใช้ atomic หมดแล้ว) (4025/5115 เป็นไฟล์ export ที่ผู้ใช้เลือก path เสี่ยงน้อยกว่า)
-- [database_connect_gui.py:10094, 10224] bare `except: pass` ใน worker `fetch_tables_in_background` — ถ้า inspect database/schema ใดล้ม (สิทธิ์ไม่พอ, timeout) รายการตารางของ DB นั้นหายไปจากผลลัพธ์โดยไม่มี log ผู้ใช้เข้าใจผิดว่า DB ว่าง; bare except ยังจับ `KeyboardInterrupt`/`SystemExit` — เปลี่ยนเป็น `except Exception as e: log_suppressed(...)`
-- [database_connect_gui.py:4870–4932, 5340–5368] **สลับ state กลางของแอปชั่วคราว** (`self.sql_context = query_text`, `self.root = dialog`, `self.sql_template`, `self._excel_*`) แล้วเปิด dialog แบบ `wait=True` (nested event loop) — โค้ดเดียวกันซ้ำ 3 ชุด; ระหว่างรอ callback อื่น (poll, `root.after` จาก worker, handoff) จะเห็น `self.root`/`self.sql_context` ผิดตัว (`_poll_root` ที่ 9004 มีขึ้นเพื่ออ้อมปัญหานี้อยู่แล้ว) — ควรรวมเป็น context manager เดียว (`_editor_state_swapped(...)`) ระยะยาวให้ `load_excel_template_dialog`/`show_reset_parameter_dialog` รับ target widget/state เป็นพารามิเตอร์แทนการสลับ attribute
-- [database_connect_gui.py:11814–11862] dead code ที่จะ crash ถ้าถูกเรียก: `load_selected_job`/`delete_selected_job` ใช้ `self.jobs_listbox` ซึ่งไม่มีที่ไหนสร้าง และใช้ index ตรงกับ `self.saved_jobs` (ทุก profile) ซึ่งขัดกฎ "Jobs ต้องเป็นของ profile เดียวกัน" — ลบทิ้ง (ดูรายการ dead code ทั้งหมดใน 🔵)
-- [database_connect_gui.py:7790–8213] `show_table_data_selection_dialog` (424 บรรทัด) ไม่มีผู้เรียก — ถูกแทนด้วย `show_enhanced_table_data_selection_dialog` (6478) แต่ยังมีตรรกะแทรกค่า/ตั้งชื่อ variable ของตัวเอง (8091, 8169) ซึ่งเสี่ยงให้คนแก้ผิดตัว; ทำให้ grep/รีวิวเข้าใจผิด — ลบทิ้ง
-- [database_connect_gui.py:6977–6979, 8091, 8169] สร้างชื่อ `{TABLE_..._...}` ด้วยโค้ด inline `.upper().replace(" ", "_").replace("-", "_")` แทน `table_variable_name()` (1256) ที่ `render_table_variables` ใช้ lookup — ตอนนี้ให้ผลเท่ากัน แต่ถ้าวันหนึ่งแก้กฎตั้งชื่อที่เดียว variable ที่แทรกจะ render ไม่เจอ — เรียก helper แทน (ไม่เปลี่ยนผล)
-- [database_connect_gui.py:3221–3262, 3661–3712, 14656–14680] handler Ctrl+key ตาม keycode 3 ชุด (`_entry_ctrl_key`, `_text_ctrl_key`, `search_ctrl_key`) ซ้ำกันเองและซ้อนกับ `install_thai_layout_clipboard_bindings` (2720) ที่เพิ่งเพิ่ม; ใช้ magic keycode 65/67/86/88/89/90 ซ้ำกับ `_THAI_LAYOUT_CLIPBOARD_VIRTUAL` (2684); ไม่เช็ค Alt/AltGr (`_WIN_ALT_STATE_MASK`) ต่างจาก class binding; ข้อแตกต่างที่ต้องคงไว้ถ้ารวม: search box ตัด whitespace ตอน paste (`.strip()`), Entry Ctrl+A ย้าย cursor ไปท้าย, Text Ctrl+A ไม่ย้าย cursor — ไม่มี test ตรงสำหรับ handler 3 ตัวนี้ (มีแค่ `test_thai_layout_clipboard.py` 12 test สำหรับ class binding)
-- [database_connect_gui.py:6344–6409] `context_cut/copy/paste` กับ `context_cut_text/copy_text/paste_text` เหมือนกันทุกบรรทัด (6 เมธอด) และทั้ง 8 เมธอดใช้ bare `except:` — รวมเหลือ 3+2 เมธอด, เปลี่ยนเป็น `except tk.TclError`
-- [handoff_gui.py:16–17] docstring ของ `HandoffGlueMixin` บอกว่า host ต้องมีแค่ `_native_dialog_open()` และ `_handoff_usable_groups()` แต่จริงๆ mixin ใช้ของ host อีก ~25 ตัว (`root`, `results_text`, `profile_combo`, `on_profile_selected`, `engine`, `db_*`, `_is_busy`, `_poll_root`, `_cancel_deferred_connection_reset`, `_ensure_script_groups_loaded`, `_profile_load_ok`, `_active_profile`, `_excel_parameter_values`, `_excel_parameterized_sql`, `_excel_selected_values`, `sql_context`, `sql_template`, `show_script_groups_dialog`, …) และ state `_handoff_*` ถูกอ่านด้วย `getattr(..., default)` แทนการ init — contract ไม่ชัด, รีแฟกเตอร์คลาสหลักแล้วพังเงียบได้ — เขียนรายการ contract ใน docstring หรือ `typing.Protocol` และ init state ใน `start_handoff_listener`
+- `show_table_data_selection_dialog` (~424 บรรทัด) dead code ไม่มีผู้เรียก — ถูกแทนด้วย `show_enhanced_table_data_selection_dialog` แต่ยังมีตรรกะแทรกค่า/ตั้งชื่อ variable ของตัวเอง (และเรียก `format_sql_value_list` โดยไม่ส่ง db_type) — ลบทิ้ง; ต้องแก้ `tests/test_r25_t5_qa_extra.py` (`test_all_callers_pass_db_type` assert ว่าชื่อนี้ต้องพบ 1 ครั้งพอดี) ก่อน
+- `fetch_tables_in_background` (เดิม 10094, 10224): bare `except: pass` — inspect database/schema ใดล้ม รายการตารางหายเงียบ ผู้ใช้เข้าใจว่า DB ว่าง — เปลี่ยนเป็น `except Exception as e: log_suppressed(...)`
+- (เดิม 4870–4932, 5340–5368) สลับ state กลางชั่วคราว (`self.sql_context`, `self.root = dialog`, `self.sql_template`, `self._excel_*`) แล้วเปิด dialog แบบ `wait=True` (nested event loop) ซ้ำ 3 ชุด — callback อื่นระหว่างรอเห็น state ผิดตัว — รวมเป็น context manager เดียว
+- (เดิม 6977–6979, 8091, 8169) สร้างชื่อ `{TABLE_..._...}` inline แทน `table_variable_name()` — ตอนนี้ผลเท่ากัน แต่แก้กฎที่เดียวแล้ว render ไม่เจอ — เรียก helper แทน
+- handler Ctrl+key ตาม keycode 3 ชุด (`_entry_ctrl_key`, `_text_ctrl_key`, `search_ctrl_key`) ซ้ำกันและซ้อนกับ `install_thai_layout_clipboard_bindings`; magic keycode; ไม่เช็ค Alt/AltGr — ถ้ารวมต้องคง: search ตัด whitespace ตอน paste, Entry Ctrl+A ย้าย cursor ไปท้าย, Text Ctrl+A ไม่ย้าย, Ctrl+V ใน Execution Logs ใช้ `_results_text_raw_insert` (O14) — ต้องเขียน test ก่อน
+- `context_cut/copy/paste` กับ `context_cut_text/copy_text/paste_text` เหมือนกันทุกบรรทัด และใช้ bare `except:` — รวม และเปลี่ยนเป็น `except tk.TclError`
+- [handoff_gui.py] docstring ของ `HandoffGlueMixin` บอกว่า host ต้องมีแค่ 2 เมธอด แต่จริงใช้ของ host ~25 ตัว และ state `_handoff_*` อ่านด้วย `getattr(..., default)` — เขียน contract ใน docstring หรือ `typing.Protocol` และ init state ใน `start_handoff_listener`
 
 ## 🔵 Suggestion (ทางเลือก)
-- **Dead code (ยืนยันด้วย grep ทั้ง repo ไม่มีผู้เรียก, ไม่มี getattr แบบ string):** `run_single_job` 4767, `load_job_to_editor` 4771, `show_table_data_selection_dialog` 7790, `show_critical_error` 11794, `load_selected_job` 11814, `delete_selected_job` 11837, `show_excel_value_selector` 15067 (190 บรรทัด), `ui_bind_hover` 1620, `ui_card` 2092, `ui_card_header` 2104; `reset_single_parameter` 12846 ถูกเรียกเฉพาะใน test (5 จุด) — ถ้าลบต้องแก้ test ด้วย
-- [database_connect_gui.py:1699–1702] import กลางไฟล์ (E402) และ `import base64 as _b64` ซ้ำกับ `import base64` บรรทัด 2; [8237] `from urllib.parse import quote_plus` ซ้ำกับบรรทัด 21; [11253, 11363, 11574, 6994, 12772, 14549] `import re` ซ้ำในฟังก์ชันทั้งที่มีระดับโมดูล; [11263] `Font` import แล้วไม่ใช้; [3043, 10735, 10847, 11254, 12233] `import time` ในฟังก์ชัน — ย้ายขึ้นหัวไฟล์ (ยกเว้น driver แบบ lazy: `pyodbc` 8254, `oracledb` 8532, `openpyxl` 11262 ที่ตั้งใจ lazy)
-- f-string ไม่มี placeholder 16 จุด: 4029, 4334, 4341, 7033, 7493, 7546, 8086, 9225, 9298, 11307, 11328, 11514, 11781, 11797, 11801, 11805 — ตัด `f` ออก (ผลลัพธ์เท่าเดิม)
-- ตัวแปรไม่ได้ใช้: `BRAND_SOFT` 3047, `error_msg` 10942, `preset_path` 6186 (ใช้ `_`), `val` 9897 (ใช้ `_`), `fg` 1864 (ใช้ `_`); `insert_mode` 6881 ใน `update_preview` — preview ไม่ได้แสดงต่างตามโหมด ทั้งที่ 6939 trace ให้ refresh เมื่อเปลี่ยนโหมด (ทำงานเปล่า) — ตัดสินใจว่าจะแสดงโหมดใน preview หรือลบ trace
-- ฟังก์ชันใหญ่/ซ้อนลึก: `__init__` 2736 (1,226 บรรทัด, nested def 26 ตัว), `show_enhanced_table_data_selection_dialog` 6483 (582, **ไม่มี test เลย**), `load_excel_template_dialog` 14529 (537, nested 22), `export_jobs_to_excel` 11246 (532), `show_script_groups_dialog` 5477 (503, nested 33), `show_reset_parameter_dialog` 14015 (438, nested 23), `list_tables` 9950 (299, indent ลึก 15 ระดับ, มี SQL ยาว 394 ตัวอักษรที่ 10068); `show_reset_parameter_dialog` กับ `load_excel_template_dialog` มีโค้ด `debounce`/`make_search`/values canvas/`_on_dialog_destroy` ซ้ำกัน (14082↔14640, 14098↔14680, 14138↔14733, 14437↔15053)
-- Magic values: `"=" * 150`/`'─'*150` 21 จุด; สี hex literal 540 จุด (65 สี) ทั้งที่มี palette `UI[...]` (ใช้ 461 จุด); font tuple `"Arial"` 128 จุด เทียบ `UI_FONT*`; ขนาด dialog ฝังตัวเลข — ตั้งค่าคงที่ `LOG_RULE = "=" * 150` ก่อน (ไม่เปลี่ยนผล)
-- Type hints: ไฟล์หลักครบเพียง 148/377 (39%) ในคลาสหลักมี return annotation 103/246 — style ของโปรเจกต์กำหนดให้ใช้ type hints; แนะนำเติมเฉพาะฟังก์ชันระดับโมดูลและเมธอดที่ไม่ใช่ UI ก่อน
-- Attribute ของ instance 39 ตัวถูกสร้างครั้งแรกนอก `__init__` (เช่น `_active_profile`, `_batch_running`, `_last_run_results`, `_log_lock`, `_run_target`, `script_groups`, `sqlserver_odbc_driver`) จึงต้องมี `getattr(self, …)` 61 จุด / `hasattr(self, …)` 10 จุดป้องกัน — init ค่าเริ่มต้นใน `__init__` ที่เดียว
-- `print()` 57 จุด รวม debug print 6 จุดใน `_execute_query_background` (7491–7550, ทำงานเมื่อ `debug_mode`) และ `print("Failed to save mappings")` 7177 ที่ในแอป `--windowed` ผู้ใช้มองไม่เห็น — ใช้ `log_suppressed`/run log แทน
-- bare `except:` ที่เหลือ: 6814 (`update_sync_interval` ตัวเลขผิดถูกเพิกเฉยเงียบ), 7186, 9323, 9880, 10349, 11952 — เปลี่ยนเป็น exception ที่เจาะจง
-- [database_connect_gui.py:10054–10055] trailing whitespace อยู่ในสตริง SQL ของ SQL Server — ลบได้ แต่เปลี่ยน literal ที่ส่งไป DB (whitespace เท่านั้น ไม่กระทบผล)
-- docstring ปนไทย/อังกฤษ และบางอันไม่ตรง: `context_cut` ฯลฯ บอก "Entry widget" แต่ใช้กับทุก widget; `load_job_to_editor` "CLEAN output" แต่ล้าง Execution Logs ทั้งหมด (ไม่ใช้อยู่แล้ว)
-- ลำดับเมธอดในคลาส: กลุ่ม SQL-analysis 52 เมธอด (12882–14014, ~1,130 บรรทัด) เป็น `staticmethod`/`classmethod` ทั้งหมด ไม่แตะ `self` เลย แต่วางปนกลางคลาส GUI; Excel/Parameter, profile, jobs, results grid กระจายหลายช่วง
+- `reset_single_parameter` ถูกเรียกเฉพาะใน test — ถ้าลบต้องแก้ test
+- import กลางไฟล์ (E402); `import time` ในฟังก์ชันหลายจุด; `import re as _re` ในเมธอด 1 จุด; f-string ไม่มี placeholder ที่เหลือ (~34 ชิ้น ส่วนใหญ่อยู่ในการต่อ string)
+- ตัวแปรไม่ได้ใช้: `preset_path`, `val`, `fg` (ใช้ `_`); `insert_mode` ใน `update_preview` — preview ไม่แสดงต่างตามโหมดทั้งที่ trace ให้ refresh (ตัดสินใจแสดงโหมด หรือลบ trace)
+- ฟังก์ชันใหญ่/ซ้อนลึก: `__init__` (~1,200 บรรทัด), `show_enhanced_table_data_selection_dialog` (**ไม่มี test**), `load_excel_template_dialog`, `export_jobs_to_excel`, `show_script_groups_dialog`, `show_reset_parameter_dialog`, `list_tables` (indent 15 ระดับ); โค้ด debounce/search/values canvas ซ้ำระหว่าง reset dialog กับ Excel dialog
+- Magic values: `"=" * 150` 21 จุด, สี hex 540 จุด ทั้งที่มี `UI[...]`, font `"Arial"` 128 จุด
+- Type hints ครบเพียง ~39%; attribute 39 ตัวสร้างนอก `__init__` → `getattr/hasattr` ป้องกัน ~70 จุด
+- `print()` ~57 จุด (exe `--windowed` มองไม่เห็น) รวม debug print ใน `_execute_query_background`; การปฏิเสธ save mapping / template / app setting แจ้งด้วย `print` และยังขึ้น "📌 Mapping saved for future use" แม้ save ถูกปฏิเสธ — ส่งลง Execution Logs
+- bare `except:` ที่เหลือ (`update_sync_interval` ฯลฯ) — เปลี่ยนเป็น exception เจาะจง
+- trailing whitespace ในสตริง SQL ของ SQL Server (2 บรรทัด) — ลบได้ (เปลี่ยน literal แต่ไม่กระทบผล)
+- ลำดับเมธอด: กลุ่ม SQL in-list reset (~52 static/classmethod) วางปนกลางคลาส GUI
+- [Round 25] writable-CTE scan จับ `INSERT(...)` ของ MySQL ในวงเล็บเป็น DATA_CHANGE — จำกัดให้ตรวจเฉพาะ `(` หลัง `AS [NOT] MATERIALIZED` ของ CTE
+- [Round 25] `_discard_session_connection`: `except Exception: pass` ไม่มี comment
+- [Round 25] `strip_sql_terminator` ตัด `;` ท้าย Oracle `CREATE FUNCTION … USING impl_t;` และ trigger `… CALL p(...);` (เดิมคงไว้) — ยังไม่ได้ยืนยันกับ Oracle จริง; เพิ่มใน design.md หรือทดสอบมือ
+- [Round 25] Export: ล้างอักขระควบคุมก่อน `splitlines()` ทำให้ `\x0b`/`\x0c` ไม่แยกบรรทัดเหมือนเดิม — สลับเป็นแยกบรรทัดก่อนแล้วล้าง
+- [Round 25] Table Data insert ใช้ `self.db_type.get()` ต่างจากจุดอื่นที่ใช้ `literal_db_type(self)` — ใช้ให้เหมือนกัน
+- [Round 25] `script_groups_unreadable_*.json` สร้างซ้ำทุก session จนกว่าจะ save — ไม่ทำซ้ำถ้ามีสำเนาเนื้อหาเดียวกัน / ใช้ชื่อ `_skipped_`
+- [Round 25] Reset dialog: label ของ `IN x` กับ `NOT IN x` แสดงเหมือนกัน; Excel state เก่าที่ผูก `IN x` กับ template ที่มีแต่ NOT IN render ไม่ได้แล้ว
+- [Round 25] `tests/test_r25_t5_qa_extra.py`: เงื่อนไข `... and False` เป็นโค้ดตาย; คอลัมน์แบบ `t."Acc"` จับคู่กับคอลัมน์ Excel `acc` ไม่ได้ใน `pick_in_list_choice` (พฤติกรรมเดิม)
 
-## ข้อเสนอการจัดโครงสร้าง (เรียงตามคุ้มค่า/ความเสี่ยง)
-| # | ข้อเสนอ | เปลี่ยนพฤติกรรม? | test ครอบคลุม | ความเสี่ยง |
-|---|---|---|---|---|
-| 1 | ลบ dead code 10 ฟังก์ชัน (~730 บรรทัด) | ไม่ | ไม่ต้องมี (ไม่มีผู้เรียก); `reset_single_parameter` ต้องย้าย test ไปใช้ `_reset_parameter_value` หรือคงไว้ | ต่ำมาก |
-| 2 | Hygiene: f-string, unused locals/imports, import ซ้ำ, `except:` → `except tk.TclError`/`Exception` | ไม่ | test เดิมพอ | ต่ำ |
-| 3 | ใช้ `table_variable_name()` แทน inline, รวม `context_*` 8 → 5 เมธอด, ค่าคงที่ `"=" * 150` | ไม่ | `test_r2_table_data_refresh`, golden บางส่วน; context menu ไม่มี test | ต่ำ |
-| 4 | แยกกลุ่ม SQL in-list reset (12882–14014, pure static/classmethod) ไปโมดูล `sql_reset.py` โดยคงชื่อเดิมในคลาสเป็น alias (`_detect_sql_in_lists = staticmethod(sql_reset.detect_sql_in_lists)` ฯลฯ) | ไม่ | ดีมาก (`test_r2_reset_parameter*` 4 ไฟล์, `test_r2_reset_nested_whitelist`, `test_r2_auto_where`) | ต่ำ–กลาง (test ใช้ stub ที่ผูกเมธอด ต้องคง alias) |
-| 5 | แยกฟังก์ชันระดับโมดูลกลุ่ม SQL split/assess (532–1243) และ UI theme (1580–2601) ออกเป็นโมดูล; ไฟล์หลัก re-export ชื่อเดิม | ไม่ | split/assess ดี (`test_r24_*`, golden); theme ไม่มี test (เช็คด้วยการเปิด exe) | กลาง — ต้องตรวจ PyInstaller เก็บโมดูลใหม่ครบ (import ตรงเก็บอัตโนมัติ) |
-| 6 | รวม Ctrl+key handler 3 ชุดเป็น factory เดียว (คง strip ของ search, Ctrl+A ของ Entry/Text) | ไม่ถ้าทำครบ | ไม่มี test ของ handler ใน `__init__` ต้องเขียนเพิ่มก่อน | กลาง |
-| 7 | context manager แทนการสลับ `self.root`/`self.sql_context` 3 ชุด | ไม่ | `test_r7_script_groups_dialog_rollback`, `test_r2_reset_parameter*` บางส่วน | กลาง |
-| 8 | แตก `__init__` เป็น `_build_top_bar()`, `_build_sidebar()`, `_build_editor()`, `_build_results()`, `_build_status_bar()` ตามหัวข้อ comment ที่มีอยู่ (attribute เดิมทุกตัวคงชื่อ) | ไม่ | ต่ำ (ตรวจด้วยเปิด exe + test ที่สร้าง GUI จริง) | กลาง–สูง (closure ใน `__init__` แชร์ตัวแปร local กันมาก) |
-| 9 | แตก dialog ยักษ์ (`show_enhanced_table_data_selection_dialog`, `export_jobs_to_excel`, `show_script_groups_dialog`) | ไม่ | `show_enhanced_*` ไม่มี test เลย; export มี test r4/r7/r10/r14/r15 | สูง — ทำหลังข้อ 1–5 และต้องเขียน test ก่อน |
-
-## Formatter (black)
-- โค้ดดูเหมือนเคยผ่าน black `--line-length 100` มาก่อน (ช่องว่างใน slice `[len(_DPAPI_PREFIX) :]`, argument แตกบรรทัดพร้อม trailing comma, double quotes) ส่วนที่หลุดคือ 101 บรรทัด >100 ซึ่งหลายบรรทัดเป็นสตริงยาว (black ไม่ตัดสตริง)
-- แนะนำ: **ยังไม่ต้องรัน black ทั้งไฟล์ตอนนี้** — ถ้าจะใช้ ให้ตั้ง `pyproject.toml` (`line-length = 100`) แล้วรันเป็น commit "format only" แยก ไม่ปนกับการแก้ logic และเพิ่ม hash ลง `.git-blame-ignore-revs` (`git config blame.ignoreRevsFile .git-blame-ignore-revs`) เพื่อไม่ให้ `git blame` ชี้มาที่ commit นี้; คาด diff ไม่ใหญ่ถ้าใช้ 100 (ถ้าใช้ค่า default 88 diff จะกระทบหลายพันบรรทัด ไม่แนะนำ); ต้องติดตั้ง black ก่อน (ไม่มีในเครื่อง) และรัน test ทั้งชุดหลัง format
-- ทำ format **หลัง** ลบ dead code (ข้อ 1) และ **ก่อน** การแยกโมดูล (ข้อ 4–5) เพื่อให้ diff ของการย้ายโค้ดอ่านง่าย
-
-# Code Review — Round 25 — 2026-12-21
-
-ขอบเขต: `git diff bb63fb0 -- database_connect_gui.py` (T1–T8 ยังไม่ commit) + `tests/test_r25_*.py` (15 ไฟล์). ตรวจโดยอ่าน diff + สคริปต์เทียบผล `split_sql_statements` / `strip_sql_terminator` / `assess_sql` ระหว่าง bb63fb0 กับโค้ดปัจจุบัน (scratchpad) และรัน test ทั้งชุดซ้ำ: Ran 2374 tests — OK
-
-## สรุป
-**ผ่าน (ไม่มี 🔴)** — 🔴 0, 🟡 5, 🔵 9
-
-ภาพรวม: fix C1/O1–O15 ตรงกับปัญหาเดิม; การเขียน JSON ทุกจุดที่แตะ (templates, table_mappings, app_settings, profiles export, groups export, last_used_profile) ใช้ `write_json_atomic` และไม่เขียนทับเมื่อไฟล์อ่านไม่ได้; Thread: `export_db_type` (11577), `run_keys` (11028) อ่านบน main thread, worker ไม่แตะ widget/`tk.Variable` เพิ่ม, `_discard_session_connection` ไม่แตะ Tk เมื่อไม่ใช่ main thread; `literal_db_type`/`_sql_identifier_db_type` ถูกเรียกเฉพาะ main thread (`_prepare_run_sql`, `auto_replace_table_variables`, dialog); Ctrl+V ใน Execution Logs ใช้ raw insert, ส่วนเมนูคลิกขวาใช้ `event_generate("<<Paste>>")` ซึ่งไม่ผ่าน hook อยู่แล้ว. Dead code ที่ลบ 10 ตัว + `preserve_illegal_chars` grep ทั้ง repo แล้วไม่มีผู้เรียก/ไม่มีอ้างแบบ string; import ที่ลบ (`_b64`, `quote_plus` ในฟังก์ชัน, `Font`, `import re` ในฟังก์ชัน) ไม่มีชื่อค้าง (มี `import base64`/`re`/`quote_plus` ระดับโมดูล). ผลเทียบ SQL: Oracle PL/SQL block, package/body, trigger (ปกติ/compound/WHEN+DECLARE), TYPE (OBJECT/TABLE OF/VARRAY/UNDER/BODY/FORCE/AUTHID), `/` คั่นหลาย unit และ PG `$$` ให้ผลเท่าเดิมทุกตัว ยกเว้นข้อที่ระบุด้านล่าง
-
-## 🔴 Critical (ต้องแก้ก่อน merge)
-- ไม่มี
-
-## 🟡 Warning (ควรแก้)
-- [database_connect_gui.py:1217–1238, ผู้เรียก 7691 / 10954 / 11124] **ข้อความ "Session setting applies only to this statement…" ไม่ถึงผู้ใช้เลย** — `_execute_modification` ถูกเรียกจาก worker thread เสมอ (`_execute_query_background`, `run_in_background` ของ `run_job`, `run_all_jobs`) จึงตกไปที่ `logging.getLogger(...).info(line)` ซึ่งแอปไม่ได้ตั้ง handler/level (default WARNING) → ข้อความถูกทิ้งเงียบ ต่างจาก AC ของ O3 ("เขียน log บอก") — สถานการณ์: Run All ที่ Job 1 = `ALTER SESSION SET CURRENT_SCHEMA=X` / `SET FOREIGN_KEY_CHECKS=0` / `USE db` และ Job 2 พึ่งค่านั้น เดิมทำงาน (connection เดิมจาก pool) ตอนนี้ Job 2 fail (table not found / FK) โดยไม่มีบรรทัดอธิบายใน Execution Logs หรือ `logs/run_*.log` — แนวทาง: ส่งข้อความกลับ main thread (เช่นคืน flag จาก `_execute_modification` ให้ผู้เรียก `root.after(...)` แล้ว insert ลง `results_text`) หรืออย่างน้อยใช้ `log_suppressed`-style ที่ไปถึง pane; test `test_r25_t4_qa_extra.py:143` ยืนยันแค่ว่า worker "ไม่เรียก sink" ไม่ได้ยืนยันว่าข้อความไปถึงผู้ใช้
-- [database_connect_gui.py:976–978, 1027–1029] **Regression Oracle anonymous block** — เพิ่ม `READ`/`ISOLATION`/`NOT`/`DEFERRABLE` ใน `_SQL_BEGIN_TXN_WORDS` โดยดูแค่คำที่ 2 → `BEGIN read.proc(1); END;` และ `BEGIN isolation.p; END;` (เรียก package/schema ชื่อ READ / ISOLATION) เดิมเป็น 1 block ตอนนี้ split เป็น 2 (`['BEGIN read.proc(1)', 'END']`) → ถูก guard หลายคำสั่งปฏิเสธ และ `strip_sql_terminator` ตัด `;` ท้าย `END` ทิ้ง (ยืนยันด้วยสคริปต์เทียบ bb63fb0) — ไม่ทำให้รันผิด แต่ PL/SQL ที่เคยรันได้รันไม่ได้ (`WORK`/`TRAN` มีปัญหาเดียวกันมาตั้งแต่ก่อนรอบนี้) — แนวทาง: นับเป็นคำสั่ง transaction เฉพาะเมื่อ token ถัดจากคำที่ 2 ไม่ใช่ `.` / `:=` / `(` (หรือคำที่ 3 ตรงรูป `ISOLATION LEVEL`, `READ ONLY|WRITE|COMMITTED`); เพิ่ม golden test
-- [database_connect_gui.py:12150–12151, 12233–12255] **early-return ของ O10 ใช้ `_active_profile` ที่อาจค้างจากการโหลดที่ล้มกลางทาง** — `load_profile_data` ล้าง session/เขียนช่อง user/host/port/db ของ profile B ก่อน แล้วจึงตั้ง `_active_profile = B` (12255); ถ้า exception ระหว่างนั้น (เช่น `sql_query` ใน JSON เป็น `null` → `.strip()` AttributeError ที่ 12250) `_active_profile` ยังเป็น A ทั้งที่ช่องเป็นของ B ครึ่งหนึ่ง — ผู้ใช้เลือก A กลับใน combobox → `on_profile_selected` return ทันที ช่องไม่ถูกโหลดคืน → กด Connect ได้ connection ที่ปนสอง profile ขณะ combobox/Jobs เป็นของ A (หมวด "รันผิดฐานข้อมูล"; ก่อนรอบนี้การเลือกซ้ำโหลด A คืนได้) — แนวทาง: ตั้ง `self._active_profile = None` ตอนต้น `load_profile_data` (ก่อน `_reset_profile_session_state`) หรือใน `except`; ระวัง `_handoff_switch_profile` ที่อ่าน `previous` ก่อนเรียก (ไม่กระทบเพราะอ่านก่อน)
-- [database_connect_gui.py:7362–7393, 7429–7436] **Save Template เขียนไฟล์ที่ `validate_query_templates` ปฏิเสธได้ แล้วล็อกตัวเองถาวร** — `_store_query_template` ไม่เช็คกฎเดียวกับตอนโหลด (ชื่อ ≤ `MAX_TEMPLATE_NAME_LENGTH`=100, จำนวน ≤ 1000, SQL ≤ 1,000,000) — สถานการณ์: ตั้งชื่อ template 101 ตัวอักษร → save สำเร็จ → ครั้งถัดไปทั้งไฟล์ไม่ผ่าน validate (all-or-nothing) → Load Template error และ Save ทุกครั้งถูกปฏิเสธ ("exists but cannot be read") จนกว่าจะแก้ไฟล์ด้วยมือ; ไม่มีข้อมูลหาย แต่ฟีเจอร์ใช้ไม่ได้ (เดิมก่อน T1 ยัง save ต่อได้) — แนวทาง: validate `existing` หลัง merge ด้วย `validate_query_templates` ก่อน `write_json_atomic` แล้วแจ้ง error ใน dialog
-- [database_connect_gui.py:7964; docs/tasks.md T8; tests/test_r25_t5_qa_extra.py:143] **T8 ยังไม่ครบแต่ทำเครื่องหมาย `[x]`** — `show_table_data_selection_dialog` (~424 บรรทัด, dead, ยังมี `format_sql_value_list` ที่ไม่ส่ง db_type ที่ 8268/8349) ยังอยู่ ทั้งที่ T8 ระบุให้ลบ; และ test `test_all_callers_pass_db_type` assert ว่า `show_table_data_selection_dialog(` ต้องมี 1 ครั้งพอดี → ถ้าลบตามแผน test นี้จะ fail (test ผูกกับ dead code) — แนวทาง: ลบฟังก์ชันแล้วแก้ assert เป็น `<= 1` (หรือตัดส่วน dead ออก) หรือแก้ tasks.md ให้ตรงความจริง
-
-## 🔵 Suggestion (ทางเลือก)
-- [database_connect_gui.py:1124–1131] writable-CTE scan จับทุก `( INSERT|UPDATE|DELETE|MERGE` ทุกระดับความลึก → MySQL `WITH a AS (SELECT CONCAT(INSERT(name,1,2,'x'),'y') FROM t) SELECT * FROM a` ได้ DATA_CHANGE (ยืนยันแล้ว) → ขึ้นหน้ายืนยันและไป path `_execute_modification` ไม่แสดงผล grid — ฝั่งปลอดภัย พบยาก; จำกัดให้ตรวจเฉพาะ `(` ที่ตามหลัง `AS` / `AS [NOT] MATERIALIZED` ของ CTE
-- [database_connect_gui.py:1237–1238] `except Exception: pass` ใหม่ใน `_discard_session_connection` ไม่มี comment (ต่างจาก `log_suppressed` บรรทัด 63 ที่บอกเหตุผล) — เติม comment ตามกฎ design.md
-- [database_connect_gui.py:1196, ผลต่อ Oracle] `strip_sql_terminator` ตอนนี้ตัด `;` ท้าย Oracle `CREATE FUNCTION ... AGGREGATE|PIPELINED USING impl_t;` และ trigger `... FOR EACH ROW CALL p(:new.a);` (เดิมคงไว้) เพราะไม่มี marker BEGIN/DECLARE/AS — trigger แบบ CALL น่าจะถูกขึ้น (Oracle ไม่รับ `;` หลัง CALL) แต่แบบ `USING` ยังไม่ได้ยืนยันกับ Oracle จริง; ควรเพิ่มใน design.md "ข้อจำกัดที่รู้แล้ว" หรือทดสอบมือ
-- [database_connect_gui.py:11638, 11755] ล้างอักขระควบคุม **ก่อน** `splitlines()` — `\x0b`/`\x0c` (ที่ `splitlines` ถือเป็นตัวขึ้นบรรทัด) ถูกลบแล้วสองบรรทัดถูกต่อกันเป็นแถวเดียวใน SQL annotation ต่างจากเดิมที่แยกแถว — สลับเป็น `[strip_illegal(l) for l in text.splitlines()]` เพื่อคงรูปเดิม
-- [database_connect_gui.py:7125] Table Data insert ใช้ `self.db_type.get()` (ช่อง Details) ขณะที่จุดอื่นของ T5 ใช้ `_sql_identifier_db_type()` (snapshot ที่ connect อยู่) — ถ้าผู้ใช้เปลี่ยน dropdown หลัง connect MySQL ค่า `\` จะ escape ต่างกันระหว่างสองทาง; ใช้ `literal_db_type(self)` ให้เหมือนกัน
-- [database_connect_gui.py:7317, 7339, 8891, 5173] การปฏิเสธ/ข้ามข้อมูลแจ้งด้วย `print` ซึ่งใน exe `--windowed` ไม่มีใครเห็น และ 7175 ยังแสดง "📌 Mapping saved for future use" แม้ save ถูกปฏิเสธ — ส่งข้อความลง Execution Logs แทน
-- [database_connect_gui.py:5165–5175] script_groups.json ที่มี entry ผิดรูปจะได้สำเนา `*_unreadable_<time>.json` ทุกครั้งที่เปิด Script Groups ใน session ใหม่จนกว่าจะมีการ save (สะสมไฟล์ใน OneDrive) และชื่อ `_unreadable_` ไม่ตรงกรณี (ไฟล์อ่านได้) — พิจารณาชื่อ `_skipped_` / ไม่ทำซ้ำถ้ามีสำเนาเนื้อหาเดียวกัน
-- [database_connect_gui.py:14408, 12961–12965, 12903] (O5) label ใน Reset dialog ของ key `IN x` กับ `NOT IN x` แสดงเป็น `x` เหมือนกัน (แยกไม่ออกถ้ามีทั้งสองแบบ); และ Excel state เก่าที่บันทึก key `IN x` ไว้กับ template ที่มีแต่ `x NOT IN (...)` (บั๊กเดิม) ตอนนี้ render ไม่ได้ ("no longer contains x IN (...)") เมื่อ Reset/เพิ่มค่า — ผู้ใช้ต้องเลือกใหม่; ใส่ "NOT IN" ใน label และพิจารณา fallback สำหรับ state เก่า
-- [tests/test_r25_t5_qa_extra.py:150] เงื่อนไข `... and node.args and False` เป็น branch ที่ไม่มีวันจริง (โค้ดตาย) — ลบออก
+## ข้อเสนอการจัดโครงสร้างที่ยังไม่ทำ (เรียงตามคุ้มค่า/ความเสี่ยง)
+1. ใช้ `table_variable_name()` แทน inline, รวม `context_*`, ค่าคงที่ `"=" * 150` — ไม่เปลี่ยนพฤติกรรม, ต่ำ
+2. แยกกลุ่ม SQL in-list reset ไปโมดูล `sql_reset.py` โดยคง alias ในคลาส — test ดีมาก, ต่ำ–กลาง
+3. แยกฟังก์ชันระดับโมดูล SQL split/assess และ UI theme เป็นโมดูล; ไฟล์หลัก re-export — กลาง (ตรวจ PyInstaller)
+4. รวม Ctrl+key handler 3 ชุด — ต้องเขียน test ก่อน, กลาง
+5. context manager แทนการสลับ `self.root`/`self.sql_context` — กลาง
+6. แตก `__init__` เป็น `_build_*()` — กลาง–สูง
+7. แตก dialog ยักษ์ — สูง ทำหลังข้ออื่นและต้องเขียน test ก่อน
+- Formatter: ยังไม่รัน black; ถ้าจะใช้ ตั้ง `line-length = 100` แล้วทำเป็น commit "format only" แยก + `.git-blame-ignore-revs`; ทำหลังลบ dead code และก่อนแยกโมดูล
