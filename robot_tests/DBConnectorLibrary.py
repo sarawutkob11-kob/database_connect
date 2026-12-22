@@ -12,6 +12,7 @@ own functions and widgets, in an isolated test folder:
   provided so Stop can be tested);
 * message boxes and file dialogs are answered by the test.
 """
+
 import datetime
 import json
 import os
@@ -90,11 +91,17 @@ def _grab_window_png(hwnd, width, height, path):
 
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [
-            ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
-            ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD),
-            ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
-            ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
-            ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+            ("biSize", wintypes.DWORD),
+            ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG),
+            ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD),
+            ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD),
+            ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG),
+            ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
         ]
 
     header = BITMAPINFOHEADER()
@@ -111,15 +118,22 @@ def _grab_window_png(hwnd, width, height, path):
     rgb = bytearray(width * height * 3)
     rgb[0::3], rgb[1::3], rgb[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
     stride = width * 3
-    raw = b"".join(b"\x00" + bytes(rgb[r * stride:(r + 1) * stride]) for r in range(height))
+    raw = b"".join(b"\x00" + bytes(rgb[r * stride : (r + 1) * stride]) for r in range(height))
 
     def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data
-                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
 
-    png = (b"\x89PNG\r\n\x1a\n"
-           + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 6))
+        + chunk(b"IEND", b"")
+    )
     with open(path, "wb") as f:
         f.write(png)
 
@@ -174,6 +188,7 @@ class DBConnectorLibrary:
                 self.messages.append((kind, title, message))
                 logger.info(f"[{kind}] {title}: {message}")
                 return "ok"
+
             return _f
 
         def ask(kind):
@@ -196,6 +211,7 @@ class DBConnectorLibrary:
                     html=True,
                 )
                 return answer
+
             return _f
 
         for kind in ("showinfo", "showwarning", "showerror"):
@@ -207,8 +223,19 @@ class DBConnectorLibrary:
         # connection error) are answered from the same queue as messageboxes
         ask_dialog = ask("askyesnocancel")
 
-        def fake_ui_dialog(parent, title, heading, subtitle="", tone="info", build_body=None,
-                           buttons=(), cancel_value=None, focus_value=None, message="", width=540):
+        def fake_ui_dialog(
+            parent,
+            title,
+            heading,
+            subtitle="",
+            tone="info",
+            build_body=None,
+            buttons=(),
+            cancel_value=None,
+            focus_value=None,
+            message="",
+            width=540,
+        ):
             text_value = "\n".join(t for t in (heading, subtitle, message) if t)
             if title == "Connection Error":  # information only — close it
                 self.messages.append(("showerror", title, text_value))
@@ -270,13 +297,21 @@ class DBConnectorLibrary:
     def _seed_files(self):
         profiles = {
             PROFILE_MAIN: {
-                "db_type": "PostgreSQL", "db_user": "tester", "db_password": TEST_PASSWORD,
-                "db_host": "localhost", "db_port": "5432", "db_name": "testdb",
+                "db_type": "PostgreSQL",
+                "db_user": "tester",
+                "db_password": TEST_PASSWORD,
+                "db_host": "localhost",
+                "db_port": "5432",
+                "db_name": "testdb",
                 "sql_query": "SELECT 1",
             },
             PROFILE_OTHER: {
-                "db_type": "PostgreSQL", "db_user": "other", "db_password": TEST_PASSWORD,
-                "db_host": "localhost", "db_port": "5432", "db_name": "otherdb",
+                "db_type": "PostgreSQL",
+                "db_user": "other",
+                "db_password": TEST_PASSWORD,
+                "db_host": "localhost",
+                "db_port": "5432",
+                "db_name": "otherdb",
                 "sql_query": "SELECT 1",
             },
             "last_used_profile": PROFILE_MAIN,
@@ -284,18 +319,31 @@ class DBConnectorLibrary:
         with open(os.path.join(self.workdir, "db_profiles.json"), "w", encoding="utf-8") as f:
             json.dump(profiles, f, ensure_ascii=False, indent=2)
         jobs = [
-            {"name": n, "profile": PROFILE_MAIN, "query": q, "database": "testdb",
-             "db_type": "PostgreSQL", "created": "2026-11-06 09:00:00"}
+            {
+                "name": n,
+                "profile": PROFILE_MAIN,
+                "query": q,
+                "database": "testdb",
+                "db_type": "PostgreSQL",
+                "created": "2026-11-06 09:00:00",
+            }
             for n, q in SEED_JOBS
         ]
-        jobs.append({"name": "OTHER_JOB", "profile": PROFILE_OTHER, "query": "SELECT 1",
-                     "database": "otherdb", "db_type": "PostgreSQL", "created": "2026-11-06 09:00:00"})
+        jobs.append(
+            {
+                "name": "OTHER_JOB",
+                "profile": PROFILE_OTHER,
+                "query": "SELECT 1",
+                "database": "otherdb",
+                "db_type": "PostgreSQL",
+                "created": "2026-11-06 09:00:00",
+            }
+        )
         with open(os.path.join(self.workdir, "saved_jobs.json"), "w", encoding="utf-8") as f:
             json.dump(jobs, f, ensure_ascii=False, indent=2)
 
         con = sqlite3.connect(os.path.join(self.workdir, "test.db"))
-        con.executescript(
-            """
+        con.executescript("""
             CREATE TABLE ACCOUNTS (ACCOUNT_NO TEXT, NAME TEXT, BALANCE REAL, NOTE TEXT);
             INSERT INTO ACCOUNTS VALUES ('14764478022247801378', 'O''NEIL', 1500.25, NULL);
             INSERT INTO ACCOUNTS VALUES ('14764478022247801379', 'SOMCHAI', 20.5, 'vip');
@@ -305,8 +353,7 @@ class DBConnectorLibrary:
             INSERT INTO TEST_TABLE VALUES (2, 'A');
             CREATE TABLE BIG_NUMBERS (ACCOUNT_NO INTEGER, AMOUNT REAL, NOTE TEXT);
             INSERT INTO BIG_NUMBERS VALUES (1234567890123456789, 10.5, NULL);
-            """
-        )
+            """)
         con.commit()
         con.close()
 
@@ -828,7 +875,9 @@ class DBConnectorLibrary:
         for label, value in expect.items():
             found = re.findall(rf"^{label}\s*:\s*(\d+)", log, re.M)
             if not found or found[-1] != str(value):
-                raise AssertionError(f"{label} is {found[-1] if found else 'missing'}, expected {value}\n{log[-800:]}")
+                raise AssertionError(
+                    f"{label} is {found[-1] if found else 'missing'}, expected {value}\n{log[-800:]}"
+                )
 
     @keyword("ลำดับ Job ที่รันใน Log ต้องเป็น")
     def run_order(self, *names):
@@ -887,7 +936,9 @@ class DBConnectorLibrary:
     @keyword("จำนวนกลุ่มชื่อนี้ต้องเป็น")
     def group_count(self, name, count):
         profile = self.app.profile_combo.get()
-        n = sum(1 for g in self.app.script_groups if g.get("profile") == profile and g["name"] == name)
+        n = sum(
+            1 for g in self.app.script_groups if g.get("profile") == profile and g["name"] == name
+        )
         if n != int(count):
             raise AssertionError(f"{n} groups named '{name}', expected {count}")
 
@@ -1000,7 +1051,9 @@ class DBConnectorLibrary:
 
     @keyword("หน้าต่าง Script Groups ต้องอยู่เหนือหน้าหลัก")
     def groups_above_main(self):
-        order = [str(w) for w in self.root.tk.splitlist(self.root.tk.call("wm", "stackorder", self.root))]
+        order = [
+            str(w) for w in self.root.tk.splitlist(self.root.tk.call("wm", "stackorder", self.root))
+        ]
         window = str(self._groups_window())
         main = str(self.root)
         if window not in order or order.index(window) < order.index(main):
@@ -1058,14 +1111,14 @@ class DBConnectorLibrary:
                 tag = "th" if r_idx == 0 else "td"
                 cells = "".join(
                     f'<{tag} style="border:1px solid #ccc;padding:2px 6px'
-                    + (';background:#BC9BFF' if r_idx == 0 else "")
+                    + (";background:#BC9BFF" if r_idx == 0 else "")
                     + f'">{_html.escape("" if v is None else str(v))}</{tag}>'
                     for v in row
                 )
                 rows.append(f"<tr>{cells}</tr>")
             parts.append(
                 f'<div style="margin-top:6px">Sheet <b>{_html.escape(ws.title)}</b> '
-                f'({ws.max_row - 1} แถว รวม SQL ท้าย Sheet)</div>'
+                f"({ws.max_row - 1} แถว รวม SQL ท้าย Sheet)</div>"
                 f'<table style="border-collapse:collapse;font-size:12px">{"".join(rows)}</table>'
             )
         logger.info("".join(parts), html=True)
@@ -1160,3 +1213,347 @@ class DBConnectorLibrary:
     def log_file_no_password(self):
         if TEST_PASSWORD in self._today_log():
             raise AssertionError("The password was written to the log file")
+
+    # ================================================================
+    # Round 26 keywords (07_round26.robot) — added only; nothing above changed
+    # ================================================================
+    _ALT_STATE = 0x20000  # Windows Tk: Alt / AltGr held
+    _KEYCODES = {"A": 65, "C": 67, "V": 86, "X": 88, "Y": 89, "Z": 90}
+
+    # ---------------------------------------------------- clipboard
+    @keyword("จำ clipboard เดิมของเครื่อง")
+    def remember_clipboard(self):
+        try:
+            self._saved_clip = self.root.clipboard_get()
+        except tk.TclError:
+            self._saved_clip = None
+        self._clip_remembered = True
+
+    @keyword("คืน clipboard เดิมของเครื่อง")
+    def restore_clipboard(self):
+        if self.root is None or not getattr(self, "_clip_remembered", False):
+            return
+        try:
+            self.root.clipboard_clear()
+            if self._saved_clip is not None:
+                self.root.clipboard_append(self._saved_clip)
+            self.root.update()
+        except tk.TclError:
+            pass
+        self._clip_remembered = False
+
+    @keyword("ตั้ง clipboard เป็น")
+    def set_clipboard(self, text_value):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text_value)
+        self.root.update()
+
+    @keyword("ล้าง clipboard")
+    def clear_clipboard(self):
+        self.root.clipboard_clear()
+        self.root.update()
+
+    @keyword("clipboard ต้องเป็น")
+    def clipboard_should_be(self, expected):
+        try:
+            actual = self.root.clipboard_get()
+        except tk.TclError:
+            actual = "<empty>"
+        if actual != expected:
+            raise AssertionError(f"Clipboard is {actual!r}, expected {expected!r}")
+
+    @keyword("clipboard ต้องว่าง")
+    def clipboard_should_be_empty(self):
+        try:
+            actual = self.root.clipboard_get()
+        except tk.TclError:
+            return
+        raise AssertionError(f"Clipboard should be empty but holds {actual!r}")
+
+    # ---------------------------------------------------- Ctrl+key
+    @keyword("เปิดกล่องค้นหาในหน้าต่าง Load Excel")
+    def open_search_box(self):
+        """Open the real 'Load Excel SQL Parameters' dialog on a temp workbook."""
+        import openpyxl
+
+        path = os.path.join(self.workdir, "r26_search.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["ACC"])
+        ws.append(["1"])
+        ws.append(["2"])
+        wb.save(path)
+        self.open_path = path
+        self.type_sql("SELECT * FROM ACCOUNTS WHERE ACCOUNT_NO IN ('1')")
+        self.app.load_excel_template_dialog()
+        dialog = self._wait_for_toplevel(self._has_title("Load Excel SQL Parameters"))
+        entries = [w for w in _walk(dialog) if w.winfo_class() == "TEntry"]
+        if not entries:
+            raise AssertionError("Search box (ttk.Entry) not found in the Load Excel dialog")
+        self._search_entry = entries[0]
+        self.root.update()  # lay the dialog out (the pump alone leaves it unmapped)
+
+    def _ctrl_widget(self, target):
+        widgets = {
+            "search": getattr(self, "_search_entry", None),
+            "entry": getattr(self.app, "db_user", None),
+            "text": getattr(self.app, "sql_context", None),
+        }
+        widget = widgets.get(target)
+        if widget is None:
+            raise AssertionError(f"Unknown / unavailable target '{target}'")
+        if target == "entry" and not self.app.creds_expanded:
+            # the credential fields sit in a collapsed frame: open "Details" first
+            self.app.creds_toggle_btn.invoke()
+        self.root.update()
+        if not widget.winfo_viewable():
+            raise AssertionError(f"Field '{target}' is not visible; cannot send key events")
+        return widget
+
+    @keyword("ตั้งข้อความในช่อง")
+    def set_field_text(self, target, text_value, sel_from=None, sel_to=None):
+        """Replace the text; optionally select characters [sel_from, sel_to)."""
+        widget = self._ctrl_widget(target)
+        if isinstance(widget, tk.Text):
+            widget.delete("1.0", "end")
+            widget.insert("1.0", text_value)
+            widget.tag_remove("sel", "1.0", "end")
+            if sel_from is not None:
+                widget.tag_add("sel", f"1.0+{int(sel_from)}c", f"1.0+{int(sel_to)}c")
+                widget.mark_set("insert", f"1.0+{int(sel_to)}c")
+        else:
+            widget.delete(0, "end")
+            widget.insert(0, text_value)
+            widget.selection_clear()
+            if sel_from is not None:
+                widget.selection_range(int(sel_from), int(sel_to))
+                widget.icursor(int(sel_to))
+            else:
+                widget.icursor("end")
+        widget.focus_force()
+        self._pump(150)
+
+    @keyword("ข้อความในช่องต้องเป็น")
+    def field_text_should_be(self, target, expected):
+        widget = self._ctrl_widget(target)
+        actual = widget.get("1.0", "end-1c") if isinstance(widget, tk.Text) else widget.get()
+        if actual != expected:
+            raise AssertionError(f"Field '{target}' holds {actual!r}, expected {expected!r}")
+
+    @keyword("ข้อความที่เลือกในช่องต้องเป็น")
+    def field_selection_should_be(self, target, expected):
+        widget = self._ctrl_widget(target)
+        try:
+            if isinstance(widget, tk.Text):
+                actual = widget.get("sel.first", "sel.last")
+            else:
+                actual = widget.selection_get()
+        except tk.TclError:
+            actual = ""
+        if actual != expected:
+            raise AssertionError(f"Selection in '{target}' is {actual!r}, expected {expected!r}")
+
+    @keyword("กดคีย์ลัด Ctrl ที่ช่อง")
+    def press_ctrl_key(self, target, key, alt=False):
+        """Fire a real <Control-KeyPress> Tk event (keycode of the letter) on a field.
+
+        alt=True adds the Windows Alt state bit (Ctrl+Alt / AltGr).
+        Returns "intercepted" if the program's own handler stopped the event
+        (returned "break"), else "passed" (the program did not handle it).
+        """
+        widget = self._ctrl_widget(target)
+        keycode = self._KEYCODES[str(key).upper()]
+        reached = []
+        tag = f"R26Probe{id(reached)}"
+        widget.bind_class(tag, "<Control-KeyPress>", lambda _e: reached.append(1))
+        old = widget.bindtags()
+        widget.bindtags((old[0], tag) + tuple(old[1:]))
+        try:
+            widget.focus_force()
+            self._pump(150)
+            kwargs = {"keycode": keycode}
+            if str(alt).lower() in ("true", "1", "yes"):
+                kwargs["state"] = self._ALT_STATE | 0x4
+            widget.event_generate("<Control-KeyPress>", **kwargs)
+            self._pump(150)
+        finally:
+            widget.bindtags(old)
+        return "passed" if reached else "intercepted"
+
+    # ---------------------------------------------------- Reset dialog / jobs (T26)
+    @keyword("ตั้งสถานะ Excel parameter แบบ IN-list")
+    def set_in_list_state(self, template, *key_values):
+        """Pairs of (key, sql_values), e.g. 'IN ACCOUNT_NO', "'1', '2'"."""
+        if len(key_values) % 2:
+            raise AssertionError("key/value pairs expected")
+        app = self.app
+        app.sql_template = template
+        app._excel_parameter_values = {
+            key_values[i]: (app.IN_COLUMN_PARAMETER, key_values[i + 1])
+            for i in range(0, len(key_values), 2)
+        }
+        rendered = app._render_sql_template()
+        app.sql_context.delete("1.0", "end")
+        app.sql_context.insert("1.0", rendered)
+        app._excel_parameterized_sql = rendered
+
+    @keyword("เปิดหน้าต่าง Reset Parameter")
+    def open_reset_dialog(self):
+        self.app.show_reset_parameter_dialog()
+        self._pump(300)
+
+    @keyword("ป้ายคอลัมน์ใน Reset Parameter ต้องเป็น")
+    def reset_labels_should_be(self, *expected):
+        dialog = self._wait_for_toplevel(self._has_title("Reset Parameter"))
+        listbox = next(w for w in _walk(dialog) if isinstance(w, tk.Listbox))
+        actual = [re.sub(r"\s+\(\d+(/\d+)?\)$", "", listbox.get(i)) for i in range(listbox.size())]
+        if actual != list(expected):
+            raise AssertionError(
+                f"Reset dialog column labels are {actual}, expected {list(expected)}"
+            )
+
+    @keyword("เพิ่ม Job เก่าที่ผูก Excel ไว้ในหน่วยความจำ")
+    def add_job_with_excel_state(self, name, query, template, key, parameter_kind, sql_values):
+        """Seed an old-style job (sql_template + excel_parameters) without touching disk."""
+        parameter = (
+            self.app.IN_COLUMN_PARAMETER if parameter_kind == "IN_COLUMN" else parameter_kind
+        )
+        self.app.saved_jobs.append(
+            {
+                "name": name,
+                "profile": PROFILE_MAIN,
+                "query": query,
+                "database": "testdb",
+                "db_type": "PostgreSQL",
+                "created": "2026-11-06 09:00:00",
+                "sql_template": template,
+                "excel_parameters": {key: [parameter, sql_values]},
+            }
+        )
+
+    @keyword("เปิดหน้าต่าง Edit Job ของ")
+    def open_edit_job(self, name):
+        idx, _job = self._job(name)
+        self.app.edit_job(idx)
+        self._wait_for_toplevel(self._has_title("Edit Job"))
+        self._pump(200)
+
+    @keyword("Log ต้องไม่มีข้อความ")
+    def log_lacks(self, text_value):
+        if text_value in self._log_text():
+            raise AssertionError(f"'{text_value}' unexpectedly in log:\n{self._log_text()[-800:]}")
+
+    # ---------------------------------------------------- Table Data (T27 / T30)
+    @keyword("ทำให้ไฟล์ table_mappings อ่านไม่ได้แล้วโหลดใหม่")
+    def break_table_mappings(self):
+        path = os.path.join(os.path.dirname(self.app.config_file), "table_mappings.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{broken")
+        self.app.load_table_mappings()  # same path the program takes on start-up
+        return path
+
+    @keyword("ไฟล์ table_mappings ต้องมีเนื้อหาเป็น")
+    def table_mappings_content_should_be(self, expected):
+        path = os.path.join(os.path.dirname(self.app.config_file), "table_mappings.json")
+        if not os.path.exists(path):
+            raise AssertionError("table_mappings.json does not exist")
+        with open(path, encoding="utf-8") as f:
+            actual = f.read()
+        if actual != expected:
+            raise AssertionError(f"table_mappings.json is {actual!r}, expected {expected!r}")
+
+    @keyword("ไฟล์ table_mappings ต้องมีคอลัมน์ของตาราง")
+    def table_mappings_should_hold(self, table, *columns):
+        path = os.path.join(os.path.dirname(self.app.config_file), "table_mappings.json")
+        if not os.path.exists(path):
+            raise AssertionError("table_mappings.json was not written")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get(table) != list(columns):
+            raise AssertionError(
+                f"table_mappings.json holds {data}, expected {table}: {list(columns)}"
+            )
+
+    @keyword("กด Insert & Save Mapping ใน Table Data")
+    def insert_and_save_mapping(self, table, column, mode, *values):
+        """Open the real Smart Table Data Manager on a temp table and press
+        'Insert & Save Mapping' for one column. mode = raw | variable."""
+        data = {
+            "phase": "robot",
+            "timestamp": "2026-12-22 00:00:00",
+            "tables": {table: {"columns": 1, "column_data": {column: list(values)}}},
+        }
+        with open(self.app.table_data_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        self.messages = [m for m in self.messages if m[1] != "Success"]
+        self.app.load_table_data_dialog()
+        dialog = self._wait_for_toplevel(self._has_title("Smart Table Data Manager"))
+        self._pump(300)
+        boxes = [w for w in _walk(dialog) if isinstance(w, tk.Listbox)]
+        table_box, column_box = boxes[0], boxes[1]
+        table_box.selection_clear(0, "end")
+        table_box.selection_set(0)
+        table_box.event_generate("<<ListboxSelect>>")
+        self._pump(200)
+        column_box.selection_clear(0, "end")
+        column_box.selection_set(0)
+        want = "Variable" if mode == "variable" else "Raw"
+        radio = next(
+            w for w in _walk(dialog) if w.winfo_class() == "Radiobutton" and want in _text_of(w)
+        )
+        radio.invoke()
+        self._pump(100)
+        self._find_button(dialog, "Insert & Save Mapping").invoke()
+        self._pump(300)
+
+    @keyword("ข้อความ Success ล่าสุดต้องมี")
+    def success_message_contains(self, *texts):
+        shown = [m for m in self.messages if m[1] == "Success"]
+        if not shown:
+            raise AssertionError(
+                f"No 'Success' message box was shown; messages: {self.messages[-5:]}"
+            )
+        message = str(shown[-1][2])
+        for t in texts:
+            if t not in message:
+                raise AssertionError(f"'{t}' not in Success message:\n{message}")
+
+    @keyword("ข้อความ Success ล่าสุดต้องไม่มี")
+    def success_message_lacks(self, text_value):
+        shown = [m for m in self.messages if m[1] == "Success"]
+        if not shown:
+            raise AssertionError(
+                f"No 'Success' message box was shown; messages: {self.messages[-5:]}"
+            )
+        if text_value in str(shown[-1][2]):
+            raise AssertionError(f"'{text_value}' unexpectedly in Success message:\n{shown[-1][2]}")
+
+    # ---------------------------------------------------- Edit Script path (T26)
+    @keyword("เพิ่ม Script เก่าที่ผูก Excel ไว้ในกลุ่มในหน่วยความจำ")
+    def add_script_with_excel_state(
+        self, group, name, query, template, key, parameter_kind, sql_values
+    ):
+        """Seed an old-style script (sql_template + excel_parameters) into an existing group, in memory only."""
+        parameter = (
+            self.app.IN_COLUMN_PARAMETER if parameter_kind == "IN_COLUMN" else parameter_kind
+        )
+        self._group(group)["scripts"].append(
+            {
+                "name": name,
+                "query": query,
+                "sql_template": template,
+                "excel_parameters": {key: [parameter, sql_values]},
+            }
+        )
+
+    @keyword("เปิดหน้าต่าง Edit Script ของ")
+    def open_edit_script_dialog(self, group, script):
+        """Open Edit Script from the Script Groups window, then cancel it (the dialog is modal)."""
+        self.select_group(group)
+        self._select_script(script)
+        self._after_dialog(
+            self._has_title("Edit Script"),
+            lambda dialog: self._find_button(dialog, "Cancel").invoke(),
+        )
+        self._find_button(self._groups_window(), "Edit").invoke()
+        self._pump(300)

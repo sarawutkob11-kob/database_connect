@@ -83,7 +83,7 @@
   - Test: unittest ทั้งชุดผ่านใน repo (ยังไม่ format) และในสำเนาที่ format แล้ว
   - AC: AC-41 (เตรียม) · opus: ไม่
   - หัวหน้า: ขออนุมัติผู้ใช้ commit "pyproject + test fixes" ก่อนไป T15
-- [ ] T15: รัน black (commit "format only") + `.git-blame-ignore-revs`
+- [x] T15: รัน black (commit "format only") + `.git-blame-ignore-revs` — format-only commit + .git-blame-ignore-revs รออนุมัติ
   - ไฟล์: `*.py` ทุกไฟล์ใน repo ยกเว้น `dist/`, `superpowers-main/`; `.git-blame-ignore-revs` (ใหม่)
   - ทำอะไร: รัน black; สคริปต์ (scratchpad) เทียบ `ast.dump` ก่อน/หลังทุกไฟล์ต้องเท่ากัน; unittest; หัวหน้าขออนุมัติ commit "format only" (ไม่มีอย่างอื่นปน) แล้ว commit `.git-blame-ignore-revs` ที่มี hash นั้นแยก
   - Test: AST เท่ากัน 100%, unittest ผ่าน, `git show --stat` ของ commit format มีแต่ไฟล์ .py (ตรวจมือ)
@@ -94,21 +94,24 @@
   - ไฟล์: `tests/test_r26_module_surface.py`
   - ทำอะไร: generate รายชื่อจากโค้ดปัจจุบัน (หลัง T15) hardcode ลง test: ชื่อระดับโมดูลของ `database_connect_gui` (ไม่รวม dunder) และ `dir(DatabaseConnectorGUI)`; assert ว่าชื่อเดิมยังอยู่ครบ (superset ได้)
   - AC: AC-22, AC-23 (baseline) · opus: ไม่
-- [ ] T17: แยก `sql_classify.py` (C2 ส่วน SQL)
+- [~] T17: แยก `sql_classify.py` (C2 ส่วน SQL)
   - ไฟล์: `sql_classify.py` (ใหม่), `database_connect_gui.py`, `tests/test_r26_c2_sql_module.py`
   - ทำอะไร: ย้ายตามรายการใน design (ย้ายแบบตัด-วาง ไม่แก้ตรรกะ); ไฟล์หลัก re-export ระบุชื่อ; คง `ALLOW_MULTI_STATEMENT_SQL`, `_discard_session_connection`, `log_suppressed` ในไฟล์หลัก; ตรวจ grep ว่าชื่อที่ test patch (`changes_session_state`) ถูกเรียกจากไฟล์หลักเท่านั้น
   - Test: T16 ผ่าน; `sql_classify` import ได้โดยไม่ import `database_connect_gui`/tkinter (ตรวจ `sys.modules` ใน subprocess); `app.assess_sql is sql_classify.assess_sql`; `tests/test_r24_golden.py` ผ่านไม่แก้
   - AC: AC-23, AC-24 · opus: ไม่
+  - หมายเหตุจากแผนล่วงหน้า (refactorer, อ่านอย่างเดียว; แผนเต็ม `C:\Users\sarawut.s\AppData\Local\Temp\claude\s\401249158201\scratchpad\t17_t19_map.md` + `moving.json`): ย้ายเพิ่ม `_SQL_CTE_WRITE_COMMANDS`, `_is_cte_body_open`; re-export `_SQL_BEGIN_TXN_WORDS` (test_r25_review_qa_extra ใช้ `app.`); ห้ามให้ `sql_classify` เรียก `changes_session_state` เอง; โมดูลใหม่ต้องผ่าน `test_r26_lint`/`test_r26_u1_logs` (import บนสุด, ไม่มี print, รูปแบบ black 100); เทียบ `ast.dump` ของโค้ดที่ย้ายก่อน/หลัง
 - [ ] T18: แยก `sql_reset.py` เป็น `SqlInListResetMixin` (C1, รวม C5 ส่วน "ย้ายกลุ่ม reset ออกจากกลาง class")
   - ไฟล์: `sql_reset.py` (ใหม่), `database_connect_gui.py`, `tests/test_r26_c1_sql_reset.py`
   - ทำอะไร: ย้ายค่าคงที่ + static/classmethod ทั้งกลุ่มตาม design; `DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin)`; `sql_reset` import จาก `sql_classify` เท่านั้น
   - Test: `test_r2_reset_*`, `test_r25_*`, test_r15_reset_template_sync ผ่านไม่แก้; T16 ผ่าน; ไม่มีชื่อซ้ำระหว่าง `HandoffGlueMixin` กับ mixin ใหม่; `sql_reset` ไม่ import `database_connect_gui`
   - AC: AC-21, AC-22 · opus: ไม่
+  - หมายเหตุจากแผนล่วงหน้า: สร้างรายการย้ายจาก AST ห้ามตัดตามช่วงบรรทัด — คง `_sql_identifier_db_type`, `_render_sql_template`, `reset_single_parameter`, `reset_all_parameters` ในไฟล์หลัก; ก้อน `_PLSQL_*` ย้ายเป็นก้อนเดียว; `sql_reset` ต้อง import `_WHERE_SET_OPERATORS`
 - [ ] T19: แยก `ui_theme.py` (C2 ส่วน UI)
   - ไฟล์: `ui_theme.py` (ใหม่), `database_connect_gui.py`, เพิ่ม test ใน `tests/test_r26_c2_sql_module.py` (หรือไฟล์ใหม่ `test_r26_c2_ui_theme.py`)
   - ทำอะไร: ย้ายเฉพาะค่าคงที่/ฟังก์ชันบริสุทธิ์ตามรายการ design; ฟังก์ชันสร้าง widget คงในไฟล์หลัก
   - Test: `app.UI is ui_theme.UI`; T16 ผ่าน; test ที่ patch `app.tk`/`app.ttk`/`app.ui_*` ผ่านไม่แก้
   - AC: AC-23, AC-25 (หัวหน้า build exe ตรวจว่ามี `sql_classify`/`sql_reset`/`ui_theme` และเปิดได้) · opus: ไม่
+  - หมายเหตุจากแผนล่วงหน้า: `_make_image` ไม่ใช่ฟังก์ชันบริสุทธิ์ (ใช้ `tk.PhotoImage`) → คงในไฟล์หลัก ย้ายแค่ `_rgb`, `_png_rgba`, `_sdf_round_rect`, `_seg_dist`, `_image_rows`; ปรับ `test_r26_t11_t12_t24_prewritten::test_ui_colour_dict_present_with_hex_values` ให้หา `UI` ใน `ui_theme.py` (ยังเช็ค hex เท่าเดิม); `PASSWORD_ICON_*` เป็น private-use glyph ต้องคง codepoint (เพิ่ม test เทียบ `ord()`); import โมดูลใหม่แบบ static ที่ top-level แล้วตรวจ `warn-*.txt` หลัง build
 - [ ] T20: ยก Ctrl+key handler เป็นฟังก์ชันระดับโมดูล 1:1 + characterization test (C3a)
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c3_ctrl_keys.py`
   - ทำอะไร: ยก `_entry_ctrl_key`/`_text_ctrl_key`/`search_ctrl_key` ออกจาก closure โดยไม่เปลี่ยนตรรกะ (รับ clipboard owner / raw insert เป็น parameter); bind เดิมเรียกฟังก์ชันใหม่
@@ -116,17 +119,20 @@
   - AC: AC-26 (ส่วนพฤติกรรมเดิม), AC-27 · opus: ไม่
   - ✅ characterization test เขียนล่วงหน้าแล้ว (สายข้าง): `tests/test_r26_ctrl_key_characterization.py` 44 test (2 `expectedFailure` = Ctrl+Alt สำหรับ T21) — ใช้เป็น test หลักของ T20 ได้ ไม่ต้องสร้าง `test_r26_c3_ctrl_keys.py` ซ้ำ
   - QUIRK ที่ล็อกไว้ (คงพฤติกรรมใน T20): `search_ctrl_key` Ctrl+C/X ไม่มี selection ล้าง clipboard; Ctrl+V clipboard ว่างลบ selection ทิ้ง — ผู้ใช้อนุมัติ (2026-12-22) ให้แก้ใน T21
+  - หมายเหตุจากแผนล่วงหน้า (`C:\Users\sarawut.s\AppData\Local\Temp\claude\s\401249158201\scratchpad\t20_t22_map.md`): handler อ่าน `self.root`/`self._results_text_raw_insert`/`self.results_text` ตอนเกิด event (late binding) → bind ด้วย `lambda e: ...getattr(self, ...)` ห้ามใช้ `functools.partial` จับค่าตอน bind (test `test_execution_logs_paste_calls_the_raw_insert_attribute` จะพัง); `search_ctrl_key` ใช้ `dialog` เป็น clipboard owner; คงชื่อ `_thai_layout_ctrl_key` (test นับจำนวนครั้ง); Ctrl+C ของ tree ใน `_build_results_grid_tab` อยู่นอก design — ไม่แตะ
 - [ ] T21: รวมเป็น `handle_ctrl_key` + เช็ค Alt/AltGr + ค่าคงที่ keycode (C3b) [USER-VISIBLE เล็กน้อย อนุมัติแล้ว Q8]
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c3_ctrl_keys.py`
   - Test: test ของ T20 ผ่านไม่แก้ (ยกเว้นเพิ่ม); เพิ่ม: state มี `0x20000` → คืน `None` และไม่แตะ widget/clipboard ทุก kind; ไม่เหลือเลข 65/67/86/88/89/90 แบบ literal ใน handler (AST)
   - แก้ QUIRK กล่องค้นหา (ผู้ใช้อนุมัติ 2026-12-22): ให้ทำเหมือน Entry — Ctrl+C/X ไม่มี selection ไม่แตะ clipboard (อ่าน selection ก่อน clear); Ctrl+V clipboard ว่างไม่ลบ selection (get ก่อน delete); paste ยังตัด whitespace; ปรับ test "QUIRK" ใน `tests/test_r26_ctrl_key_characterization.py` ให้ล็อกพฤติกรรมใหม่
   - AC: AC-26, AC-27 · opus: ไม่
+  - หมายเหตุจากแผนล่วงหน้า: entry/text กลืน `Exception` ต่อ key แต่ search จับแค่ `tk.TclError` → คงแยกตาม kind; AST test ต้องสแกนเฉพาะ `handle_ctrl_key`/`_thai_layout_ctrl_key` ไม่ใช่ทั้งไฟล์ (กัน Ctrl+C ของ tree); ทำ 4 ขั้น: `KEY_*`+`_ctrl_alt_held` → รวม handler คง quirk → เช็ค Alt → แก้ quirk ของ search; Robot R26_T21_* ต้องผ่านแล้วลบ tag pending
 - [ ] T22: context manager `_excel_tool_target` (C4)
   - ✅ characterization test (สายข้าง 2026-12-22): `tests/test_r26_c4_excel_tool_target_characterization.py` 16 test (Load Excel / Reset SQL Template × Edit Job / Edit Group Script) ล็อก: state ระหว่าง tool, sync ก่อนรัน, เขียนกลับเมื่อสำเร็จ, cancel, raise (main restore + ไม่เขียนทับ dialog), dialog ถูก destroy ระหว่าง tool. ข้อสังเกต: `_excel_parameter_values` ส่งเป็น dict เดียวกับของ dialog (ไม่ copy) — ถ้า tool แก้ in-place แล้ว raise ค่าจะรั่ว; ควร copy ก่อนส่งให้ tool ตาม design C4. ถ้าการสลับ state ชุดที่ 3 ใน review ไม่อยู่ใน 2 dialog นี้ ให้เพิ่ม test ของจุดนั้น
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c4_excel_tool_target.py`
   - ทำอะไร: แทน 3 ชุด (`load_excel_for_edit`, `reset_parameter_for_edit`, `run_excel_tool`) ตามลำดับใน design
   - Test: stub GUI + fake dialog; tool ที่ raise → state ทั้ง 5 กลับค่าเดิม, `state` ไม่ถูกเขียนกลับ, `grab_set` ถูกเรียกเมื่อ `winfo_exists()`; tool สำเร็จ → ระหว่างรัน `self.root is dialog`/`self.sql_context is query_text`/state ตามที่ตั้ง, หลังออก state คืน และ `state` ได้ค่าจาก tool; test เดิมของ Edit Job/Edit Script dialog ผ่าน
   - AC: AC-28, AC-29, AC-30 · **opus: ใช้** (nested event loop `wait=True`, `self.root` ที่ handoff ใช้ตรวจ busy)
+  - หมายเหตุจากแผนล่วงหน้า: 3 site เหมือนกันทุกบรรทัด (`load_excel_for_edit`, `reset_parameter_for_edit`, `run_excel_tool`); write-back อยู่หลัง `yield` ใน `try`, restore ใน `finally`; `sync()` หลังสลับ root/context ก่อนตั้ง state; `self.root` ต้องสลับจริง (handoff ใช้ตรวจ busy); คงชื่อ closure `sync_edit_parameter_state`, `reset_parameter_for_edit`, `sync_parameter_state`, `run_excel_tool` และห้ามเพิ่ม free variable (test compile_nested ใน test_r15_*); `_excel_tool_target` เป็นเมธอดของคลาส; ทำหลัง T21 ก่อน T26; ผู้ใช้ตัดสิน (2026-12-22): T22 ย้ายแบบ 1:1 ตาม design C4 ไม่ copy `values`; การ copy `values` ก่อนส่ง tool แยกเป็น T31
 - [ ] T23: attribute นอก `__init__` → default ตั้งแต่สร้าง (C5)
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_t23_attr_defaults.py` (8 ผ่าน + 5 expectedFailure, ยืนยันล้มที่ assertion) ใช้ไฟล์นี้แทน `test_r26_c5_runtime_state.py`
   - ⚠ AST พบ 40 ตัว (design บอก 39) ล็อกใน `FOUND_OUTSIDE_INIT`; กลุ่ม (ค) ใน test = `{script_groups, _log_lock, _rg_tree}` (`GROUP_C`) ถ้าเพิ่มต้องแก้ test; `EXPECTED_DEFAULTS` 19 ตัวต้องเป็น literal ล้วน; immutable = class attr, list = `_init_runtime_state`; test บังคับ `self._init_runtime_state()` เป็นคำสั่งแรกของ `__init__` (ตอนนี้คำสั่งแรกคือ `_install_native_dialog_guard()`) — widget (`_rg_*`, `_dbg_details_btn` ฯลฯ) ถ้าไม่อยากใส่ default ให้เพิ่ม allowlist ใน test พร้อมเหตุผล; ไม่มี test ตรวจการลบ getattr/hasattr กลุ่ม (ก)
@@ -152,6 +158,7 @@
   - ไฟล์: `database_connect_gui.py` (`column_label` ใน `show_reset_parameter_dialog`, `_drop_unrenderable_in_bindings`, `_excel_state_for_editing`, 3 จุดเรียก), `tests/test_r26_u3_in_labels.py`
   - Test: template มีทั้ง `acc IN` และ `acc NOT IN` → label `IN acc` ≠ `NOT IN acc` (ดึง `column_label` ด้วย AST/exec หรือแยกเป็นฟังก์ชันที่ test ได้); job เก่า `{"IN acc": ...}` + template มีแต่ `acc NOT IN (...)` → โหลดไม่ raise, binding ถูกตัด, `_log_line` ได้ข้อความเตือน 1 บรรทัด, editor ได้ query เดิม; binding ที่ render ได้ไม่ถูกตัด; test_r25_t5_qa_extra ผ่าน
   - AC: AC-45, AC-46 · opus: ไม่
+  - หมายเหตุ Robot (07_round26.robot): R26_T26_1/2/4 pending (Edit Job + Edit Script), R26_T26_3/5 ต้องคงผ่าน; บรรทัดเตือน "ข้ามการผูก Excel เดิม" ต้องเขียนลง Execution Logs ตอน**เปิด** dialog (ตอนเรียก `_excel_state_for_editing`) ไม่ใช่ตอน Save และห้าม raise; หลังผ่านให้ลบ tag `round26-pending`/`pending-T26`
 - [ ] T27: `save_table_mappings` คืน bool + ซ่อน "📌 Mapping saved" เมื่อไม่สำเร็จ (U2)
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_u2_mapping_saved.py` 5 ผ่าน + 6 expectedFailure (`save_table_mappings` คืน bool; save ล้มไม่มี "Mapping saved" แต่ยังมี "✅ Inserted")
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_u2_mapping_saved.py`
@@ -181,6 +188,12 @@
   - สาเหตุราก: closure `insert_and_save_mapping` ใน `show_enhanced_table_data_selection_dialog`: `pattern_with_cond.sub(new_expr, ...)` และ `pattern_bare.sub(rf"\1 = {value}" / rf"\1 in (...)", ...)`
   - วิธีแก้: `pattern_with_cond.sub(lambda m: new_expr, current_sql, count=1)` และ `pattern_bare.sub(lambda m: m.group(1) + suffix, current_sql, count=1)` (`suffix` = `f" = {...}"` / `f" in (...)"`); จุด `re.sub` อื่นในไฟล์ตรวจแล้วปลอดภัย
   - opus: ไม่
+
+- [ ] T31: copy `values` ก่อนส่งให้ Excel tool (แยกจาก T22 ตามที่ผู้ใช้ตัดสิน)
+  - ไฟล์: `database_connect_gui.py` (`_excel_tool_target`), test ใหม่
+  - ทำอะไร: ส่ง `dict(values)` ให้ tool แทน dict ของ dialog เพื่อไม่ให้ค่าที่ tool แก้ครึ่งทางแล้ว raise รั่วเข้า state ของ dialog; กรณีสำเร็จผลเท่าเดิม
+  - Test: tool แก้ in-place แล้ว raise → state ของ dialog ไม่เปลี่ยน; กรณีปกติ write-back เท่าเดิม
+  - ทำหลัง T22 · opus: ไม่
 
 ### Checklist AC → Task
 AC-1,2 T1 · AC-3,4 T9 · AC-5,6 T10 · AC-7 T11 · AC-8,9 T12 · AC-10 T13 · AC-11 T2 · AC-12 T4 · AC-13 T3 · AC-14 T4 · AC-15,16 T5 · AC-17 T6 · AC-18,19 T7 · AC-20 T8 · AC-21 T18 · AC-22 T16,T18 · AC-23 T16,T17,T19 · AC-24 T17 · AC-25 T19 (+build) · AC-26 T20,T21 · AC-27 T20,T21 · AC-28–30 T22 · AC-31,32 T23 · AC-33–39 Round 27 · AC-40–42 T14,T15 · AC-43 T28,T29 · AC-44 T27 · AC-45,46 T26 · AC-47 ไม่ใช้ (Q1) · AC-48 T24 · AC-49 T25 · AC-50,51 T13 (+design.md)
