@@ -258,6 +258,9 @@ class DBConnectorLibrary:
         self._patch(tk.Misc, "grab_set", tolerant_grab_set)
         # All data files of the program go to the test folder
         self._patch(appmod, "__file__", os.path.join(self.workdir, "database_connect_gui.py"))
+        # The program computes APP_DIR once at import time, so patching
+        # __file__ alone is not enough: point APP_DIR itself at the test folder
+        self._patch(appmod, "APP_DIR", self.workdir)
 
     def _restore_patches(self):
         for (obj, name), value in self._patched.items():
@@ -307,7 +310,29 @@ class DBConnectorLibrary:
         con.commit()
         con.close()
 
+    def _assert_data_paths_isolated(self):
+        """Fail before the program starts if any data path is outside the test folder."""
+        base = os.path.normcase(os.path.realpath(self.workdir))
+        probe = appmod.DatabaseConnectorGUI.__new__(appmod.DatabaseConnectorGUI)
+        paths = {
+            "APP_DIR": appmod.APP_DIR,
+            "db_profiles.json": os.path.join(appmod.APP_DIR, "db_profiles.json"),
+            "saved_jobs.json": os.path.join(appmod.APP_DIR, "saved_jobs.json"),
+            "mail_table_data.json": os.path.join(appmod.APP_DIR, "mail_table_data.json"),
+            "logs": os.path.join(appmod.APP_DIR, "logs"),
+            "script_groups.json": probe._script_groups_path(),
+            "app_settings.json": probe._app_settings_path(),
+        }
+        for name, path in paths.items():
+            real = os.path.normcase(os.path.realpath(path))
+            if real != base and not real.startswith(base + os.sep):
+                raise AssertionError(
+                    f"ISOLATION GUARD: data path '{name}' = {path} is outside the test "
+                    f"folder {self.workdir}; refusing to start the program (would touch real data)"
+                )
+
     def _start_app(self):
+        self._assert_data_paths_isolated()
         self.root = tk.Tk()
         self.root.geometry("1200x800+40+40")
         self.root.report_callback_exception = self._on_tk_error
