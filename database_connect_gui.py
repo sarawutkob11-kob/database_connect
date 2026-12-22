@@ -659,6 +659,13 @@ def _jobs_with_text_query(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+def _run_result_key(job: Mapping[str, Any]) -> Tuple[Any, str]:
+    """Key of a Run All result offered by Export "ใช้ผลเดิม": job name + SQL
+    text. Run All takes it when the run starts, so a Job edited meanwhile no
+    longer matches and is run again on Export."""
+    return (job.get("name"), str(job.get("query", "")).strip())
+
+
 def _group_for_disk(group: Any) -> Any:
     """Group without runtime script keys ('_*', 'run_index'). Anything
     malformed is returned as it is, so saving never drops it."""
@@ -962,24 +969,104 @@ def _sql_statement_head(sql: str) -> Tuple[List[str], List[Tuple[str, str]]]:
     return words, head
 
 
+_SQL_BODY_MARKERS = {
+    "BEGIN", "DECLARE", "COMPOUND", "OBJECT", "VARRAY", "VARYING", "UNDER", "BODY",
+    "OF", "AS", "IS",
+}
+_SQL_BEGIN_TXN_WORDS = {
+    "TRAN", "TRANSACTION", "WORK", "ISOLATION", "READ", "DEFERRABLE", "NOT",
+}
+# BEGIN <word> followed by one of these is Oracle code (read.proc(1), x := 1)
+_SQL_BEGIN_NAME_PUNCT = {".", ":", "("}
+_SQL_CURSOR_DECLARE_WORDS = {"CURSOR", "BINARY", "INSENSITIVE", "ASENSITIVE", "SCROLL", "NO"}
+_SQL_ORACLE_TYPE_MARKS = {"OBJECT", "VARRAY", "VARYING", "UNDER", "BODY", "TABLE_OF"}
+
+
+def _note_body_marker(marks: set, kind: str, value: str, depth: int, prev_value: str) -> None:
+    """Record in `marks` the words seen so far that show a statement has a
+    code body (BEGIN / DECLARE / AS / IS ...) or an Oracle CREATE TYPE form."""
+    if kind != "word" or value not in _SQL_BODY_MARKERS:
+        return
+    if value == "OF":
+        if prev_value == "TABLE":
+            marks.add("TABLE_OF")
+    elif value in ("AS", "IS"):
+        if depth == 0:
+            marks.add("AS")
+    else:
+        marks.add(value)
+
+
+def _sql_body_marks(sql: str) -> set:
+    """Body markers of a whole statement (see _note_body_marker)."""
+    marks: set = set()
+    prev_value = ""
+    after_semi = False
+    for kind, value, depth, _s, _e in _scan_sql(sql):
+        if after_semi:
+            marks.add("SEMI")  # more text follows a ';' inside the statement
+        after_semi = kind == "semi"
+        _note_body_marker(marks, kind, value, depth, prev_value)
+        prev_value = value
+    return marks
+
+
+def _begins_transaction(
+    words: Sequence[str], head: Optional[Sequence[Tuple[str, str]]]
+) -> bool:
+    """BEGIN TRAN / WORK / ISOLATION LEVEL / READ ONLY ... (a transaction
+    statement), but not Oracle code that calls or assigns a name like READ
+    (BEGIN read.proc(1); / BEGIN isolation(2); / BEGIN work := 1;)."""
+    if len(words) < 2 or words[1] not in _SQL_BEGIN_TXN_WORDS:
+        return False
+    if head is None:
+        return True
+    seen_words = 0
+    for at, (kind, _value) in enumerate(head):
+        if kind != "word":
+            continue
+        seen_words += 1
+        if seen_words == 2:
+            after = head[at + 1] if at + 1 < len(head) else None
+            return not (
+                after is not None and after[0] == "punct"
+                and after[1] in _SQL_BEGIN_NAME_PUNCT
+            )
+    return True
+
+
 def _is_plsql_block(
     words: Sequence[str],
     head: Optional[Sequence[Tuple[str, str]]] = None,
+    marks: Optional[set] = None,
 ) -> bool:
     """True when ';' inside this statement does not end it (PL/SQL code).
-    CREATE TYPE is PL/SQL unless head shows a PostgreSQL form; head None keeps
-    the old behavior (TYPE is always PL/SQL)."""
+    CREATE TYPE is PL/SQL unless head shows a PostgreSQL / SQL Server form;
+    head None keeps the old behavior (TYPE is always PL/SQL). marks (see
+    _note_body_marker) lets CREATE TRIGGER / FUNCTION / PROCEDURE without a
+    code body end at ';'; marks None keeps them always PL/SQL."""
     if not words:
         return False
     if words[0] == "DECLARE":
-        return True
+        # PostgreSQL / T-SQL "DECLARE name CURSOR ..." is one statement
+        return not (len(words) > 2 and words[2] in _SQL_CURSOR_DECLARE_WORDS)
     if words[0] == "BEGIN":
-        # BEGIN / BEGIN TRAN / BEGIN WORK are transaction statements
-        return len(words) > 1 and words[1] not in {"TRAN", "TRANSACTION", "WORK"}
+        # BEGIN [TRAN|WORK|ISOLATION LEVEL|READ ONLY|...] are transaction statements
+        return len(words) > 1 and not _begins_transaction(words, head)
     if words[0] == "CREATE":
         obj = next((w for w in words[1:] if w not in _SQL_DDL_MODIFIERS), "")
-        if obj == "TYPE" and head is not None and _is_pg_create_type(head):
-            return False
+        if obj == "TYPE" and head is not None:
+            if _is_pg_create_type(head):
+                return False
+            if marks is not None and not (marks & _SQL_ORACLE_TYPE_MARKS):
+                # SQL Server: AS TABLE (...) / FROM <base type>
+                return "SEMI" in marks or not ("AS" in words or "FROM" in words)
+            return True
+        if marks is not None:
+            if obj == "TRIGGER":
+                return bool(marks & {"BEGIN", "DECLARE", "COMPOUND"})
+            if obj in ("FUNCTION", "PROCEDURE"):
+                return bool(marks & {"BEGIN", "DECLARE", "AS"})
         return obj in _SQL_PLSQL_OBJECTS
     return False
 
@@ -989,16 +1076,18 @@ def _iter_sql_statements(sql):
     sql = sql or ""
     marked = _mark_oracle_slash_lines(sql)
     start, has_content, words, head = 0, False, [], []
+    marks: set = set()
     prev: Tuple[str, str] = ("", "")
     body_closed = False  # PG "AS $$ ... $$" body ended: next ';' ends the statement
 
     for kind, value, depth, s, e in _scan_sql(marked):
         if kind == "sep" or (
-            kind == "semi" and (body_closed or not _is_plsql_block(words, head))
+            kind == "semi" and (body_closed or not _is_plsql_block(words, head, marks))
         ):
             if has_content:
                 yield sql[start:s].strip()
             start, has_content, words, head = e, False, [], []
+            marks = set()
             prev, body_closed = ("", ""), False
             continue
         if (
@@ -1006,9 +1095,12 @@ def _iter_sql_statements(sql):
             and depth == 0
             and value.startswith("$")
             and prev == ("word", "AS")
-            and _is_plsql_block(words, head)
+            and _is_plsql_block(words, head, marks)
         ):
             body_closed = True
+        if kind == "semi":
+            marks.add("SEMI")  # ';' did not end the statement: it is a block
+        _note_body_marker(marks, kind, value, depth, prev[1])
         prev = (kind, value)
         has_content = True
         if len(head) < _SQL_HEAD_TOKENS:
@@ -1026,6 +1118,23 @@ def split_sql_statements(sql):
     return list(_iter_sql_statements(sql))
 
 
+_SQL_CTE_WRITE_COMMANDS = {"INSERT", "UPDATE", "DELETE", "MERGE"}
+
+
+def _explain_option_analyze(tokens) -> bool:
+    """True for PostgreSQL EXPLAIN (... ANALYZE ...) — ANALYZE inside the
+    parenthesised option list that follows EXPLAIN."""
+    at = next((i for i, t in enumerate(tokens) if t[0] == "word"), None)
+    if at is None or at + 1 >= len(tokens) or tokens[at + 1][1] != "(":
+        return False
+    for kind, value, depth, _s, _e in tokens[at + 2:]:
+        if depth == 0:
+            return False
+        if kind == "word" and value in ("ANALYZE", "ANALYSE"):
+            return True
+    return False
+
+
 def _classify_sql_statement(statement):
     """(command, risk, reason) for one statement."""
     tokens = list(_scan_sql(statement))
@@ -1036,6 +1145,16 @@ def _classify_sql_statement(statement):
     plain = [w for w, _d in words]
 
     if first == "WITH":
+        # A writable CTE "(DELETE ... RETURNING ...)" changes data whatever
+        # the main command is (a plain SELECT would be run read-only)
+        for at in range(1, len(tokens)):
+            kind, value = tokens[at][0], tokens[at][1]
+            if (
+                kind == "word"
+                and value in _SQL_CTE_WRITE_COMMANDS
+                and tokens[at - 1][1] == "("
+            ):
+                return value, SqlRisk.DATA_CHANGE, ""
         # The statement's real command follows the CTE list at the same depth
         for word, depth in words[1:]:
             if depth == first_depth and word in (
@@ -1055,7 +1174,11 @@ def _classify_sql_statement(statement):
     if first in _SQL_READ_ONLY_COMMANDS:
         return first, SqlRisk.READ_ONLY, ""
     if first == "EXPLAIN":
-        if "ANALYZE" in plain[1:3] or "PLAN" in plain[1:2]:
+        if (
+            "ANALYZE" in plain[1:3]
+            or "PLAN" in plain[1:2]
+            or _explain_option_analyze(tokens)
+        ):
             return first, SqlRisk.UNKNOWN, "EXPLAIN ANALYZE / PLAN runs or writes"
         return first, SqlRisk.READ_ONLY, ""
     if first in _SQL_DATA_CHANGE_COMMANDS:
@@ -1096,11 +1219,54 @@ def strip_sql_terminator(sql):
     while sql.endswith("/") and not sql.endswith("*/"):
         sql = sql[:-1].rstrip()
     words, head = _sql_statement_head(sql)
-    if _is_plsql_block(words, head):
+    marks = _sql_body_marks(sql) if words[:1] == ["CREATE"] else None
+    if _is_plsql_block(words, head, marks):
         return sql
     while sql.endswith(";") or (sql.endswith("/") and not sql.endswith("*/")):
         sql = sql[:-1].rstrip()
     return sql
+
+
+def changes_session_state(sql: str) -> bool:
+    """True when the statement changes the connection's session (ALTER SESSION,
+    USE <db>, SET ...). Only the first word counts, so 'UPDATE t SET x = 1'
+    is not a session change; leading comments are skipped."""
+    words, _head = _sql_statement_head(sql or "")
+    if not words:
+        return False
+    first = words[0].upper()
+    if first == "ALTER":
+        return len(words) > 1 and words[1].upper() == "SESSION"
+    return first in ("USE", "SET")
+
+
+def _discard_session_connection(
+    conn: Any, notify: Optional[Callable[[str], None]] = None
+) -> None:
+    """Invalidate the connection so it is closed instead of pooled, and note
+    why. notify (thread-safe, e.g. hands the line to the Tk main loop) gets
+    the note when given. Never raises (the statement result must not be lost)."""
+    try:
+        conn.invalidate()
+    except Exception as exc:
+        log_suppressed("Could not discard connection after session setting", exc)
+        return
+    line = (
+        "ℹ Session setting applies only to this statement; it is not kept "
+        "for the next run."
+    )
+    try:
+        sink = _suppressed_log_sink
+        if notify is not None:
+            notify(line)
+        elif sink is not None and threading.current_thread() is threading.main_thread():
+            sink(line)
+        else:
+            import logging
+
+            logging.getLogger("database_connect_gui").info(line)
+    except Exception:
+        pass
 
 
 def assess_sql(sql):
@@ -1257,12 +1423,20 @@ def table_variable_name(table_name, column_name):
     return f"{{TABLE_{table_var_safe_name(table_name)}_{table_var_safe_name(column_name)}}}"
 
 
-def format_sql_value(value):
+def escape_sql_string_body(text, db_type=None):
+    """Text for inside a '...' literal: ' doubled; on MySQL / MariaDB \\ doubled too
+    (their default mode reads \\ as an escape). Other databases keep \\ as is."""
+    if str(db_type or "").strip().lower() in ("mysql", "mariadb"):
+        text = text.replace("\\", "\\\\")
+    return text.replace("'", "''")
+
+
+def format_sql_value(value, db_type=None):
     """One value as a SQL literal: strings quoted (' doubled once), None/NaN as NULL."""
     if value is None or (isinstance(value, (float, np.floating)) and value != value):
         return "NULL"
     if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
+        return "'" + escape_sql_string_body(value, db_type) + "'"
     if pd.api.types.is_bool(value):  # bool and numpy.bool_ -> 1 / 0
         return "1" if value else "0"
     if isinstance(value, (float, np.floating)) and value.is_integer():  # 1001.0 -> 1001
@@ -1270,8 +1444,35 @@ def format_sql_value(value):
     return str(value)
 
 
-def format_sql_value_list(values):
-    return ", ".join(format_sql_value(v) for v in values)
+def pick_in_list_choice(choices, current, excel_column):
+    """Combobox choice for a clicked Excel column.
+
+    choices: text -> (sql column, negated). Keep `current` when it already
+    matches the column; else the first matching IN (not NOT IN) choice, then
+    the first matching NOT IN; else `current`.
+    """
+    wanted = re.sub(r"\s+", "", str(excel_column)).strip('"').lower()
+
+    def matches(choice):
+        return choices[choice][0].strip('"').split(".")[-1].lower() == wanted
+
+    if current in choices and matches(current):
+        return current
+    for negated in (False, True):
+        for choice, (_column, is_negated) in choices.items():
+            if is_negated == negated and matches(choice):
+                return choice
+    return current
+
+
+def literal_db_type(gui):
+    """db_type for SQL literals of `gui` (main thread); None when it cannot tell."""
+    getter = getattr(gui, "_sql_identifier_db_type", None)
+    return getter() if callable(getter) else None
+
+
+def format_sql_value_list(values, db_type=None):
+    return ", ".join(format_sql_value(v, db_type) for v in values)
 
 
 @dataclass(frozen=True)
@@ -1319,7 +1520,7 @@ def _table_variable_index(tables):
     return index
 
 
-def render_table_variables(sql, tables):
+def render_table_variables(sql, tables, db_type=None):
     """Replace complete {TABLE_...} tokens with the column's values.
 
     Never changes the input; when any token is missing (no data / no
@@ -1344,7 +1545,7 @@ def render_table_variables(sql, tables):
             missing.append(token)
             return token
         replaced.append(token)
-        return format_sql_value_list(values)
+        return format_sql_value_list(values, db_type)
 
     rendered = _TABLE_VAR_RE.sub(_replace, sql or "")
     dedupe = lambda items: tuple(dict.fromkeys(items))  # noqa: E731
@@ -1617,21 +1818,6 @@ UI_FONT_TITLE = ("Segoe UI Semibold", 13)
 UI_FONT_MONO = ("Consolas", 10)
 
 
-def ui_bind_hover(btn, normal_bg, hover_bg):
-    """Visual hover feedback only — ignored while the button is disabled."""
-
-    def _enter(_e):
-        if str(btn["state"]) != "disabled":
-            btn.config(bg=hover_bg)
-
-    def _leave(_e):
-        if str(btn["state"]) != "disabled":
-            btn.config(bg=normal_bg)
-
-    btn.bind("<Enter>", _enter, add="+")
-    btn.bind("<Leave>", _leave, add="+")
-
-
 def ui_button_style(kind="secondary", size="md"):
     """tk.Button option dict for the given visual kind."""
     pad = {"sm": (10, 3), "md": (14, 6), "lg": (22, 8)}[size]
@@ -1696,7 +1882,6 @@ _UI_HOVER = {
 # (9-slice) ttk elements for buttons, inputs, pills and tabs, and as the
 # indicator images of check / radio buttons. Presentation only.
 # ----------------------------------------------------------------------
-import base64 as _b64
 import math as _math
 import struct as _struct
 import zlib as _zlib
@@ -1752,7 +1937,7 @@ def _make_image(w, h, r, fill=None, border=None, bw=1.0, stroke=None, stroke_col
         rows = rows[:my] + [rows[my]] * (h - sh + 1) + rows[my + 1:]
     else:
         rows = _image_rows(w, h, r, fill, border, bw, stroke, stroke_color, stroke_w, underline)
-    return tk.PhotoImage(data=_b64.b64encode(_png_rgba(w, h, rows)))
+    return tk.PhotoImage(data=base64.b64encode(_png_rgba(w, h, rows)))
 
 
 def _image_rows(w, h, r, fill, border, bw, stroke, stroke_color, stroke_w, underline):
@@ -2087,31 +2272,6 @@ def ui_button(parent, text, command, kind="secondary", size="md", **options):
     btn = ui_rbutton(parent, text, command, kind=kind, size=size,
                      state=options.get("state"), width=options.get("width"))
     return btn, btn
-
-
-def ui_card(parent):
-    """White card with a subtle 1px border."""
-    return tk.Frame(
-        parent,
-        bg=UI["card"],
-        bd=0,
-        highlightthickness=1,
-        highlightbackground=UI["border"],
-        highlightcolor=UI["border"],
-    )
-
-
-def ui_card_header(card, title, subtitle=None):
-    """Card title row (packed). Returns the header frame; add right-side widgets to it."""
-    header = tk.Frame(card, bg=UI["card"])
-    header.pack(fill="x", padx=16, pady=(12, 10))
-    tk.Label(header, text=title, bg=UI["card"], fg=UI["navy"], font=UI_FONT_TITLE).pack(side="left")
-    if subtitle:
-        tk.Label(header, text="  " + subtitle, bg=UI["card"], fg=UI["muted"], font=UI_FONT_SM).pack(
-            side="left", pady=(3, 0)
-        )
-    tk.Frame(card, bg=UI["border"], height=1).pack(fill="x")
-    return header
 
 
 def ui_field_label(parent, text):
@@ -3044,7 +3204,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         APP_BG = "#F1F5F9"
         SELECTED = "#EFF6FF"
-        BRAND_SOFT = "#DBEAFE"
         WARN_SOFT = "#FEF3C7"
         self.root.configure(bg=APP_BG)
         self.root.minsize(1100, 680)
@@ -3698,7 +3857,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         w.delete(tk.SEL_FIRST, tk.SEL_LAST)
                     except Exception:
                         pass
-                    w.insert(tk.INSERT, txt)
+                    # Execution Logs: pasted text must not reach the run log file
+                    raw_insert = getattr(self, "_results_text_raw_insert", None)
+                    if w is getattr(self, "results_text", None) and raw_insert:
+                        raw_insert(tk.INSERT, txt)
+                    else:
+                        w.insert(tk.INSERT, txt)
                 except Exception:
                     pass
                 return "break"
@@ -4022,11 +4186,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 "profiles": export_profiles,
             }
 
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(export_data, f, indent=2, ensure_ascii=False)
+            write_json_atomic(file_path, export_data)
 
             # Show success with file location
-            self.results_text.insert(tk.END, f"📤 Profiles exported successfully!\n")
+            self.results_text.insert(tk.END, "📤 Profiles exported successfully!\n")
             self.results_text.insert(tk.END, f"📁 Location: {file_path}\n")
             self.results_text.insert(tk.END, f"📊 Profiles: {len(self.saved_profiles)}\n\n")
             self.results_text.see(tk.END)
@@ -4068,7 +4231,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             # Check if it's an export file or raw profile data
             if "profiles" in import_data:
                 # New export format
-                imported_profiles = import_data["profiles"]
+                raw_profiles = import_data["profiles"]
+                imported_profiles = (
+                    {
+                        k: v
+                        for k, v in raw_profiles.items()
+                        if k != "last_used_profile" and isinstance(v, dict)
+                    }
+                    if isinstance(raw_profiles, dict)
+                    else {}
+                )
                 export_date = import_data.get("exported_date", "Unknown")
                 total_count = import_data.get("total_profiles", len(imported_profiles))
             else:
@@ -4326,19 +4498,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     return
 
                 # Update UI
+                if active_profile in imported_profiles:
+                    self._active_profile = None  # its values may have been replaced
                 self.update_profile_list()
                 if active_profile in imported_profiles:
                     self.load_profile_data(active_profile)
 
                 # Update results
-                self.results_text.insert(tk.END, f"📥 Profiles imported successfully!\n")
+                self.results_text.insert(tk.END, "📥 Profiles imported successfully!\n")
                 self.results_text.insert(tk.END, f"📊 Total profiles: {len(self.saved_profiles)}\n")
                 self.results_text.insert(tk.END, f"➕ New profiles: {len(new_profiles)}\n")
                 if merge_mode:
                     self.results_text.insert(
                         tk.END, f"🔄 Updated profiles: {len(existing_profiles)}\n"
                     )
-                self.results_text.insert(tk.END, f"\n")
+                self.results_text.insert(tk.END, "\n")
                 self.results_text.see(tk.END)
 
                 # Success message
@@ -4764,21 +4938,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         self.results_text.insert(tk.END, f"📊 Remaining: {len(self.saved_jobs)} jobs\n")
         self.results_text.see(tk.END)
 
-    def run_single_job(self, job):
-        """Run one saved job using the shared Results format."""
-        self.run_job(job)
-
-    def load_job_to_editor(self, job):
-        """Load job to SQL editor - CLEAN output"""
-        self.sql_context.delete(1.0, tk.END)
-        self.sql_context.insert(1.0, _query_text(job))
-        self._apply_job_excel_state(job)
-
-        self.results_text.delete("1.0", tk.END)
-        self.results_text.insert(tk.END, f"📝 Loaded: {job['name']}\n")
-        self.results_text.insert(tk.END, f"📊 Database: {job.get('database', 'N/A')}\n")
-        self.results_text.see(tk.END)
-
     def edit_job(self, job_idx):
         """Edit job details"""
 
@@ -5028,12 +5187,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             groups = data.get("groups", []) if isinstance(data, dict) else data
-            return [g for g in groups if isinstance(g, dict) and g.get("name")]
+            if not isinstance(groups, list):
+                raise ValueError('"groups" in script_groups.json must be a list')
         except Exception as e:
             self._script_groups_save_blocked = self._handle_unreadable_file(
                 path, "Script Groups", e
             )
             return []
+        kept = [g for g in groups if isinstance(g, dict) and g.get("name")]
+        if len(kept) != len(groups):
+            # Entries that cannot be kept would vanish at the next save: keep a
+            # timestamped copy of the original file first. No copy -> no save.
+            skipped = f"{len(groups) - len(kept)} group entries are malformed and were skipped"
+            backup = preserve_unreadable_file(path)
+            if backup:
+                print(f"script_groups.json: {skipped}; original kept as {backup}")
+            else:
+                self._script_groups_save_blocked = self._handle_unreadable_file(
+                    path, "Script Groups", skipped
+                )
+        return kept
 
     def save_script_groups(self) -> bool:
         """True = written to disk; False = blocked or write/backup failed (error already shown)."""
@@ -5112,8 +5285,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return None
         data = build_script_groups_export(chosen, profile)
         try:
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            write_json_atomic(file_path, data)
         except Exception as e:
             messagebox.showerror("Export Groups", f"Cannot write file:\n{e}", parent=parent)
             return None
@@ -6981,7 +7153,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     self.sql_context.insert(cursor_pos, variable_name + " ")
                     inserted_items.append(f"Variable: {variable_name}")
                 else:
-                    formatted_vals = [format_sql_value(v) for v in column_values]
+                    insert_db_type = self.db_type.get()
+                    formatted_vals = [format_sql_value(v, insert_db_type) for v in column_values]
                     # Normalize column name: strip spaces for SQL matching
                     col_lower = col_name.lower().replace(" ", "")
                     if len(formatted_vals) == 1:
@@ -7030,7 +7203,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             self.save_table_mappings()
 
             success_msg = f"✅ Inserted {len(selected_columns)} column(s)!\n"
-            success_msg += f"📌 Mapping saved for future use\n\n"
+            success_msg += "📌 Mapping saved for future use\n\n"
             success_msg += "\n".join(inserted_items)
 
             if insert_mode == "variable" and self.auto_sync_enabled.get():
@@ -7161,7 +7334,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         True and every variable could be filled.
         """
         sql_query = self.sql_context.get(1.0, "end-1c")
-        result = render_table_variables(sql_query, self._current_table_data_tables())
+        result = render_table_variables(
+            sql_query, self._current_table_data_tables(), literal_db_type(self)
+        )
         if apply_to_editor and result.ok and result.replaced_tokens:
             self.sql_context.delete(1.0, tk.END)
             self.sql_context.insert(1.0, result.sql)
@@ -7169,10 +7344,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     def save_table_mappings(self):
         """Save table-to-column mappings"""
+        if getattr(self, "_table_mappings_unreadable", False):
+            print("table_mappings.json is unreadable: not overwriting it")
+            return
         try:
             mappings_file = os.path.join(os.path.dirname(self.config_file), "table_mappings.json")
-            with open(mappings_file, "w", encoding="utf-8") as f:
-                json.dump(self.saved_table_mappings, f, indent=2, ensure_ascii=False)
+            write_json_atomic(mappings_file, self.saved_table_mappings)
         except Exception as e:
             print(f"Failed to save mappings: {e}")
 
@@ -7182,9 +7359,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             mappings_file = os.path.join(os.path.dirname(self.config_file), "table_mappings.json")
             if os.path.exists(mappings_file):
                 with open(mappings_file, "r", encoding="utf-8") as f:
-                    self.saved_table_mappings = json.load(f)
-        except:
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    raise ValueError("table_mappings.json must hold a JSON object")
+                self.saved_table_mappings = loaded
+        except Exception as e:
+            # File exists but cannot be used: start empty but never save over it
             self.saved_table_mappings = {}
+            self._table_mappings_unreadable = True
+            print(f"Cannot load table_mappings.json: {e}")
 
     def smart_map_all_tables(self, tables):
         """Automatically map all tables based on previous patterns"""
@@ -7206,6 +7389,50 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         msg += "💡 Use 'Insert & Save Mapping' to update mappings."
 
         messagebox.showinfo("Smart Map Status", msg)
+
+    def _store_query_template(self, template_name, sql_query, parent=None):
+        """Merge one template into query_templates.json. Returns True if saved.
+
+        Reads the file first so templates not yet loaded are kept; if the file
+        exists but cannot be read/validated, nothing is written.
+        """
+        templates_file = os.path.join(os.path.dirname(self.config_file), "query_templates.json")
+        try:
+            existing = {}
+            if os.path.exists(templates_file):
+                with open(templates_file, "r", encoding="utf-8") as f:
+                    existing, error = validate_query_templates(json.load(f))
+                if existing is None:
+                    raise ValueError(error)
+        except (OSError, ValueError) as read_error:
+            messagebox.showerror(
+                "Cannot Save Template",
+                f"query_templates.json exists but cannot be read, so nothing was saved:\n\n"
+                f"{read_error}\n\n{templates_file}",
+                parent=parent,
+            )
+            return False
+        existing[template_name] = {
+            "query": sql_query,
+            "created": pd.Timestamp.now().isoformat(),
+        }
+        # Same rules as loading: a file that cannot be loaded is never written
+        _checked, rule_error = validate_query_templates(existing)
+        if rule_error is not None:
+            messagebox.showerror(
+                "Cannot Save Template",
+                f"Template was not saved:\n\n{rule_error}",
+                parent=parent,
+            )
+            return False
+        try:
+            write_json_atomic(templates_file, existing)
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to save:\n{e}", parent=parent)
+            return False
+        self.query_templates = existing
+        messagebox.showinfo("Success", f"Template '{template_name}' saved!", parent=parent)
+        return True
 
     def save_query_template_dialog(self):
         """Save current query as reusable template"""
@@ -7245,21 +7472,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 messagebox.showwarning("No Name", "Enter template name", parent=dialog)
                 return
 
-            self.query_templates[template_name] = {
-                "query": sql_query,
-                "created": pd.Timestamp.now().isoformat(),
-            }
-
-            # Save to file
-            templates_file = os.path.join(os.path.dirname(self.config_file), "query_templates.json")
-            try:
-                with open(templates_file, "w", encoding="utf-8") as f:
-                    json.dump(self.query_templates, f, indent=2, ensure_ascii=False)
-
-                messagebox.showinfo("Success", f"Template '{template_name}' saved!", parent=dialog)
+            if self._store_query_template(template_name, sql_query, dialog):
                 dialog.destroy()
-            except Exception as e:
-                messagebox.showerror("Error", f"Failed to save:\n{e}", parent=dialog)
 
         button_frame = tk.Frame(content, bg="#ffffff")
         button_frame.pack(pady=(15, 15))
@@ -7490,7 +7704,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 # Debug logging
                 if debug_mode:
                     print(f"\n{'='*100}")
-                    print(f"🔍 DEBUG: Starting query execution")
+                    print("🔍 DEBUG: Starting query execution")
                     print(f"Query: {sql_query}")
                     # Not the engine/URL itself: a SQL Server URL holds the password
                     print(f"Engine: {engine.dialect.name}")
@@ -7543,7 +7757,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
                 if debug_mode:
                     print(f"\n{'='*100}")
-                    print(f"❌ DEBUG: Query execution failed")
+                    print("❌ DEBUG: Query execution failed")
                     print(f"Error Type: {error_type}")
                     print(f"Error Message: {error_message}")
                     print(f"Full Traceback:\n{error_traceback}")
@@ -8083,7 +8297,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     preview_text.insert(tk.END, f"  ... ({len(column_values) - 5} more)\n")
 
                 # Show what will be inserted
-                preview_text.insert(tk.END, f"\n📝 Will insert:\n")
+                preview_text.insert(tk.END, "\n📝 Will insert:\n")
 
                 if insert_mode == "variable":
                     safe_table_name = selected_table.upper().replace(" ", "_").replace("-", "_")
@@ -8234,7 +8448,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     def get_connection_string(self, db_type, user, password, host, port, database):
         """Generate connection string based on database type"""
-        from urllib.parse import quote_plus
 
         # Clean port - ensure it's just the number
         port_clean = port.strip().split(":")[0] if ":" in port else port.strip()
@@ -8580,11 +8793,23 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         if engine is None:
             engine = self.engine
         sql = strip_sql_terminator(sql_query)
+        changes_session = changes_session_state(sql)
         with engine.connect() as conn:
-            result = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
-            rows_affected = result.rowcount
-            conn.commit()
+            try:
+                result = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
+                rows_affected = result.rowcount
+                conn.commit()
+            finally:
+                if changes_session:
+                    # Do not hand a connection with changed session state back
+                    # to the pool: the next job would run in the wrong schema.
+                    _discard_session_connection(conn, notify=self._log_on_main_thread)
         return rows_affected
+
+    def _log_on_main_thread(self, line: str) -> None:
+        """Safe from a worker thread: the line is added to Execution Logs
+        (and so the run log) by the Tk main loop."""
+        self.root.after(0, self._handoff_log, line)
 
     def is_select_query(self, query):
         """True when the SQL is read-only and is run as a result set.
@@ -8626,7 +8851,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         f"({file_name}) — try again"
                     )
                     continue
-                result = render_table_variables(sql, tables)
+                result = render_table_variables(sql, tables, literal_db_type(self))
                 if not result.ok:
                     detail = []
                     if result.missing_tokens:
@@ -8699,11 +8924,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return {}
 
     def _save_app_setting(self, key, value):
-        settings = self._load_app_settings()
+        path = self._app_settings_path()
+        settings = {}
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    settings = json.load(f)
+                if not isinstance(settings, dict):
+                    raise ValueError("app_settings.json must hold a JSON object")
+            except Exception as e:
+                print(f"app_settings.json is unreadable, not overwriting it: {e}")
+                return
         settings[key] = value
         try:
-            with open(self._app_settings_path(), "w", encoding="utf-8") as f:
-                json.dump(settings, f, indent=2, ensure_ascii=False)
+            write_json_atomic(path, settings)
         except Exception as e:
             print(f"Cannot save app_settings.json: {e}")
 
@@ -8825,6 +9059,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         )
         self.results_text.see(tk.END)
         return True
+
+    def _block_if_job_profile_mismatch(self, action: str, jobs: List[Dict[str, Any]]) -> bool:
+        """Log and block when a job belongs to a Profile other than the
+        selected one (same check and message as run_job). No Profile box
+        (like _block_if_profile_mismatch) → nothing to compare, not blocked."""
+        profile_widget = getattr(self, "profile_combo", None)
+        if profile_widget is None:
+            return False
+        selected_profile = profile_widget.get()
+        for job in jobs:
+            job_profile = job.get("profile", selected_profile)
+            if job_profile != selected_profile:
+                self.results_text.insert(
+                    tk.END,
+                    f"⛔ {action} ไม่ได้เริ่มงาน: Job Profile คือ '{job_profile}' "
+                    f"แต่ Profile ที่เลือกคือ '{selected_profile}'\n",
+                )
+                self.results_text.see(tk.END)
+                return True
+        return False
 
     def _on_sql_ctrl_enter(self, _event=None) -> None:
         """Ctrl+Enter = Run button: does nothing while Run is disabled
@@ -9222,7 +9476,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         self._start_stoppable_run(target=target)
 
         # Show loading message
-        self.results_text.insert(tk.END, f"⏳ Executing query...\n")
+        self.results_text.insert(tk.END, "⏳ Executing query...\n")
         self.results_text.insert(tk.END, f"SQL: {sql_query}\n\n")
         self.results_text.insert(tk.END, "⚠️ Please wait, loading data...\n")
         self.results_text.see(tk.END)
@@ -9295,7 +9549,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
             # Update results text
             self._clear_results_keep_stop_lines()
-            self.results_text.insert(tk.END, f"✅ Query executed successfully!\n")
+            self.results_text.insert(tk.END, "✅ Query executed successfully!\n")
             self.results_text.insert(tk.END, f"📊 Total Rows: {len(df):,}\n")
             self.results_text.insert(tk.END, f"📋 Total Columns: {df.shape[1]}\n\n")
             self.results_text.insert(tk.END, "Opening results in new window...\n")
@@ -9874,7 +10128,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         """Handle double-click on tree item"""
         try:
             item = tree.selection()[0]
-            values = tree.item(item)["values"]
+            # tree.set() keeps the text as inserted; tree.item()["values"]
+            # turns names like "007" into the number 7
+            values = [tree.set(item, col) for col in tree["columns"]]
             if values:
                 callback(values)
         except:
@@ -10792,6 +11048,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 id(job): number
                 for number, job in enumerate(self._current_profile_jobs(), start=1)
             }
+        if DatabaseConnectorGUI._block_if_job_profile_mismatch(self, "Run all", profile_jobs):
+            return
 
         for job in profile_jobs:
             job["run_index"] = list_numbers.get(id(job), 1)
@@ -10810,6 +11068,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return
         # SQL to execute per job (table variables filled); saved jobs are unchanged
         run_sql = {id(job): sql for job, sql in zip(profile_jobs, prepared)}
+        # Name + SQL of each job as run, for "ใช้ผลเดิม" (Edit Job may change the
+        # saved job while this run is in progress)
+        run_keys = {id(job): _run_result_key(job) for job in profile_jobs}
         # The run's engine + destination, taken once here: every job of this
         # run uses this engine even if self.engine changes meanwhile
         run_engine = target.engine
@@ -10939,7 +11200,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                             success_count += 1
                     except Exception as e:
                         elapsed_time = time_module.time() - start_time
-                        error_msg = str(e)
 
                         # Store error result
                         job_results.append(
@@ -10982,6 +11242,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                 )
                             break
 
+                for result in job_results:
+                    result["_run_key"] = run_keys.get(id(result["_job"]))
                 # Append the run summary after every job result.
                 self.root.after(
                     0,
@@ -11096,7 +11358,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             "time": pd.Timestamp.now(),
             "engine": self.engine,
             "items": {
-                (r["Name"], str(r["_job"].get("query", "")).strip()): r["_data"]
+                r.get("_run_key") or (r["Name"], str(r["_job"].get("query", "")).strip()): r["_data"]
                 for r in job_results
                 if r["_error"] is None and r["_query_type"] == "select"
             },
@@ -11169,7 +11431,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         for job in jobs:
             if job.get("_export_dataframe") is not None:
                 continue
-            key = (job.get("name"), str(job.get("query", "")).strip())
+            key = _run_result_key(job)
             if key in last["items"]:
                 cached[id(job)] = last["items"][key]
         if not cached:
@@ -11250,7 +11512,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         target = self._capture_run_target()
         if DatabaseConnectorGUI._block_if_profile_mismatch(self, "Export", target=target):
             return
-        import re
         import time as time_module
 
         if not self.engine:
@@ -11260,7 +11521,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         # ตรวจสอบว่ามี openpyxl หรือยัง
         try:
             import openpyxl
-            from openpyxl.styles import Border, Side, PatternFill, Font
+            from openpyxl.styles import Border, Side, PatternFill
         except ImportError:
             err = "ไม่พบ library 'openpyxl'\nกรุณารันคำสั่ง: pip install openpyxl"
             self.results_text.insert(tk.END, f"❌ EXPORT EXCEL ERROR\n{err}\n\n")
@@ -11273,6 +11534,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         )
         if not jobs_to_export:
             messagebox.showwarning("Export Excel", "No jobs to export")
+            return
+        # Script Group jobs carry the dialog's profile: refuse another profile
+        if jobs_override is not None and DatabaseConnectorGUI._block_if_job_profile_mismatch(
+            self, "Export", jobs_to_export
+        ):
             return
 
         # เลือกที่บันทึกไฟล์
@@ -11304,7 +11570,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         # ---- เขียน log เริ่มต้นลง Results ----
         self.results_text.delete("1.0", tk.END)
         self.results_text.insert(tk.END, f"{'='*150}\n")
-        self.results_text.insert(tk.END, f"📤 Export Excel Started\n")
+        self.results_text.insert(tk.END, "📤 Export Excel Started\n")
         self.results_text.insert(tk.END, f"📁 File: {file_path}\n")
         self.results_text.insert(tk.END, f"📊 Total Jobs: {len(jobs)}\n")
         self.results_text.insert(tk.END, f"{'='*150}\n\n")
@@ -11325,7 +11591,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             self.export_excel_btn.config(state="normal", text="⇩  Export")
             self.results_text.insert(tk.END, f"\n{'='*150}\n")
             if fatal_error:
-                self.results_text.insert(tk.END, f"❌ EXPORT EXCEL FAILED\n")
+                self.results_text.insert(tk.END, "❌ EXPORT EXCEL FAILED\n")
                 self.results_text.insert(tk.END, f"{'='*150}\n")
                 self.results_text.insert(tk.END, f"Error: {fatal_error}\n\n")
                 self.results_text.see(tk.END)
@@ -11353,6 +11619,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if any(find_table_variables(j.get("query", "")) for j in jobs)
             else None
         )
+        export_db_type = literal_db_type(self)  # main thread: worker must not read widgets
         if export_tables is not None:
             self.results_text.insert(
                 tk.END,
@@ -11360,7 +11627,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             )
 
         def worker():
-            import re
 
             illegal_chars = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -11369,8 +11635,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             fatal_error = None
             start_all = time_module.time()
 
+            def strip_illegal(value):
+                """Drop control characters openpyxl refuses (same set as data values)."""
+                return illegal_chars.sub("", value) if isinstance(value, str) else value
+
             def write_literal_cell(ws, row, column, value):
-                cell = ws.cell(row=row, column=column, value=value)
+                cell = ws.cell(row=row, column=column, value=strip_illegal(value))
                 cell.data_type = "s"
 
             def force_literal_strings(ws):
@@ -11398,6 +11668,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 """Copy of a Skipped / Failed row with oversized values set to "" (one log per column)."""
                 checked = {}
                 for column_name, value in values.items():
+                    value = strip_illegal(value)
                     if _excel_text_too_long(value):
                         log(
                             f"⚠️ Warning: Job '{job_name}', column '{column_name}' is over "
@@ -11409,7 +11680,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
             def append_sql_annotation(ws, sql_text, job_name: str) -> bool:
                 """Write the SQL under the data; True when an oversized line was left blank."""
-                sql_lines = sql_text.splitlines()
+                sql_lines = strip_illegal(sql_text).splitlines()
                 if not sql_lines:
                     return False
 
@@ -11447,7 +11718,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         t0 = time_module.time()
 
                         # ---- ตั้งชื่อ Sheet จากชื่อ Job (<=31 ตัว, ห้ามมี [ ] : * ? / \ , ห้ามซ้ำ) ----
-                        base = re.sub(r"[\[\]\:\*\?\/\\]", "_", str(job_name)).strip().strip("'")
+                        base = re.sub(
+                            r"[\[\]\:\*\?\/\\]", "_", strip_illegal(str(job_name))
+                        ).strip().strip("'")
                         base = (base or f"Job{idx}")[:31]
                         sheet = base
                         n = 2
@@ -11464,7 +11737,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         try:
                             preloaded_df = job.get("_export_dataframe")
                             if preloaded_df is None and find_table_variables(query):
-                                rendered = render_table_variables(query, export_tables)
+                                rendered = render_table_variables(query, export_tables, export_db_type)
                                 if not rendered.ok:
                                     raise ValueError(
                                         "Table variable has no data / is ambiguous: "
@@ -11511,7 +11784,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                             log(f"Query Time : " f"{query_elapsed:.2f}s\n")
                             if df.empty:
 
-                                log(f"   ⚠️ No Data Found\n")
+                                log("   ⚠️ No Data Found\n")
 
                                 pd.DataFrame(columns=df.columns).to_excel(
                                     writer, sheet_name=sheet, index=False
@@ -11523,7 +11796,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
                                 sql_blanked = False
 
-                                for line_no, line in enumerate(query.splitlines()):
+                                for line_no, line in enumerate(
+                                    strip_illegal(query).splitlines()
+                                ):
 
                                     if sql_line_too_long(job_name, line_no + 1, line):
                                         sql_blanked = True
@@ -11571,7 +11846,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                     # column is exported as it is (not cleaned)
                                     log_suppressed("Export cell cleanup skipped", clean_error)
 
-                            import re
 
                             # ตัด timezone ออก (openpyxl เขียน datetime ที่มี tz ไม่ได้)
                             for col in df.columns:
@@ -11586,18 +11860,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                             df.columns = original_columns
 
                             from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-
-                            def preserve_illegal_chars(value):
-                                if pd.isna(value):
-                                    return ""
-
-                                value = str(value)
-
-                                value = value.replace("\x00", "")
-
-                                value = illegal_chars.sub("", value)
-
-                                return value.strip()
 
                             # Clean column names
                             df.columns = [
@@ -11778,7 +12040,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     def show_batch_error(self, error):
         """Show batch execution error"""
-        self.results_text.insert(tk.END, f"\n❌ BATCH EXECUTION ERROR\n")
+        self.results_text.insert(tk.END, "\n❌ BATCH EXECUTION ERROR\n")
         self.results_text.insert(tk.END, f"{'='*150}\n")
         self.results_text.insert(tk.END, f"Error: {str(error)}\n\n")
         self.results_text.see(tk.END)
@@ -11790,76 +12052,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         self.save_job_btn.config(state="normal")
         self._batch_running = False
         self.run_all_btn.config(state="normal")
-
-    def show_critical_error(self, operation, error_msg):
-        """Show critical error message when data modification fails"""
-        self.results_text.insert(tk.END, f"\n{'='*150}\n")
-        self.results_text.insert(tk.END, f"🛑 CRITICAL ERROR - Batch Execution Stopped!\n")
-        self.results_text.insert(tk.END, f"{'='*150}\n\n")
-        self.results_text.insert(tk.END, f"⚠️ {operation} statement failed!\n")
-        self.results_text.insert(
-            tk.END, f"⚠️ Stopping all remaining jobs to prevent data corruption.\n\n"
-        )
-        self.results_text.insert(tk.END, f"Error Details:\n{error_msg}\n\n")
-        self.results_text.insert(tk.END, f"{'─'*150}\n")
-        self.results_text.insert(tk.END, f"💡 Please fix the error and try again.\n")
-        self.results_text.insert(tk.END, f"{'='*150}\n\n")
-        self.results_text.see(tk.END)
-
-        # Re-enable buttons
-        self.execute_btn.config(state="normal")
-        self.inspect_btn.config(state="normal")
-        self.save_job_btn.config(state="normal")
-
-    def load_selected_job(self):
-        """Load the selected job into the SQL editor"""
-        selection = self.jobs_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("Warning", "Please select a job to load")
-            return
-
-        job_idx = selection[0]
-        if job_idx >= len(self.saved_jobs):
-            return
-
-        job = self.saved_jobs[job_idx]
-
-        # Load query to editor
-        self.sql_context.delete(1.0, tk.END)
-        self.sql_context.insert(1.0, _query_text(job))
-        self._apply_job_excel_state(job)
-
-        self.results_text.insert(tk.END, f"📝 Loaded job: {job['name']}\n")
-        self.results_text.insert(tk.END, f"   Database: {job.get('database', 'N/A')}\n")
-        self.results_text.insert(tk.END, f"   Created: {job.get('created', 'N/A')}\n\n")
-        self.results_text.see(tk.END)
-
-    def delete_selected_job(self):
-        """Delete the selected job"""
-        selection = self.jobs_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("Warning", "Please select a job to delete")
-            return
-
-        job_idx = selection[0]
-        if job_idx >= len(self.saved_jobs):
-            return
-
-        job = self.saved_jobs[job_idx]
-
-        result = messagebox.askyesno(
-            "Confirm Delete", f"Delete job '{job['name']}'?\n\nThis cannot be undone."
-        )
-        if result:
-            deleted_job = self.saved_jobs.pop(job_idx)
-            self.save_jobs()
-            self.update_jobs_list()
-
-            self.results_text.insert(tk.END, f"🗑️ Deleted job: {deleted_job['name']}\n")
-            self.results_text.insert(tk.END, f"   Remaining jobs: {len(self.saved_jobs)}\n\n")
-            self.results_text.see(tk.END)
-
-            messagebox.showinfo("Success", f"Job '{deleted_job['name']}' deleted successfully!")
 
     def load_profiles(self):
         """โหลด saved profiles จากไฟล์ (ถอดรหัส password ให้อัตโนมัติ)"""
@@ -11936,8 +12128,19 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         """บันทึก profile ล่าสุดที่ใช้"""
         if self._profiles_save_refused(show=False):
             return
+        if not isinstance(profile_name, str):
+            return
         try:
-            data = self._profiles_for_disk(last_used_profile=profile_name)
+            if os.path.exists(self.config_file):
+                # Update only this key in what is on disk now: memory may be
+                # older than the file (e.g. OneDrive synced new profiles)
+                with open(self.config_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("db_profiles.json must contain a JSON object")
+                data["last_used_profile"] = profile_name
+            else:
+                data = self._profiles_for_disk(last_used_profile=profile_name)
             write_json_atomic(self.config_file, data)
         except Exception as e:
             print(f"Failed to save last used profile: {str(e)}")
@@ -11948,8 +12151,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if os.path.exists(self.config_file):
                 with open(self.config_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                return data.get("last_used_profile", None)
-        except:
+                name = data.get("last_used_profile") if isinstance(data, dict) else None
+                return name if isinstance(name, str) else None
+        except Exception:
             pass
         return None
 
@@ -11965,12 +12169,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             # Keep the profile whose connection is loaded (import / save)
             self.profile_combo.set(previous)
         elif profile_names:
+            self._active_profile = None  # loaded profile is gone: next pick must load
             self.profile_combo.current(0)
             if previous and app_ready:
                 # The loaded profile is gone (deleted / replaced on import):
                 # load the newly shown one so its jobs and connection match
                 self.load_profile_data(profile_names[0])
         else:
+            self._active_profile = None  # loaded profile is gone: next pick must load
             self.profile_combo.set("")
             if previous and app_ready:
                 self._reset_profile_connection_state(self.engine)
@@ -11981,10 +12187,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     def on_profile_selected(self, event=None):
         if self._block_if_busy("เปลี่ยน Profile"):
             # Put the picker back on the profile that is actually loaded
-            self.profile_combo.set(getattr(self, "_active_profile", ""))
+            # None (failed load / loaded profile deleted) -> TclError in Tk
+            self.profile_combo.set(getattr(self, "_active_profile", None) or "")
             return
 
         profile_name = self.profile_combo.get()
+
+        if profile_name and profile_name == getattr(self, "_active_profile", None):
+            return  # same profile as the loaded one: keep connection, SQL and fields
 
         if profile_name and profile_name in self.saved_profiles:
             self.load_profile_data(profile_name)
@@ -12061,6 +12271,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
             # Fresh session for this profile: Ready | Not Connected | No Excel Loaded
             self._reset_profile_session_state()
+
+            # From the first field written until this load finishes the fields
+            # belong to no profile: picking the previous one again after a
+            # failure must reload it
+            self._active_profile = None
 
             # Update UI fields
             if "db_type" in config:
@@ -12676,7 +12891,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             self._excel_parameter_values.clear()
             self._excel_parameterized_sql = None
 
-    def _format_excel_sql_values(self, values):
+    def _format_excel_sql_values(self, values, db_type: Optional[str] = None):
         import numbers
 
         formatted_values = []
@@ -12703,7 +12918,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             else:
 
                 # Escape single quotes inside the value (O'Brien -> 'O''Brien')
-                escaped_value = cleaned_value.replace("'", "''")
+                escaped_value = escape_sql_string_body(cleaned_value, db_type)
                 formatted_values.append(f"'{escaped_value}'")
 
         return ", ".join(formatted_values)
@@ -12714,15 +12929,29 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     # Marker for "replace the IN (...) list of a named column" (key = "IN <column>")
     IN_COLUMN_PARAMETER = "__IN_COLUMN__"
 
+    # Parameter-key prefixes of an IN-list parameter: "IN <column>" (the first
+    # `<column> IN (...)`, as before) and "NOT IN <column>" (the first NOT IN list)
+    IN_KEY_PREFIX = "IN "
+    NOT_IN_KEY_PREFIX = "NOT IN "
+
     @classmethod
-    def _replace_column_in_list(cls, sql, column, sql_values):
-        """Replace the values of the first `<column> IN (...)` list in sql."""
+    def _in_list_key_parts(cls, key):
+        """Parameter key -> (column, negated)."""
+        if key.startswith(cls.NOT_IN_KEY_PREFIX):
+            return key[len(cls.NOT_IN_KEY_PREFIX):], True
+        return key[len(cls.IN_KEY_PREFIX):], False
+
+    @classmethod
+    def _replace_column_in_list(cls, sql, column, sql_values, negated=False):
+        """Replace the values of the first `<column> IN (...)` list in sql
+        (negated=True: the first `<column> NOT IN (...)` list)."""
         wanted = re.sub(r"\s+", "", column).lower()
-        for item in cls._detect_sql_in_lists(sql):
-            if item["column"].lower() == wanted:
+        for item in cls._detect_sql_in_lists_ex(sql):
+            if item["column"].lower() == wanted and item["negated"] == negated:
                 start, end = item["vals_span"]
                 return sql[:start] + sql_values + sql[end:]
-        raise ValueError(f"SQL template no longer contains {column} IN (...)")
+        kind = "NOT IN" if negated else "IN"
+        raise ValueError(f"SQL template no longer contains {column} {kind} (...)")
 
     @staticmethod
     def _sql_column_identifier(column_name, db_type: Optional[str] = None):
@@ -12769,7 +12998,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return sql[:at] + "\nWHERE " + added + sql[at:]
 
     def _render_sql_template(self, parameter_values=None):
-        import re
 
         if parameter_values is None:
             parameter_values = self._excel_parameter_values
@@ -12782,8 +13010,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 where_conditions.append((parameter_key[len("WHERE ") :], sql_values))
                 continue
             if parameter == self.IN_COLUMN_PARAMETER:
+                column, negated = self._in_list_key_parts(parameter_key)
                 rendered_sql = self._replace_column_in_list(
-                    rendered_sql, parameter_key[len("IN ") :], sql_values
+                    rendered_sql, column, sql_values, negated
                 )
                 continue
             if parameter_key == "__FIRST_IN_LIST__":
@@ -12792,6 +13021,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 for index, token in enumerate(tokens[:-1]):
                     if token[:2] != ("word", "IN") or tokens[index + 1][:2] != ("punct", "("):
                         continue
+                    if index > 0 and self._is_not_word(tokens[index - 1]):
+                        continue  # NOT IN (...) is never the list the user means
                     depth = 0
                     for closing_token in tokens[index + 1 :]:
                         if closing_token[:2] == ("punct", "("):
@@ -13008,6 +13239,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     @classmethod
     def _detect_sql_in_lists(cls, sql):
+        """_detect_sql_in_lists_ex without the "negated" key."""
+        return [
+            {key: value for key, value in item.items() if key != "negated"}
+            for item in cls._detect_sql_in_lists_ex(sql)
+        ]
+
+    @classmethod
+    def _detect_sql_in_lists_ex(cls, sql):
         """Find literal `<column> [NOT] IN (<values>)` lists in SQL that has
         no tracked Excel parameters.
 
@@ -13030,9 +13269,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 continue
             values_tokens = list(dict.fromkeys(values))
             column_end = index - 1
-            if cls._is_not_word(tokens[column_end - 1]):
+            negated = cls._is_not_word(tokens[column_end - 1])
+            if negated:
                 column_end -= 1
             found.append({
+                "negated": negated,
                 "column": "".join(sql[t[3]:t[4]] for t in tokens[column_index:column_end]),
                 "span": (tokens[column_index][3], tokens[close_index][4]),
                 "vals_span": vals_span,
@@ -14215,7 +14456,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if self._excel_parameter_values[key][0] == self.AUTO_WHERE_PARAMETER:
                 return key[len("WHERE "):]
             if self._excel_parameter_values[key][0] == self.IN_COLUMN_PARAMETER:
-                return key[len("IN "):]
+                return self._in_list_key_parts(key)[0]
             if key == "__FIRST_IN_LIST__":
                 return "First IN (...) list"
             return key
@@ -14546,14 +14787,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             messagebox.showerror("Excel Import Error", str(error), parent=self.root)
             return
 
-        import re
 
         placeholders = _detect_sql_placeholders(sql_template)
         auto_where_choice = "Auto WHERE (Excel column)"
         # One choice per "<column> IN (...)" list, so values go into the right column
         in_list_choices = {}  # combobox text -> SQL column
-        for item in self._detect_sql_in_lists(sql_template):
-            in_list_choices.setdefault(f"{item['column']} IN (...)", item["column"])
+        for item in self._detect_sql_in_lists_ex(sql_template):
+            kind = "NOT IN" if item["negated"] else "IN"
+            in_list_choices.setdefault(
+                f"{item['column']} {kind} (...)", (item["column"], item["negated"])
+            )
         if placeholders:
             parameter_choices = placeholders + [auto_where_choice]
         elif in_list_choices:
@@ -14806,21 +15049,25 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             pending = {}
             if is_auto_where():
                 for column in columns_with_selection():
-                    sql_values = self._format_excel_sql_values(selected_of(column))
+                    sql_values = self._format_excel_sql_values(
+                        selected_of(column), self._sql_identifier_db_type())
                     if sql_values:
                         sql_column = self._sql_column_identifier(
                             column, self._sql_identifier_db_type())
                         pending[f"WHERE {sql_column}"] = (self.AUTO_WHERE_PARAMETER, sql_values)
                 return pending
 
-            sql_values = self._format_excel_sql_values(selected_of(column_var.get()))
+            sql_values = self._format_excel_sql_values(
+                selected_of(column_var.get()), self._sql_identifier_db_type())
             if not sql_values:
                 return pending
             parameter = parameter_var.get()
             if parameter == "First IN (...) list":
                 pending["__FIRST_IN_LIST__"] = (parameter, sql_values)
             elif parameter in in_list_choices:
-                pending[f"IN {in_list_choices[parameter]}"] = (self.IN_COLUMN_PARAMETER, sql_values)
+                in_column, in_negated = in_list_choices[parameter]
+                prefix = self.NOT_IN_KEY_PREFIX if in_negated else self.IN_KEY_PREFIX
+                pending[f"{prefix}{in_column}"] = (self.IN_COLUMN_PARAMETER, sql_values)
             else:
                 pending[parameter.lstrip(":").strip("{}").strip().upper()] = (parameter, sql_values)
             return pending
@@ -14923,11 +15170,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 values_search.set("")  # new column → start with an empty value search
             # Excel column with the same name as an IN (...) column → target that list
             if parameter_var.get() in in_list_choices:
-                wanted = re.sub(r"\s+", "", str(column_name)).strip('"').lower()
-                for choice, sql_column in in_list_choices.items():
-                    if sql_column.strip('"').split(".")[-1].lower() == wanted:
-                        parameter_var.set(choice)
-                        break
+                picked = pick_in_list_choice(in_list_choices, parameter_var.get(), column_name)
+                if picked != parameter_var.get():
+                    parameter_var.set(picked)
             render_values()
 
         def show_column_values(_event=None):
@@ -15063,197 +15308,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         if wait:
             dialog.wait_window()
-
-    def show_excel_value_selector(self, column_name, values):
-
-        dialog = tk.Toplevel(self.root)
-        dialog.title(f"Select Data - {column_name}")
-        dialog.geometry("800x700")
-        dialog.transient(self.root)
-        dialog.grab_set()
-
-        selected_values = []
-
-        tk.Label(
-            dialog, text=f"Select Values From Column [{column_name}]", font=("Arial", 12, "bold")
-        ).pack(pady=10)
-
-        info_label = tk.Label(
-            dialog, text=f"Selected : 0 / {len(values)}", font=("Arial", 10, "bold"), fg="blue"
-        )
-        info_label.pack()
-
-        search_var = tk.StringVar()
-
-        search_frame = tk.Frame(dialog)
-        search_frame.pack(fill="x", padx=10, pady=5)
-
-        tk.Label(search_frame, text="Search").pack(side="left")
-
-        search_entry = tk.Entry(search_frame, textvariable=search_var, width=50)
-        search_entry.pack(side="left", padx=5)
-
-        list_frame = tk.Frame(dialog)
-        list_frame.pack(fill="both", expand=True, padx=10, pady=10)
-
-        canvas = tk.Canvas(list_frame)
-
-        scrollbar = tk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
-
-        scrollable_frame = tk.Frame(canvas)
-
-        scrollable_frame.bind(
-            "<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
-        )
-
-        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
-
-        canvas.configure(yscrollcommand=scrollbar.set)
-
-        canvas.pack(side="left", fill="both", expand=True)
-
-        scrollbar.pack(side="right", fill="y")
-
-        checkbox_vars = {}
-
-        def update_counter():
-
-            count = sum(bool(var.get()) for var in checkbox_vars.values())
-
-            info_label.config(text=f"Selected : {count} / {len(values)}")
-
-        def refresh_list():
-
-            for widget in scrollable_frame.winfo_children():
-                widget.destroy()
-
-            keyword = search_var.get().lower().strip()
-
-            for value in values:
-
-                value_str = str(value)
-
-                if keyword and keyword not in value_str.lower():
-                    continue
-
-                if value_str not in checkbox_vars:
-                    checkbox_vars[value_str] = tk.BooleanVar()
-
-                tk.Checkbutton(
-                    scrollable_frame,
-                    text=value_str,
-                    variable=checkbox_vars[value_str],
-                    anchor="w",
-                    command=update_counter,
-                ).pack(fill="x", anchor="w")
-
-        def select_all():
-
-            for var in checkbox_vars.values():
-                var.set(True)
-
-            update_counter()
-
-        def clear_all():
-
-            for var in checkbox_vars.values():
-                var.set(False)
-
-            update_counter()
-
-        def view_selected():
-
-            selected = [value for value, var in checkbox_vars.items() if var.get()]
-
-            popup = tk.Toplevel(dialog)
-            popup.title("Selected Values")
-            popup.geometry("600x500")
-
-            tk.Label(
-                popup, text=f"Selected Values ({len(selected)})", font=("Arial", 12, "bold")
-            ).pack(pady=10)
-
-            txt = scrolledtext.ScrolledText(popup, font=("Consolas", 10))
-
-            txt.pack(fill="both", expand=True, padx=10, pady=10)
-
-            txt.insert(tk.END, "\n".join(map(str, selected)))
-
-            txt.config(state="disabled")
-
-        def export_selected():
-
-            selected = [value for value, var in checkbox_vars.items() if var.get()]
-
-            if not selected:
-                messagebox.showwarning("No Selection", "Please select data first", parent=dialog)
-                return
-
-            save_path = filedialog.asksaveasfilename(
-                defaultextension=".xlsx", filetypes=[("Excel Files", "*.xlsx")]
-            )
-
-            if not save_path:
-                return
-
-            try:
-
-                pd.DataFrame({column_name: selected}).to_excel(save_path, index=False)
-
-                messagebox.showinfo(
-                    "Export Success", f"Saved {len(selected)} records", parent=dialog
-                )
-
-            except Exception as error:
-
-                messagebox.showerror("Export Error", str(error), parent=dialog)
-
-        def confirm_selection():
-
-            selected_values.clear()
-
-            selected_values.extend([value for value, var in checkbox_vars.items() if var.get()])
-
-            if not selected_values:
-
-                messagebox.showwarning(
-                    "No Selection", "Please select at least 1 value", parent=dialog
-                )
-
-                return
-
-            dialog.destroy()
-
-        search_var.trace_add("write", lambda *args: refresh_list())
-
-        refresh_list()
-
-        button_frame = tk.Frame(dialog)
-        button_frame.pack(pady=10)
-
-        tk.Button(
-            button_frame, text="View Selected", bg="#3498db", fg="white", command=view_selected
-        ).pack(side="left", padx=5)
-
-        tk.Button(
-            button_frame, text="Select All", bg="#27ae60", fg="white", command=select_all
-        ).pack(side="left", padx=5)
-
-        tk.Button(button_frame, text="Clear All", bg="#e74c3c", fg="white", command=clear_all).pack(
-            side="left", padx=5
-        )
-
-        tk.Button(
-            button_frame, text="Export Selected", bg="#8e44ad", fg="white", command=export_selected
-        ).pack(side="left", padx=5)
-
-        tk.Button(
-            button_frame, text="Confirm", bg="#2ecc71", fg="white", command=confirm_selection
-        ).pack(side="left", padx=5)
-
-        dialog.wait_window()
-
-        return selected_values
 
     def on_closing(self):
         """Handle window close event - save current profile as last used"""

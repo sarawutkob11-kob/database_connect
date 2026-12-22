@@ -9,6 +9,8 @@
 - PG function ที่ body เป็น `'...'` หรือ `BEGIN ATOMIC`; PG shell type `CREATE TYPE x;`
 - Oracle `CREATE TYPE t AS OBJECT (...); DELETE FROM x;` (ตาม golden AC-6)
 - `_is_procedural` ยังไม่ส่ง `head` → PG `CREATE TYPE ... AS ENUM` ถูกมองเป็น procedural ใน path นั้น
+- (Round 25 T3) การตัดสินว่า statement เป็น block ใช้ "marker" ที่เห็นมาแล้วใน statement (`_note_body_marker`): trigger เป็น block เมื่อมี BEGIN/DECLARE/COMPOUND; FUNCTION/PROCEDURE เมื่อมี BEGIN/DECLARE หรือ AS/IS ที่ depth 0; `CREATE TYPE` ที่มี `AS`/`FROM` แต่ไม่มี OBJECT/VARRAY/VARYING/UNDER/BODY/TABLE OF ถือเป็นแบบ SQL Server (จบที่ `;`); `BEGIN ISOLATION|READ|DEFERRABLE|NOT ...` และ `DECLARE x CURSOR` ไม่ใช่ block. ยังจำกัด: PG `CREATE FUNCTION ... AS '...' LANGUAGE sql;` (body เป็น string ธรรมดา) ยังเป็น block; T-SQL trigger/procedure ที่ไม่มี BEGIN แต่มีหลายคำสั่งหลัง `AS` ถูกแยกที่ `;` แรก
+- `WITH` ที่มี DML ใน CTE (`(DELETE|UPDATE|INSERT|MERGE ...)`) จัดเป็น DATA_CHANGE; `EXPLAIN (... ANALYZE ...)` จัดเป็น UNKNOWN เหมือน `EXPLAIN ANALYZE` (ไม่ใช่ READ_ONLY → ขึ้นหน้ายืนยันและไป path ที่ commit); ถ้า ANALYZE อยู่หลังวงเล็บ option แรกที่ไม่ใช่ option list (เช่นชื่อคอลัมน์) ไม่นับ
 - q-quote (`q'<c>...<c>'`) ถือเป็น q-quote เฉพาะเมื่อหาตัวปิดเจอ ไม่งั้นอ่านแบบคำ + string ปกติ
 
 ## Connection string (`get_connection_string` / `_render_db_url`)
