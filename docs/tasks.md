@@ -94,19 +94,19 @@
   - ไฟล์: `tests/test_r26_module_surface.py`
   - ทำอะไร: generate รายชื่อจากโค้ดปัจจุบัน (หลัง T15) hardcode ลง test: ชื่อระดับโมดูลของ `database_connect_gui` (ไม่รวม dunder) และ `dir(DatabaseConnectorGUI)`; assert ว่าชื่อเดิมยังอยู่ครบ (superset ได้)
   - AC: AC-22, AC-23 (baseline) · opus: ไม่
-- [~] T17: แยก `sql_classify.py` (C2 ส่วน SQL)
+- [x] T17: แยก `sql_classify.py` (C2 ส่วน SQL)
   - ไฟล์: `sql_classify.py` (ใหม่), `database_connect_gui.py`, `tests/test_r26_c2_sql_module.py`
   - ทำอะไร: ย้ายตามรายการใน design (ย้ายแบบตัด-วาง ไม่แก้ตรรกะ); ไฟล์หลัก re-export ระบุชื่อ; คง `ALLOW_MULTI_STATEMENT_SQL`, `_discard_session_connection`, `log_suppressed` ในไฟล์หลัก; ตรวจ grep ว่าชื่อที่ test patch (`changes_session_state`) ถูกเรียกจากไฟล์หลักเท่านั้น
   - Test: T16 ผ่าน; `sql_classify` import ได้โดยไม่ import `database_connect_gui`/tkinter (ตรวจ `sys.modules` ใน subprocess); `app.assess_sql is sql_classify.assess_sql`; `tests/test_r24_golden.py` ผ่านไม่แก้
   - AC: AC-23, AC-24 · opus: ไม่
   - หมายเหตุจากแผนล่วงหน้า (refactorer, อ่านอย่างเดียว; แผนเต็ม `C:\Users\sarawut.s\AppData\Local\Temp\claude\s\401249158201\scratchpad\t17_t19_map.md` + `moving.json`): ย้ายเพิ่ม `_SQL_CTE_WRITE_COMMANDS`, `_is_cte_body_open`; re-export `_SQL_BEGIN_TXN_WORDS` (test_r25_review_qa_extra ใช้ `app.`); ห้ามให้ `sql_classify` เรียก `changes_session_state` เอง; โมดูลใหม่ต้องผ่าน `test_r26_lint`/`test_r26_u1_logs` (import บนสุด, ไม่มี print, รูปแบบ black 100); เทียบ `ast.dump` ของโค้ดที่ย้ายก่อน/หลัง
-- [ ] T18: แยก `sql_reset.py` เป็น `SqlInListResetMixin` (C1, รวม C5 ส่วน "ย้ายกลุ่ม reset ออกจากกลาง class")
+- [x] T18: แยก `sql_reset.py` เป็น `SqlInListResetMixin` (C1, รวม C5 ส่วน "ย้ายกลุ่ม reset ออกจากกลาง class")
   - ไฟล์: `sql_reset.py` (ใหม่), `database_connect_gui.py`, `tests/test_r26_c1_sql_reset.py`
   - ทำอะไร: ย้ายค่าคงที่ + static/classmethod ทั้งกลุ่มตาม design; `DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin)`; `sql_reset` import จาก `sql_classify` เท่านั้น
   - Test: `test_r2_reset_*`, `test_r25_*`, test_r15_reset_template_sync ผ่านไม่แก้; T16 ผ่าน; ไม่มีชื่อซ้ำระหว่าง `HandoffGlueMixin` กับ mixin ใหม่; `sql_reset` ไม่ import `database_connect_gui`
   - AC: AC-21, AC-22 · opus: ไม่
   - หมายเหตุจากแผนล่วงหน้า: สร้างรายการย้ายจาก AST ห้ามตัดตามช่วงบรรทัด — คง `_sql_identifier_db_type`, `_render_sql_template`, `reset_single_parameter`, `reset_all_parameters` ในไฟล์หลัก; ก้อน `_PLSQL_*` ย้ายเป็นก้อนเดียว; `sql_reset` ต้อง import `_WHERE_SET_OPERATORS`
-- [ ] T19: แยก `ui_theme.py` (C2 ส่วน UI)
+- [x] T19: แยก `ui_theme.py` (C2 ส่วน UI)
   - ไฟล์: `ui_theme.py` (ใหม่), `database_connect_gui.py`, เพิ่ม test ใน `tests/test_r26_c2_sql_module.py` (หรือไฟล์ใหม่ `test_r26_c2_ui_theme.py`)
   - ทำอะไร: ย้ายเฉพาะค่าคงที่/ฟังก์ชันบริสุทธิ์ตามรายการ design; ฟังก์ชันสร้าง widget คงในไฟล์หลัก
   - Test: `app.UI is ui_theme.UI`; T16 ผ่าน; test ที่ patch `app.tk`/`app.ttk`/`app.ui_*` ผ่านไม่แก้

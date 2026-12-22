@@ -58,9 +58,11 @@ class T12Separator(unittest.TestCase):
             self.assertEqual(mod["SEPARATOR_LINE"], "=" * 150)
 
     def test_ui_colour_dict_present_with_hex_values(self):
+        with open(os.path.join(ROOT, "ui_theme.py"), encoding="utf-8") as f:
+            ui_tree = ast.parse(f.read())
         ui = next(
             n
-            for n in TREE.body
+            for n in ui_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "UI" for t in n.targets)
         )
         d = ast.literal_eval(ui.value)
