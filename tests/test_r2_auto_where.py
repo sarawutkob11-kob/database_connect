@@ -13,6 +13,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_r2_reset_parameter import _dialog_reset_column  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 APPEND = GUI._append_where_conditions
@@ -363,15 +365,16 @@ class RenderTemplateTests(unittest.TestCase):
         self.assertEqual(norm(stub._render_sql_template()),
                          "UPDATE acct SET flag='Y' WHERE (status='A' OR status='B') AND ACC_NO IN ('1','2')")
 
-    def test_reset_single_parameter_catches_error(self):
+    def test_reset_dialog_confirm_catches_error(self):
         stub = self._stub("SELECT a FROM t UNION SELECT a FROM u", {
             "WHERE A": (GUI.AUTO_WHERE_PARAMETER, "'1'"),
             "WHERE B": (GUI.AUTO_WHERE_PARAMETER, "'2'"),
         })
         stub.root = mock.Mock()
         stub.sql_context = mock.Mock()
+        stub.debug_mode = mock.Mock(get=lambda: False)
         with mock.patch.object(app, "messagebox") as mb:
-            stub.reset_single_parameter("WHERE A")
+            _dialog_reset_column(stub, "WHERE A")
         mb.showerror.assert_called_once()
         stub.sql_context.delete.assert_not_called()
         self.assertIn("WHERE A", stub._excel_parameter_values)

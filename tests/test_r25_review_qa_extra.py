@@ -3,6 +3,7 @@
 import itertools
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -64,7 +65,9 @@ class R1Tests(unittest.TestCase):
         src = open(os.path.join(ROOT, "database_connect_gui.py"), encoding="utf-8").read()
         # single, run_job and run-all paths all call it; no other direct discard
         self.assertEqual(src.count("self._execute_modification("), 3)
-        self.assertEqual(src.count("_discard_session_connection(conn"), 1)
+        # format-independent: count call sites, not the (possibly joined) def line
+        calls = re.findall(r"(?<!def )_discard_session_connection\(\s*conn", src)
+        self.assertEqual(len(calls), 1)
 
     def test_set_and_use_statements_notify(self):
         for sql in ("SET search_path TO x", "USE other", "ALTER SESSION SET NLS_DATE_FORMAT='X'"):

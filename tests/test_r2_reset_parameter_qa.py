@@ -360,14 +360,20 @@ class _TrackedBase(unittest.TestCase):
     def tick_all(self, key: str) -> None:
         self.column_selected[key] = set(self.column_tokens[key])
 
+    def reset_column(self, stub, key: str) -> None:
+        """Reset every value of one column via the Reset dialog's Confirm path."""
+        f = self.dialog_functions(stub)
+        self.tick_all(key)
+        f["reset_selected"]()
+
 
 class FixBTwoColumnsTests(_TrackedBase):
-    def test_reset_single_parameter_both_columns(self):
+    def test_reset_column_both_columns(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox") as mb:
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
             first = stub.sql_context.content
-            stub.reset_single_parameter("WHERE status")
+            self.reset_column(stub, "WHERE status")
             second = stub.sql_context.content
         mb.showerror.assert_not_called()
         self.assertEqual(norm(first), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND status IN ('A', 'B')")
@@ -378,12 +384,12 @@ class FixBTwoColumnsTests(_TrackedBase):
         self.assertEqual(affected(self, first), 0)
         self.assertEqual(affected(self, second), 0)
 
-    def test_reset_single_parameter_twice_same_column_is_stable(self):
+    def test_reset_column_twice_same_column_is_stable(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox"):
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
             once = stub.sql_context.content
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
         self.assertEqual(stub.sql_context.content, once)
         self.assertIn("1=0", once)
 
@@ -475,8 +481,8 @@ class FixBTwoColumnsTests(_TrackedBase):
     def test_reset_all_clears_state(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox") as mb:
-            stub.reset_single_parameter("WHERE acc_no")
-            stub.reset_single_parameter("WHERE status")
+            self.reset_column(stub, "WHERE acc_no")
+            self.reset_column(stub, "WHERE status")
             stub.reset_all_parameters()
         mb.showinfo.assert_called_once()
         self.assertEqual(stub._excel_parameter_values, {})
@@ -495,7 +501,7 @@ class FixBTwoColumnsTests(_TrackedBase):
     def test_capture_template_keeps_emptied_state(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox"):
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
         rendered = stub.sql_context.content
         self.assertEqual(stub._capture_sql_template(rendered + "\n"), self.TEMPLATE)
         self.assertEqual(stub._excel_parameter_values["WHERE acc_no"], (AUTO, ""))
@@ -533,7 +539,7 @@ class FixBReimportTests(_TrackedBase):
     def test_reimport_restores_normal_rendering(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox"):
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
         self.assertIn("1=0", stub.sql_context.content)
         dialog = self.import_values(stub, "acc_no", ["1003"])
         out = stub.sql_context.content
@@ -548,8 +554,8 @@ class FixBReimportTests(_TrackedBase):
     def test_reimport_after_both_emptied(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox"):
-            stub.reset_single_parameter("WHERE acc_no")
-            stub.reset_single_parameter("WHERE status")
+            self.reset_column(stub, "WHERE acc_no")
+            self.reset_column(stub, "WHERE status")
         self.import_values(stub, "status", ["A"])
         out = stub.sql_context.content
         # acc_no is still emptied -> still 1=0 for that column
@@ -568,7 +574,7 @@ class FixBPersistenceTests(_TrackedBase):
     def test_emptied_state_survives_save_and_reload(self):
         stub = self.make_stub()
         with mock.patch.object(app, "messagebox"):
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
         query = stub.sql_context.content
         job = {"name": "j", "profile": "P", "query": query}
         job.update(stub._excel_state_for_job(query, stub.sql_template,
@@ -603,7 +609,7 @@ class FixBPersistenceTests(_TrackedBase):
         # the job's "query" itself (what Run executes) already contains 1=0
         stub = self.make_stub(values={"WHERE acc_no": (AUTO, "'1001'")})
         with mock.patch.object(app, "messagebox"):
-            stub.reset_single_parameter("WHERE acc_no")
+            self.reset_column(stub, "WHERE acc_no")
         query = stub.sql_context.content
         self.assertEqual(norm(query), "DELETE FROM acct WHERE (flag='N') AND 1=0")
         state = GUI._excel_state_for_job(query, stub.sql_template, stub._excel_parameter_values,

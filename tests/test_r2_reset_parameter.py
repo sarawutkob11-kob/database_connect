@@ -570,8 +570,9 @@ class TrackedModeResetTests(unittest.TestCase):
         return stub
 
     def _reset(self, stub):
+        stub.debug_mode = mock.Mock(get=lambda: False)
         with mock.patch.object(app, "messagebox") as mb:
-            stub.reset_single_parameter(self.KEY)
+            _dialog_reset_column(stub, self.KEY)
         mb.showerror.assert_not_called()
         return stub.sql_context.content
 
@@ -659,6 +660,36 @@ class TrackedModeResetTests(unittest.TestCase):
                     self.assertEqual(values, {self.KEY: (GUI.AUTO_WHERE_PARAMETER, expected)})
                     out = stub._render_sql_template(values)
                     self.assertEqual(acct_db(self).execute(out).rowcount, 0)
+
+
+def _dialog_reset_column(stub, key):
+    """Tick every value of `key` and press Confirm in the real Reset dialog code."""
+    tokens = {k: GUI._split_sql_values(v[1]) for k, v in stub._excel_parameter_values.items()}
+    env = {
+        "self": stub,
+        "detected_mode": False,
+        "column_selected": {key: set(tokens[key])},
+        "column_tokens": tokens,
+        "column_var": mock.Mock(get=lambda: key),
+        "dialog": mock.Mock(name="dialog"),
+        "close_after_selected": False,
+        "load_tokens": mock.Mock(),
+        "render_column_list": mock.Mock(),
+        "render_values": mock.Mock(),
+    }
+    wanted = ("selected_of", "build_reset_values", "render_sql", "write_sql", "reset_selected")
+    tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
+    funcs = {n.name: n for n in ast.walk(tree)
+             if isinstance(n, ast.FunctionDef) and n.name in wanted}
+    assert set(funcs) == set(wanted), funcs.keys()
+    names = sorted(env)
+    factory = ast.parse(f"def _factory({', '.join(names)}):\n    return reset_selected\n")
+    for name in reversed(wanted):
+        factory.body[0].body.insert(0, funcs[name])
+    ast.fix_missing_locations(factory)
+    ns: dict = {}
+    exec(compile(factory, "<reset_dialog>", "exec"), vars(app).copy(), ns)
+    ns["_factory"](**env)()
 
 
 def _compile_dialog_functions(env):

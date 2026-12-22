@@ -7,16 +7,20 @@ import datetime as _dt
 import decimal
 import itertools
 import json
+import math as _math
 import os
 import re
+import struct as _struct
 import sys
 import tempfile
 import threading
+import time
 import traceback
+import zlib as _zlib
 from dataclasses import dataclass
 from enum import Enum
 from typing import (
-    Any, BinaryIO, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple,
+    Any, BinaryIO, Callable, Dict, Final, Iterator, List, Mapping, Optional, Sequence, Tuple,
 )
 from urllib.parse import quote_plus
 import tkinter as tk
@@ -40,6 +44,8 @@ if getattr(sys, "frozen", False):
     APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+SEPARATOR_LINE: Final[str] = "=" * 150
 
 # Where errors that are deliberately not raised get one short line (see
 # log_suppressed). The app sets this to its result pane; None -> `logging`.
@@ -249,6 +255,41 @@ def preserve_unreadable_file(path):
         return None
 
 
+def _file_sha256(path):
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _identical_unreadable_copy(path):
+    """Path of an existing <name>_unreadable_* copy with the same bytes, else None.
+
+    Fail-safe: any error (cannot hash the file or a copy) counts as "no identical
+    copy", so the caller makes a new one.
+    """
+    import glob
+
+    try:
+        base, ext = os.path.splitext(path)
+        candidates = glob.glob(f"{glob.escape(base)}_unreadable_*{glob.escape(ext)}")
+        if not candidates:
+            return None
+        wanted = _file_sha256(path)
+    except Exception:
+        return None
+    for candidate in sorted(candidates):
+        try:
+            if _file_sha256(candidate) == wanted:
+                return candidate
+        except Exception:
+            continue
+    return None
+
+
 def excel_value_text(value):
     """Text for a value read from an Excel sheet.
 
@@ -280,6 +321,17 @@ def _ensure_excel_row_limit(row_count: int) -> None:
 
 
 EXCEL_MAX_CELL_CHARS = 32_767
+
+
+def _excel_safe_lines(text: object, illegal_chars: "re.Pattern[str]") -> list[str]:
+    """Split text into lines first, then drop control characters per line.
+
+    \\x0b / \\x0c split lines (as str.splitlines does); other control
+    characters are removed without splitting.
+    """
+    if not isinstance(text, str):
+        return []
+    return [illegal_chars.sub("", line) for line in text.splitlines()]
 
 
 def _excel_text_too_long(value: object) -> bool:
@@ -350,7 +402,6 @@ EXPORT_REPLACE_RETRY_DELAYS: Tuple[float, ...] = (0.2, 0.5, 1.0)
 def _replace_export_with_retry(temp_path: str, file_path: str) -> None:
     """os.replace(temp_path, file_path), retried on PermissionError (a short
     lock by another program). Other errors, or the last failure, are raised."""
-    import time
 
     for delay in EXPORT_REPLACE_RETRY_DELAYS:
         try:
@@ -1135,6 +1186,17 @@ def _explain_option_analyze(tokens) -> bool:
     return False
 
 
+def _is_cte_body_open(tokens, paren_index: int) -> bool:
+    """True if tokens[paren_index] is the "(" that opens a CTE body, i.e. it
+    follows AS, AS MATERIALIZED or AS NOT MATERIALIZED."""
+    if paren_index < 0 or paren_index >= len(tokens) or tokens[paren_index][1] != "(":
+        return False
+    at = paren_index - 1
+    while at >= 0 and tokens[at][0] == "word" and tokens[at][1] in ("MATERIALIZED", "NOT"):
+        at -= 1
+    return at >= 0 and tokens[at][0] == "word" and tokens[at][1] == "AS"
+
+
 def _classify_sql_statement(statement):
     """(command, risk, reason) for one statement."""
     tokens = list(_scan_sql(statement))
@@ -1152,7 +1214,7 @@ def _classify_sql_statement(statement):
             if (
                 kind == "word"
                 and value in _SQL_CTE_WRITE_COMMANDS
-                and tokens[at - 1][1] == "("
+                and _is_cte_body_open(tokens, at - 1)
             ):
                 return value, SqlRisk.DATA_CHANGE, ""
         # The statement's real command follows the CTE list at the same depth
@@ -1266,6 +1328,8 @@ def _discard_session_connection(
 
             logging.getLogger("database_connect_gui").info(line)
     except Exception:
+        # Best effort: a failing notify/log sink must never raise here, or the
+        # statement result that was already produced would be lost.
         pass
 
 
@@ -1882,9 +1946,6 @@ _UI_HOVER = {
 # (9-slice) ttk elements for buttons, inputs, pills and tabs, and as the
 # indicator images of check / radio buttons. Presentation only.
 # ----------------------------------------------------------------------
-import math as _math
-import struct as _struct
-import zlib as _zlib
 
 ROUND = {"theme": None}
 
@@ -2046,7 +2107,7 @@ class RoundTheme:
         style.map("Fluent.TNotebook.Tab", background=[("selected", UI["card"])],
                   foreground=[("selected", UI["primary"]), ("active", UI["text"])])
         # pills (badges)
-        for tone, (bg, fg) in self.PILLS.items():
+        for tone, (bg, _fg) in self.PILLS.items():
             style.element_create(f"R.pill.{tone}", "image", img(240, 28, 12, bg), border=12, sticky="nsew",
                                  width=26, height=24)
 
@@ -2369,7 +2430,7 @@ def ui_dialog(parent, title, heading, subtitle="", tone="info", build_body=None,
     titles = tk.Frame(head, bg=UI["card"])
     titles.pack(side="left", fill="x", expand=True)
     tk.Label(titles, text=heading, bg=UI["card"], fg=UI["text"],
-             font=("Segoe UI Semibold", 13), anchor="w", justify="left").pack(fill="x")
+             font=UI_FONT_TITLE, anchor="w", justify="left").pack(fill="x")
     if subtitle:
         tk.Label(titles, text=subtitle, bg=UI["card"], fg=UI["muted"], font=UI_FONT,
                  anchor="w", justify="left", wraplength=width - 120).pack(fill="x", pady=(2, 0))
@@ -3200,7 +3261,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         #   [Status bar]
         # Presentation only: every widget keeps its attribute name and command.
         # ==================================================================
-        import time
 
         APP_BG = "#F1F5F9"
         SELECTED = "#EFF6FF"
@@ -4196,10 +4256,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
             messagebox.showinfo(
                 "Export Success",
-                f"✅ Profiles exported successfully!\n\n"
+                "✅ Profiles exported successfully!\n\n"
                 f"📁 Location:\n{file_path}\n\n"
                 f"📊 Total profiles: {len(self.saved_profiles)}\n\n"
-                f"💡 You can import this file on any computer.",
+                "💡 You can import this file on any computer.",
             )
 
         except Exception as e:
@@ -4332,7 +4392,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         info_text = f"📁 File: {os.path.basename(file_path)}\n"
         info_text += (
-            f"📅 Exported: " f"{export_date[:19] if export_date != 'Unknown' else 'Unknown'}\n"
+            "📅 Exported: " f"{export_date[:19] if export_date != 'Unknown' else 'Unknown'}\n"
         )
         info_text += f"📊 Profiles in file: {total_count}"
 
@@ -4467,7 +4527,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     result = messagebox.askyesno(
                         "Confirm Replace",
                         f"⚠️ This will DELETE all {len(self.saved_profiles)} existing profiles!\n\n"
-                        f"Are you sure?",
+                        "Are you sure?",
                         parent=dialog,
                     )
                     if not result:
@@ -5191,7 +5251,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 raise ValueError('"groups" in script_groups.json must be a list')
         except Exception as e:
             self._script_groups_save_blocked = self._handle_unreadable_file(
-                path, "Script Groups", e
+                path, "Script Groups", e, dedupe=True
             )
             return []
         kept = [g for g in groups if isinstance(g, dict) and g.get("name")]
@@ -5199,12 +5259,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             # Entries that cannot be kept would vanish at the next save: keep a
             # timestamped copy of the original file first. No copy -> no save.
             skipped = f"{len(groups) - len(kept)} group entries are malformed and were skipped"
-            backup = preserve_unreadable_file(path)
+            backup = _identical_unreadable_copy(path) or preserve_unreadable_file(path)
             if backup:
                 print(f"script_groups.json: {skipped}; original kept as {backup}")
             else:
                 self._script_groups_save_blocked = self._handle_unreadable_file(
-                    path, "Script Groups", skipped
+                    path, "Script Groups", skipped, dedupe=True
                 )
         return kept
 
@@ -5744,7 +5804,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             anchor="w", pady=(10, 4)
         )
         preview = scrolledtext.ScrolledText(
-            right, height=7, font=("Consolas", 10), wrap=tk.NONE, bg=SURF, fg=UI["text"], bd=0,
+            right, height=7, font=UI_FONT_MONO, wrap=tk.NONE, bg=SURF, fg=UI["text"], bd=0,
             relief="flat", highlightthickness=1, highlightbackground=UI["border"], padx=10, pady=8,
         )
         preview.pack(fill="both", expand=False)
@@ -6355,7 +6415,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 messagebox.showwarning("Warning", "Please select a preset", parent=dialog)
                 return
 
-            preset_name, preset_path, data = preset_data[selection[0]]
+            preset_name, _preset_path, data = preset_data[selection[0]]
             jobs = data.get("jobs", [])
 
             # ตรวจทุก Job ใน preset ก่อนแตะข้อมูลใด ๆ (R9: ปฏิเสธทั้งไฟล์)
@@ -6388,7 +6448,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             result = messagebox.askyesno(
                 "Confirm Load",
                 f"Load preset '{preset_name}'?\n\n"
-                f"This will replace current "
+                "This will replace current "
                 f"{len(current_profile_jobs)} jobs "
                 f"with {len(jobs)} jobs from preset.",
                 parent=dialog,
@@ -6513,72 +6573,56 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         finally:
             menu.grab_release()
 
-    def context_cut(self):
+    def _context_event(self, sequence: str) -> None:
+        """Generate a virtual event (<<Cut>>/<<Copy>>/<<Paste>>) on the widget that opened the menu"""
+        if self.current_widget:
+            try:
+                self.current_widget.event_generate(sequence)
+            except tk.TclError:
+                pass  # widget ปิดไปแล้ว: ไม่ต้องทำอะไร
+
+    def context_cut(self) -> None:
         """Cut selected text from Entry widget"""
-        if self.current_widget:
-            try:
-                self.current_widget.event_generate("<<Cut>>")
-            except:
-                pass
+        self._context_event("<<Cut>>")
 
-    def context_copy(self):
+    def context_copy(self) -> None:
         """Copy selected text from Entry widget"""
-        if self.current_widget:
-            try:
-                self.current_widget.event_generate("<<Copy>>")
-            except:
-                pass
+        self._context_event("<<Copy>>")
 
-    def context_paste(self):
+    def context_paste(self) -> None:
         """Paste clipboard text into Entry widget"""
-        if self.current_widget:
-            try:
-                self.current_widget.event_generate("<<Paste>>")
-            except:
-                pass
+        self._context_event("<<Paste>>")
 
-    def context_select_all(self):
+    def context_select_all(self) -> None:
         """Select all text in Entry widget"""
         if self.current_widget:
             try:
                 self.current_widget.select_range(0, tk.END)
                 self.current_widget.icursor(tk.END)
-            except:
-                pass
+            except tk.TclError:
+                pass  # widget ปิดไปแล้ว หรือไม่รองรับ select_range
 
-    def context_cut_text(self):
+    def context_cut_text(self) -> None:
         """Cut selected text from Text widget"""
-        if self.current_widget:
-            try:
-                self.current_widget.event_generate("<<Cut>>")
-            except:
-                pass
+        self._context_event("<<Cut>>")
 
-    def context_copy_text(self):
+    def context_copy_text(self) -> None:
         """Copy selected text from Text widget"""
-        if self.current_widget:
-            try:
-                self.current_widget.event_generate("<<Copy>>")
-            except:
-                pass
+        self._context_event("<<Copy>>")
 
-    def context_paste_text(self):
+    def context_paste_text(self) -> None:
         """Paste clipboard text into Text widget"""
-        if self.current_widget:
-            try:
-                self.current_widget.event_generate("<<Paste>>")
-            except:
-                pass
+        self._context_event("<<Paste>>")
 
-    def context_select_all_text(self):
+    def context_select_all_text(self) -> None:
         """Select all text in Text widget"""
         if self.current_widget:
             try:
                 self.current_widget.tag_add(tk.SEL, "1.0", tk.END)
                 self.current_widget.mark_set(tk.INSERT, "1.0")
                 self.current_widget.see(tk.INSERT)
-            except:
-                pass
+            except tk.TclError:
+                pass  # widget ปิดไปแล้ว
 
     def toggle_password_visibility(self):
         """Toggle password visibility"""
@@ -6983,8 +7027,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 self.sync_interval_seconds = int(interval_var.get())
                 if self.auto_sync_enabled.get():
                     self.schedule_next_sync_check()
-            except:
-                pass
+            except (ValueError, tk.TclError):
+                pass  # ค่าไม่ใช่ตัวเลข: คงค่าเดิม
 
         tk.Button(
             interval_frame,
@@ -7146,14 +7190,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 column_values = column_data_dict[col_name]
 
                 if insert_mode == "variable":
-                    safe_table = selected_table.upper().replace(" ", "_").replace("-", "_")
-                    safe_col = col_name.upper().replace(" ", "_").replace("-", "_")
-                    variable_name = f"{{TABLE_{safe_table}_{safe_col}}}"
+                    variable_name = table_variable_name(selected_table, col_name)
 
                     self.sql_context.insert(cursor_pos, variable_name + " ")
                     inserted_items.append(f"Variable: {variable_name}")
                 else:
-                    insert_db_type = self.db_type.get()
+                    insert_db_type = literal_db_type(self)
                     formatted_vals = [format_sql_value(v, insert_db_type) for v in column_values]
                     # Normalize column name: strip spaces for SQL matching
                     col_lower = col_name.lower().replace(" ", "")
@@ -7164,18 +7206,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         new_expr = f"{col_lower} in ({vals_joined})"
 
                     # Smart replace: update existing condition, or append after bare column name
-                    import re as _re
 
                     current_sql = self.sql_context.get(1.0, tk.END).rstrip("\n")
-                    col_esc = _re.escape(col_lower)
+                    col_esc = re.escape(col_lower)
 
                     # Case 1: column already has IN(...) or = value → replace the full condition
-                    pattern_with_cond = _re.compile(
+                    pattern_with_cond = re.compile(
                         rf'({col_esc})\s*(?:in\s*\([^)]*\)|=\s*(?:\'[^\']*\'|"[^"]*"|\S+))',
-                        _re.IGNORECASE,
+                        re.IGNORECASE,
                     )
                     # Case 2: column exists at end of string or followed only by whitespace/EOL → append condition
-                    pattern_bare = _re.compile(rf"({col_esc})\s*$", _re.IGNORECASE | _re.MULTILINE)
+                    pattern_bare = re.compile(rf"({col_esc})\s*$", re.IGNORECASE | re.MULTILINE)
 
                     if pattern_with_cond.search(current_sql):
                         new_sql = pattern_with_cond.sub(new_expr, current_sql, count=1)
@@ -7307,7 +7348,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     self.results_text.insert(
                         tk.END,
                         f"   {len(result.replaced_tokens)} variable(s) in the editor will use "
-                        f"the new values on Run\n",
+                        "the new values on Run\n",
                     )
                     problems = result.missing_tokens + result.ambiguous_tokens
                     if problems:
@@ -7407,7 +7448,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         except (OSError, ValueError) as read_error:
             messagebox.showerror(
                 "Cannot Save Template",
-                f"query_templates.json exists but cannot be read, so nothing was saved:\n\n"
+                "query_templates.json exists but cannot be read, so nothing was saved:\n\n"
                 f"{read_error}\n\n{templates_file}",
                 parent=parent,
             )
@@ -7853,7 +7894,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             # Update results text with error
             self._clear_results_keep_stop_lines()
             self.results_text.insert(tk.END, "❌ QUERY ERROR\n")
-            self.results_text.insert(tk.END, "=" * 150 + "\n\n")
+            self.results_text.insert(tk.END, SEPARATOR_LINE + "\n\n")
             self.results_text.insert(tk.END, f"Error Type: {error_details['type']}\n")
             self.results_text.insert(tk.END, f"Error Message: {error_details['message']}\n\n")
 
@@ -7861,7 +7902,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 self.results_text.insert(tk.END, "Debug Traceback:\n")
                 self.results_text.insert(tk.END, "-" * 150 + "\n")
                 self.results_text.insert(tk.END, error_details["traceback"])
-                self.results_text.insert(tk.END, "\n" + "=" * 150 + "\n")
+                self.results_text.insert(tk.END, "\n" + SEPARATOR_LINE + "\n")
 
             self.results_text.see(tk.END)
 
@@ -7999,432 +8040,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             padx=20,
             pady=6,
         ).pack(side="right")
-
-    # UPDATED: Enhanced table data selection dialog with multiple columns and raw data option
-    def show_table_data_selection_dialog(self, tables):
-        """Show dialog to select table and column(s) for data extraction - ENHANCED: Multiple columns + raw data"""
-        dialog = tk.Toplevel(self.root)
-        dialog.title("📊 Select Table Column Data")
-        dialog.geometry("1100x800")
-        dialog.configure(bg="#f0f0f0")
-        dialog.transient(self.root)
-        dialog.grab_set()
-
-        # Center dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (dialog.winfo_width() // 2)
-        y = (dialog.winfo_screenheight() // 2) - (dialog.winfo_height() // 2)
-        dialog.geometry(f"+{x}+{y}")
-
-        # Content frame
-        content_frame = tk.Frame(dialog, bg="#ffffff", relief="solid", bd=1)
-        content_frame.pack(fill="both", expand=True, padx=15, pady=15)
-
-        # Title
-        tk.Label(
-            content_frame,
-            text="📊 Select Table Column Data for SQL",
-            font=("Arial", 14, "bold"),
-            bg="#ffffff",
-            fg="#2c3e50",
-        ).pack(pady=(10, 15))
-
-        # Info section
-        info_frame = tk.Frame(content_frame, bg="#e8f4f8", relief="solid", bd=1)
-        info_frame.pack(fill="both", pady=(0, 15))
-
-        phase = self.loaded_table_data.get("phase", "N/A")
-        timestamp = self.loaded_table_data.get("timestamp", "N/A")
-
-        info_text = f"📋 Phase: {phase} | 🕒 Exported: {timestamp} | 📊 Tables: {len(tables)}"
-
-        tk.Label(
-            info_frame,
-            text=info_text,
-            font=("Arial", 10),
-            bg="#e8f4f8",
-            fg="#2c3e50",
-            justify="center",
-        ).pack(pady=8, padx=10)
-
-        # Main content - Split into left and right
-        main_content = tk.Frame(content_frame, bg="#ffffff")
-        main_content.pack(fill="both", expand=True, pady=(0, 15))
-
-        # LEFT SIDE - Table and Column Selection
-        left_frame = tk.Frame(main_content, bg="#ffffff")
-        left_frame.pack(side="left", fill="both", expand=True, padx=(10, 5))
-
-        # Table selection
-        table_frame = tk.LabelFrame(
-            left_frame,
-            text="1️⃣ Select Table",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#27ae60",
-        )
-        table_frame.pack(fill="both", pady=(0, 10))
-
-        table_list_frame = tk.Frame(table_frame, bg="#ffffff")
-        table_list_frame.pack(fill="both", padx=10, pady=10)
-
-        table_scrollbar = tk.Scrollbar(table_list_frame, orient="vertical")
-        table_scrollbar.pack(side="right", fill="y")
-
-        table_listbox = tk.Listbox(
-            table_list_frame,
-            yscrollcommand=table_scrollbar.set,
-            font=("Arial", 10),
-            height=6,
-            selectmode=tk.SINGLE,
-            exportselection=False,
-            bg="white",
-            selectbackground="#3498db",
-            selectforeground="white",
-            activestyle="dotbox",
-        )
-        table_listbox.pack(side="left", fill="both", expand=True)
-        table_scrollbar.config(command=table_listbox.yview)
-
-        # Populate tables
-        table_names = list(tables.keys())
-        for table_name in table_names:
-            table_info = tables[table_name]
-            table_listbox.insert("end", f"{table_name} ({table_info['columns']} columns)")
-
-        # Column selection with multiple selection
-        column_frame = tk.LabelFrame(
-            left_frame,
-            text="2️⃣ Select Column(s)",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#3498db",
-        )
-        column_frame.pack(fill="both", expand=True, pady=(0, 10))
-
-        # NEW: Multiple selection controls
-        column_control_frame = tk.Frame(column_frame, bg="#ffffff")
-        column_control_frame.pack(fill="both", padx=10, pady=(10, 5))
-
-        tk.Label(
-            column_control_frame,
-            text="💡 Ctrl+Click for multiple columns",
-            font=("Arial", 9, "italic"),
-            bg="#ffffff",
-            fg="#7f8c8d",
-        ).pack(side="left")
-
-        def select_all_columns():
-            column_listbox.select_set(0, tk.END)
-            update_preview()
-
-        def clear_all_columns():
-            column_listbox.selection_clear(0, tk.END)
-            update_preview()
-
-        tk.Button(
-            column_control_frame,
-            text="✅ Select All",
-            command=select_all_columns,
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            padx=8,
-            pady=2,
-        ).pack(side="right", padx=(5, 0))
-
-        tk.Button(
-            column_control_frame,
-            text="❌ Clear",
-            command=clear_all_columns,
-            bg="#e74c3c",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            padx=8,
-            pady=2,
-        ).pack(side="right")
-
-        column_list_frame = tk.Frame(column_frame, bg="#ffffff")
-        column_list_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-
-        column_scrollbar = tk.Scrollbar(column_list_frame, orient="vertical")
-        column_scrollbar.pack(side="right", fill="y")
-
-        # UPDATED: Multiple selection mode
-        column_listbox = tk.Listbox(
-            column_list_frame,
-            yscrollcommand=column_scrollbar.set,
-            font=("Arial", 10),
-            height=8,
-            selectmode=tk.EXTENDED,  # Changed to EXTENDED for multiple selection
-            exportselection=False,
-            bg="white",
-            selectbackground="#3498db",
-            selectforeground="white",
-            activestyle="dotbox",
-        )
-        column_listbox.pack(side="left", fill="both", expand=True)
-        column_scrollbar.config(command=column_listbox.yview)
-
-        # RIGHT SIDE - Preview and Options
-        right_frame = tk.Frame(main_content, bg="#ffffff")
-        right_frame.pack(side="right", fill="both", expand=True, padx=(5, 10))
-
-        # NEW: Insert mode selection
-        mode_frame = tk.LabelFrame(
-            right_frame,
-            text="⚙️ Insert Mode",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#9b59b6",
-        )
-        mode_frame.pack(fill="both", pady=(0, 10))
-
-        insert_mode_var = tk.StringVar(value="variable")
-
-        mode_options_frame = tk.Frame(mode_frame, bg="#ffffff")
-        mode_options_frame.pack(fill="both", padx=10, pady=10)
-
-        tk.Radiobutton(
-            mode_options_frame,
-            text="🔤 As Variable (replaceable)",
-            variable=insert_mode_var,
-            value="variable",
-            font=("Arial", 9),
-            bg="#ffffff",
-        ).pack(anchor="w", pady=2)
-
-        tk.Radiobutton(
-            mode_options_frame,
-            text="📝 As Raw Data (direct values)",
-            variable=insert_mode_var,
-            value="raw",
-            font=("Arial", 9),
-            bg="#ffffff",
-        ).pack(anchor="w", pady=2)
-
-        tk.Label(
-            mode_frame,
-            text="💡 Variable mode: Insert {TABLE_NAME_COLUMN}\n"
-            "💡 Raw data mode: Insert actual values directly",
-            font=("Arial", 8, "italic"),
-            bg="#ffffff",
-            fg="#7f8c8d",
-            justify="left",
-        ).pack(anchor="w", padx=10, pady=(0, 10))
-
-        # Preview
-        preview_frame = tk.LabelFrame(
-            right_frame,
-            text="👁️ Data Preview",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#e67e22",
-        )
-        preview_frame.pack(fill="both", expand=True)
-
-        preview_text_frame = tk.Frame(preview_frame, bg="#ffffff")
-        preview_text_frame.pack(fill="both", expand=True, padx=10, pady=10)
-
-        preview_scrollbar = tk.Scrollbar(preview_text_frame)
-        preview_scrollbar.pack(side="right", fill="y")
-
-        preview_text = tk.Text(
-            preview_text_frame,
-            height=20,
-            font=("Courier", 9),
-            bg="#f8f9fa",
-            state="disabled",
-            wrap=tk.WORD,
-            yscrollcommand=preview_scrollbar.set,
-        )
-        preview_text.pack(side="left", fill="both", expand=True)
-        preview_scrollbar.config(command=preview_text.yview)
-
-        # Update preview function
-        def update_preview(event=None):
-            table_selection = table_listbox.curselection()
-            column_selections = column_listbox.curselection()
-
-            if not table_selection:
-                preview_text.configure(state="normal")
-                preview_text.delete(1.0, tk.END)
-                preview_text.insert(tk.END, "Please select a table first")
-                preview_text.configure(state="disabled")
-                return
-
-            selected_table = table_names[table_selection[0]]
-            table_data = tables[selected_table]
-            column_data_dict = table_data.get("column_data", {})
-
-            if not column_selections:
-                preview_text.configure(state="normal")
-                preview_text.delete(1.0, tk.END)
-                preview_text.insert(tk.END, f"Table: {selected_table}\n")
-                preview_text.insert(tk.END, f"{'='*60}\n\n")
-                preview_text.insert(tk.END, f"Available Columns: {len(column_data_dict)}\n\n")
-                for col_name in column_data_dict.keys():
-                    preview_text.insert(tk.END, f"• {col_name}\n")
-                preview_text.insert(tk.END, "\n💡 Select column(s) to see preview")
-                preview_text.configure(state="disabled")
-                return
-
-            # Get selected columns
-            column_names = list(column_data_dict.keys())
-            selected_columns = [column_names[i] for i in column_selections]
-
-            # Update preview
-            preview_text.configure(state="normal")
-            preview_text.delete(1.0, tk.END)
-
-            preview_text.insert(tk.END, f"Table: {selected_table}\n")
-            preview_text.insert(tk.END, f"Selected: {len(selected_columns)} column(s)\n")
-            preview_text.insert(tk.END, f"{'='*60}\n\n")
-
-            insert_mode = insert_mode_var.get()
-
-            for col_name in selected_columns:
-                column_values = column_data_dict[col_name]
-                preview_text.insert(tk.END, f"Column: {col_name}\n")
-                preview_text.insert(tk.END, f"Values: {len(column_values)}\n")
-                preview_text.insert(tk.END, f"{'-'*60}\n")
-
-                # Show first 5 values
-                for i, value in enumerate(column_values[:5], 1):
-                    preview_text.insert(tk.END, f"  {i}. {value}\n")
-
-                if len(column_values) > 5:
-                    preview_text.insert(tk.END, f"  ... ({len(column_values) - 5} more)\n")
-
-                # Show what will be inserted
-                preview_text.insert(tk.END, "\n📝 Will insert:\n")
-
-                if insert_mode == "variable":
-                    safe_table_name = selected_table.upper().replace(" ", "_").replace("-", "_")
-                    safe_col_name = col_name.upper().replace(" ", "_").replace("-", "_")
-                    variable_name = f"{{TABLE_{safe_table_name}_{safe_col_name}}}"
-                    preview_text.insert(tk.END, f"  Variable: {variable_name}\n")
-                else:
-                    values_str = format_sql_value_list(column_values[:3])
-                    if len(column_values) > 3:
-                        values_str += ", ..."
-                    preview_text.insert(tk.END, f"  Raw data: {values_str}\n")
-
-                preview_text.insert(tk.END, f"\n{'─'*60}\n\n")
-
-            preview_text.configure(state="disabled")
-
-        # Update column list when table selection changes
-        def on_table_select(event):
-            column_listbox.delete(0, tk.END)
-
-            table_selection = table_listbox.curselection()
-            if not table_selection:
-                return
-
-            selected_table = table_names[table_selection[0]]
-            table_data = tables[selected_table]
-            column_data_dict = table_data.get("column_data", {})
-
-            # Populate columns
-            for col_name, col_values in column_data_dict.items():
-                column_listbox.insert("end", f"{col_name} ({len(col_values)} values)")
-
-            update_preview()
-
-        # Bind selection events
-        table_listbox.bind("<<ListboxSelect>>", on_table_select)
-        column_listbox.bind("<<ListboxSelect>>", update_preview)
-        table_listbox.bind("<ButtonRelease-1>", on_table_select)
-        column_listbox.bind("<ButtonRelease-1>", update_preview)
-
-        # Also bind to radio button changes
-        insert_mode_var.trace_add("write", lambda *args: update_preview())
-
-        # Auto-select first table
-        if table_names:
-            table_listbox.selection_set(0)
-            table_listbox.event_generate("<<ListboxSelect>>")
-            on_table_select(None)
-
-        # Buttons
-        button_frame = tk.Frame(content_frame, bg="#ffffff")
-        button_frame.pack(fill="both", pady=(0, 10))
-
-        def insert_data():
-            table_selection = table_listbox.curselection()
-            column_selections = column_listbox.curselection()
-
-            if not table_selection or not column_selections:
-                messagebox.showwarning(
-                    "No Selection", "Please select table and column(s)", parent=dialog
-                )
-                return
-
-            selected_table = table_names[table_selection[0]]
-            table_data = tables[selected_table]
-            column_data_dict = table_data.get("column_data", {})
-
-            column_names = list(column_data_dict.keys())
-            selected_columns = [column_names[i] for i in column_selections]
-
-            insert_mode = insert_mode_var.get()
-            cursor_pos = self.sql_context.index(tk.INSERT)
-
-            inserted_items = []
-
-            for col_name in selected_columns:
-                column_values = column_data_dict[col_name]
-
-                if insert_mode == "variable":
-                    # Insert as variable
-                    safe_table_name = selected_table.upper().replace(" ", "_").replace("-", "_")
-                    safe_col_name = col_name.upper().replace(" ", "_").replace("-", "_")
-                    variable_name = f"{{TABLE_{safe_table_name}_{safe_col_name}}}"
-
-                    self.sql_context.insert(cursor_pos, variable_name + " ")
-                    inserted_items.append(f"Variable: {variable_name}")
-                else:
-                    # Insert as raw data
-                    values_str = format_sql_value_list(column_values)
-
-                    self.sql_context.insert(cursor_pos, values_str + " ")
-                    preview_str = values_str[:100] + "..." if len(values_str) > 100 else values_str
-                    inserted_items.append(f"Raw data from {col_name}: {preview_str}")
-
-            # Show success message
-            success_msg = f"✅ Inserted {len(selected_columns)} column(s)!\n\n"
-            success_msg += "\n".join(inserted_items)
-
-            if insert_mode == "variable":
-                success_msg += "\n\n💡 Variables are filled with the table data when you Run"
-
-            messagebox.showinfo("Data Inserted", success_msg, parent=dialog)
-            dialog.destroy()
-
-        tk.Button(
-            button_frame,
-            text="📝 Insert Data",
-            command=insert_data,
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            padx=20,
-            pady=6,
-        ).pack(side="left")
-
-        cancel_btn = tk.Button(
-            button_frame,
-            text="✖ Cancel",
-            width=12,
-            height=2,
-            bg="#95a5a6",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            command=dialog.destroy,
-        )
-
-        cancel_btn.pack(side="left", padx=5)
 
     @staticmethod
     def _render_db_url(drivername, user, password, host, port, database=None, query=None):
@@ -8864,7 +8479,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 self.results_text.insert(
                     tk.END,
                     f"🔄 {name}: filled {len(result.replaced_tokens)} table variable(s) "
-                    f"from table data\n",
+                    "from table data\n",
                 )
             if not ALLOW_MULTI_STATEMENT_SQL and assess_sql(sql).statement_count > 1:
                 problems.append(f"• {name} — contains more than one SQL statement")
@@ -9519,11 +9134,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
             # Update results text
             self._clear_results_keep_stop_lines()
-            self.results_text.insert(tk.END, f"{'='*150}\n")
+            self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
             self.results_text.insert(
                 tk.END, f"✅ {icon} {operation} Statement Executed Successfully!\n"
             )
-            self.results_text.insert(tk.END, f"{'='*150}\n\n")
+            self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
             self.results_text.insert(tk.END, f"📊 Rows Affected: {rows_affected:,}\n\n")
             self.results_text.insert(tk.END, f"SQL Statement:\n{sql_query}\n\n")
             self.results_text.insert(tk.END, f"{'─'*150}\n")
@@ -9574,13 +9189,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         try:
             # Close loading dialog
             loading_dialog.destroy()
-        except:
-            pass
+        except (tk.TclError, AttributeError):
+            pass  # dialog ถูกปิดไปแล้ว (ปิดซ้ำเป็นเรื่องปกติ)
 
         # Update results text
         self._clear_results_keep_stop_lines()
         self.results_text.insert(tk.END, "❌ QUERY ERROR\n")
-        self.results_text.insert(tk.END, "=" * 150 + "\n\n")
+        self.results_text.insert(tk.END, SEPARATOR_LINE + "\n\n")
         self.results_text.insert(tk.END, f"Error: {error_text}\n\n")
         self.results_text.see(tk.END)
 
@@ -10131,10 +9746,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             # tree.set() keeps the text as inserted; tree.item()["values"]
             # turns names like "007" into the number 7
             values = [tree.set(item, col) for col in tree["columns"]]
-            if values:
+        except (IndexError, tk.TclError):
+            return  # ไม่มี selection
+        if values:
+            try:
                 callback(values)
-        except:
-            pass
+            except Exception as e:
+                log_suppressed("Table double-click action failed", e)
 
     def sort_treeview(self, tree, col, reverse):
         """Sort treeview by column"""
@@ -10150,7 +9768,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         data = [(tree.set(child, col), child) for child in tree.get_children("")]
         data.sort(key=_key, reverse=reverse)
-        for index, (val, child) in enumerate(data):
+        for index, (_val, child) in enumerate(data):
             tree.move(child, "", index)
         tree.heading(col, command=lambda: self.sort_treeview(tree, col, not reverse))
 
@@ -10307,17 +9925,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                             elif db_type == "Microsoft SQL Server":
                                 # Query ALL databases without filtering
                                 result = conn.execute(text("""
-                                    SELECT name 
-                                    FROM sys.databases 
+                                    SELECT name
+                                    FROM sys.databases
                                     WHERE state_desc = 'ONLINE'
                                     ORDER BY name
                                 """))
                                 databases_to_check = [row[0] for row in result]
-                                print(f"\n{'='*150}")
+                                print(f"\n{SEPARATOR_LINE}")
                                 print(f"SQL Server - Found {len(databases_to_check)} databases:")
                                 for db in databases_to_check:
                                     print(f"  - {db}")
-                                print(f"{'='*150}\n")
+                                print(f"{SEPARATOR_LINE}\n")
                             elif db_type == "Oracle":
                                 result = conn.execute(
                                     text(
@@ -10347,8 +9965,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                                 "Table": table,
                                             }
                                         )
-                                except:
-                                    pass
+                                except Exception as e:
+                                    log_suppressed(f"Cannot list tables of schema {database}", e)
                             else:
                                 # Create connection for specific database
                                 temp_conn_str = self.get_connection_string(
@@ -10477,8 +10095,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                 table_list.append(
                                     {"Database": current_db_name, "Schema": schema, "Table": table}
                                 )
-                        except:
-                            pass
+                        except Exception as e:
+                            log_suppressed(f"Cannot list tables of schema {schema}", e)
 
                 # Update UI in main thread
                 self.root.after(
@@ -10602,8 +10220,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         try:
             # Close loading dialog
             loading_dialog.destroy()
-        except:
-            pass
+        except (tk.TclError, AttributeError):
+            pass  # dialog ถูกปิดไปแล้ว (ปิดซ้ำเป็นเรื่องปกติ)
 
         # Re-enable button
         self.inspect_btn.config(state="normal", text="▦  Tables")
@@ -10666,13 +10284,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         return jobs
 
-    def _handle_unreadable_file(self, path, label, error):
+    def _handle_unreadable_file(self, path, label, error, dedupe=False):
         """A settings file exists but cannot be read: keep a copy of it.
 
+        dedupe=True reuses an existing copy with identical bytes instead of
+        making another one (script_groups only).
         Returns True when no copy could be made — saving must then be
         refused, otherwise the next save would overwrite the only copy.
         """
-        backup = preserve_unreadable_file(path)
+        backup = _identical_unreadable_copy(path) if dedupe else None
+        if not backup:
+            backup = preserve_unreadable_file(path)
         if backup:
             detail = f"A copy of the file was kept as:\n{backup}"
         else:
@@ -10988,7 +10610,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 self._clear_results_grid(f"❌ {job.get('name', '')} failed — see Execution Logs")
 
         def run_in_background():
-            import time
 
             start_time = time.perf_counter()
             try:
@@ -11105,7 +10726,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         # Run jobs in background thread
         def run_all_jobs():
-            import time as time_module
 
             job_results = []  # Store results for summary popup
 
@@ -11123,9 +10743,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                             ),
                         )
                         break
-                    start_time = time_module.time()
+                    start_time = time.time()
                     self.root.after(0, lambda i=idx, j=job: self.update_job_status(i, j, "running"))
-                    time_module.sleep(0.1)
+                    time.sleep(0.1)
 
                     job_sql = run_sql[id(job)]
                     try:
@@ -11133,7 +10753,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         if self.is_select_query(job_sql):
                             # Execute SELECT query
                             df = self.read_sql_dataframe(job_sql, engine=run_engine)
-                            elapsed_time = time_module.time() - start_time
+                            elapsed_time = time.time() - start_time
 
                             # Store result
                             job_results.append(
@@ -11167,7 +10787,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         else:
                             # Execute UPDATE/INSERT/DELETE statement
                             rows_affected = self._execute_modification(job_sql, engine=run_engine)
-                            elapsed_time = time_module.time() - start_time
+                            elapsed_time = time.time() - start_time
 
                             # Store result
                             job_results.append(
@@ -11199,7 +10819,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                             )
                             success_count += 1
                     except Exception as e:
-                        elapsed_time = time_module.time() - start_time
+                        elapsed_time = time.time() - start_time
 
                         # Store error result
                         job_results.append(
@@ -11512,7 +11132,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         target = self._capture_run_target()
         if DatabaseConnectorGUI._block_if_profile_mismatch(self, "Export", target=target):
             return
-        import time as time_module
 
         if not self.engine:
             messagebox.showerror("Error", "กรุณา Connect Database ก่อน")
@@ -11569,11 +11188,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         # ---- เขียน log เริ่มต้นลง Results ----
         self.results_text.delete("1.0", tk.END)
-        self.results_text.insert(tk.END, f"{'='*150}\n")
+        self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
         self.results_text.insert(tk.END, "📤 Export Excel Started\n")
         self.results_text.insert(tk.END, f"📁 File: {file_path}\n")
         self.results_text.insert(tk.END, f"📊 Total Jobs: {len(jobs)}\n")
-        self.results_text.insert(tk.END, f"{'='*150}\n\n")
+        self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
         self.results_text.see(tk.END)
 
         self.export_excel_btn.config(state="disabled", text="⏳ Exporting...")
@@ -11589,26 +11208,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         def on_done(ok, failed, skipped, warnings, elapsed, fatal_error):
             self.export_excel_btn.config(state="normal", text="⇩  Export")
-            self.results_text.insert(tk.END, f"\n{'='*150}\n")
+            self.results_text.insert(tk.END, f"\n{SEPARATOR_LINE}\n")
             if fatal_error:
                 self.results_text.insert(tk.END, "❌ EXPORT EXCEL FAILED\n")
-                self.results_text.insert(tk.END, f"{'='*150}\n")
+                self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
                 self.results_text.insert(tk.END, f"Error: {fatal_error}\n\n")
                 self.results_text.see(tk.END)
                 messagebox.showerror("Export Error", f"Export Excel ไม่สำเร็จ:\n\n{fatal_error}")
                 return
             self.results_text.insert(tk.END, f"🏁 Export Excel Completed ({elapsed:.2f}s)\n")
-            self.results_text.insert(tk.END, f"{'='*150}\n")
+            self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
             self.results_text.insert(tk.END, f"✅ Success: {ok}\n")
             self.results_text.insert(tk.END, f"⚠️ Warning: {warnings}\n")
             self.results_text.insert(tk.END, f"❌ Failed: {failed}\n")
             self.results_text.insert(tk.END, f"⏭️ Skipped (not SELECT): {skipped}\n")
             self.results_text.insert(tk.END, f"📁 Saved to: {file_path}\n")
-            self.results_text.insert(tk.END, f"{'='*150}\n\n")
+            self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
             self.results_text.see(tk.END)
             messagebox.showinfo(
                 "Export Success",
-                f"✅ Export Excel เรียบร้อย\n\n"
+                "✅ Export Excel เรียบร้อย\n\n"
                 f"📁 {file_path}\n\n"
                 f"Success: {ok} | Warning: {warnings} | Failed: {failed} | Skipped: {skipped}",
             )
@@ -11633,7 +11252,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             used_names = set()
             ok = failed = skipped = warnings = 0
             fatal_error = None
-            start_all = time_module.time()
+            start_all = time.time()
 
             def strip_illegal(value):
                 """Drop control characters openpyxl refuses (same set as data values)."""
@@ -11680,7 +11299,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
             def append_sql_annotation(ws, sql_text, job_name: str) -> bool:
                 """Write the SQL under the data; True when an oversized line was left blank."""
-                sql_lines = strip_illegal(sql_text).splitlines()
+                sql_lines = _excel_safe_lines(sql_text, illegal_chars)
                 if not sql_lines:
                     return False
 
@@ -11715,7 +11334,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         job_name = job.get("name", f"Job {idx}")
                         query = job["query"]
                         log(f"DEBUG Job Name : {job_name}\n")
-                        t0 = time_module.time()
+                        t0 = time.time()
 
                         # ---- ตั้งชื่อ Sheet จากชื่อ Job (<=31 ตัว, ห้ามมี [ ] : * ? / \ , ห้ามซ้ำ) ----
                         base = re.sub(
@@ -11772,16 +11391,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                 ).to_excel(writer, sheet_name=sheet, index=False)
                                 force_literal_strings(writer.sheets[sheet])
                                 continue
-                            query_start = time_module.time()
+                            query_start = time.time()
                             df = (
                                 preloaded_df.copy()
                                 if preloaded_df is not None
                                 else self.read_sql_dataframe(query, engine=export_engine)
                             )
-                            query_elapsed = time_module.time() - query_start
+                            query_elapsed = time.time() - query_start
                             _ensure_excel_row_limit(len(df))
 
-                            log(f"Query Time : " f"{query_elapsed:.2f}s\n")
+                            log("Query Time : " f"{query_elapsed:.2f}s\n")
                             if df.empty:
 
                                 log("   ⚠️ No Data Found\n")
@@ -11797,7 +11416,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                 sql_blanked = False
 
                                 for line_no, line in enumerate(
-                                    strip_illegal(query).splitlines()
+                                    _excel_safe_lines(query, illegal_chars)
                                 ):
 
                                     if sql_line_too_long(job_name, line_no + 1, line):
@@ -11968,10 +11587,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                     cell.number_format = "@"
                             if job_warning:
                                 warnings += 1
-                                log(f"   Status: ⚠️ Warning ({time_module.time() - t0:.2f}s)\n")
+                                log(f"   Status: ⚠️ Warning ({time.time() - t0:.2f}s)\n")
                             else:
                                 ok += 1
-                                log(f"   Status: ✅ Success ({time_module.time() - t0:.2f}s)\n")
+                                log(f"   Status: ✅ Success ({time.time() - t0:.2f}s)\n")
                             log(f"   Rows: {len(df):,} | Columns: {df.shape[1]}\n\n")
                         except Exception as job_err:
                             failed += 1
@@ -12031,7 +11650,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     if remove_error:
                         log(f"⚠️ Could not delete temporary file: {temp_path} ({remove_error})\n")
 
-            elapsed = time_module.time() - start_all
+            elapsed = time.time() - start_all
             self.root.after(
                 0, lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error)
             )
@@ -12041,7 +11660,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     def show_batch_error(self, error):
         """Show batch execution error"""
         self.results_text.insert(tk.END, "\n❌ BATCH EXECUTION ERROR\n")
-        self.results_text.insert(tk.END, f"{'='*150}\n")
+        self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
         self.results_text.insert(tk.END, f"Error: {str(error)}\n\n")
         self.results_text.see(tk.END)
         self._clear_results_grid("❌ Batch execution error — see Execution Logs")
@@ -12445,9 +12064,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     ) -> Tuple[bool, str]:
         """Try the details with a throw-away engine (main one untouched).
         Returns (ok, label text): redacted, first non-blank line, cut to 300."""
-        import time as _time
 
-        start = _time.perf_counter()
+        start = time.perf_counter()
         try:
             engine = create_engine(
                 self.get_connection_string(db_type, user, password, host, port, database),
@@ -12458,7 +12076,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     conn.execute(text("SELECT 1 FROM DUAL" if db_type == "Oracle" else "SELECT 1"))
             finally:
                 engine.dispose()
-            elapsed_ms = int((_time.perf_counter() - start) * 1000)
+            elapsed_ms = int((time.perf_counter() - start) * 1000)
             msg = f"✓  ทดสอบเชื่อมต่อสำเร็จ · {db_type} · {elapsed_ms} ms"
             ok = True
         except Exception as error:
@@ -12499,7 +12117,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         titles = tk.Frame(head, bg=CARD)
         titles.pack(side="left", fill="x")
         tk.Label(titles, text="สร้าง Profile ใหม่", bg=CARD, fg=UI["text"],
-                 font=("Segoe UI Semibold", 13)).pack(anchor="w")
+                 font=UI_FONT_TITLE).pack(anchor="w")
         tk.Label(titles, text="บันทึกข้อมูลเชื่อมต่อไว้ใช้ครั้งถัดไป เลือก Profile แล้วกด Connect ได้เลย",
                  bg=CARD, fg=UI["muted"], font=UI_FONT_SM).pack(anchor="w")
 
@@ -14307,7 +13925,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             content.columnconfigure(col, weight=1, uniform="panel")
         content.rowconfigure(1, weight=1)
 
-        _step_font = ("Segoe UI Semibold", 10)
+        _step_font = UI_FONT_SEMI
         tk.Label(content, text="①  เลือกคอลัมน์", bg=CARD, fg=UI["primary"], font=_step_font).grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=(0, 6)
         )
@@ -14340,7 +13958,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             var = tk.StringVar()
             row = tk.Frame(panel, bg="#ffffff")
             row.pack(side="top", fill="x", padx=6, pady=(6, 0))
-            tk.Label(row, text="🔍", bg="#ffffff", fg="#64748B", font=("Segoe UI", 9)).pack(
+            tk.Label(row, text="🔍", bg="#ffffff", fg=UI["muted"], font=UI_FONT_SM).pack(
                 side="left", padx=(0, 4)
             )
             entry = ttk.Entry(row, textvariable=var)
@@ -14419,7 +14037,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Label(content, text="SQL หลัง Reset", bg=CARD, fg=UI["muted"],
                  font=UI_FONT_LABEL).grid(row=2, column=0, columnspan=3, sticky="w", pady=(14, 4))
         sql_preview = scrolledtext.ScrolledText(
-            content, height=5, font=("Consolas", 10), wrap=tk.WORD, bg="#EFF6FF", fg=UI["text"],
+            content, height=5, font=UI_FONT_MONO, wrap=tk.WORD, bg=UI["primary_soft"], fg=UI["text"],
             bd=0, relief="flat", highlightthickness=1, highlightbackground="#BFDBFE",
             padx=10, pady=8,
         )
@@ -14631,7 +14249,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             self._excel_parameter_values.update(new_values)
             write_sql(rendered_sql)
             if self.debug_mode.get():
-                print(f"[Excel Parameter Debug] Reset values; remaining="
+                print("[Excel Parameter Debug] Reset values; remaining="
                       f"{list(self._excel_parameter_values)}")
             values_left = any(
                 self._split_sql_values(sql_values)
@@ -14866,7 +14484,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         parameter_combo.pack(side="left")
 
         # ---- Panel titles ----
-        _step_font = ("Segoe UI Semibold", 10)
+        _step_font = UI_FONT_SEMI
         tk.Label(content, text="①  เลือกคอลัมน์", bg=CARD, fg=UI["primary"], font=_step_font).grid(
             row=1, column=0, sticky="w", padx=(0, 10), pady=(0, 6)
         )
@@ -14924,7 +14542,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             var = tk.StringVar()
             row = tk.Frame(panel, bg="#ffffff")
             row.pack(side="top", fill="x", padx=6, pady=(6, 0))
-            tk.Label(row, text="🔍", bg="#ffffff", fg="#64748B", font=("Segoe UI", 9)).pack(
+            tk.Label(row, text="🔍", bg="#ffffff", fg=UI["muted"], font=UI_FONT_SM).pack(
                 side="left", padx=(0, 4)
             )
             entry = ttk.Entry(row, textvariable=var)
@@ -15024,7 +14642,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Label(content, text="SQL ที่จะได้", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).grid(
             row=3, column=0, columnspan=3, sticky="w", pady=(14, 4))
         sql_preview = scrolledtext.ScrolledText(
-            content, height=5, font=("Consolas", 10), wrap=tk.WORD, bg="#EFF6FF", fg=UI["text"],
+            content, height=5, font=UI_FONT_MONO, wrap=tk.WORD, bg=UI["primary_soft"], fg=UI["text"],
             bd=0, relief="flat", highlightthickness=1, highlightbackground="#BFDBFE", padx=10, pady=8,
         )
         sql_preview.grid(row=4, column=0, columnspan=3, sticky="nsew")

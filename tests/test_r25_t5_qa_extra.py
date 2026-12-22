@@ -134,24 +134,14 @@ class CallSiteTests(unittest.TestCase):
         need = {"format_sql_value": 2, "format_sql_value_list": 2,
                 "render_table_variables": 3, "_format_excel_sql_values": 2}
         bad = []
-        # show_table_data_selection_dialog is never called (dead code): skipped
-        dead = set()
-        for fn in ast.walk(self.tree):
-            if isinstance(fn, ast.FunctionDef) and fn.name == "show_table_data_selection_dialog":
-                dead.update(id(n) for n in ast.walk(fn))
         src = open(SRC_PATH, encoding="utf-8").read()
-        self.assertEqual(len(re.findall(r"show_table_data_selection_dialog\(", src)), 1)
+        self.assertEqual(len(re.findall(r"\bshow_table_data_selection_dialog\b", src)), 0)
         for node in self._calls(set(need)):
-            if id(node) in dead:
-                continue
             f = node.func
             n = f.id if isinstance(f, ast.Name) else f.attr
             ok = len(node.args) >= need[n] or any(k.arg == "db_type" for k in node.keywords)
-            if n == "format_sql_value" and isinstance(f, ast.Name) and node.args and False:
-                ok = True
             if not ok:
                 bad.append((n, node.lineno))
-        # show_table_data_selection_dialog is dead code (never called) - ignored if so
         self.assertEqual(bad, [], f"callers missing db_type: {bad}")
 
 

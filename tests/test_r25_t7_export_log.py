@@ -54,8 +54,12 @@ class ExportControlCharTests(_ExportCase):
              "_export_dataframe": app.pd.DataFrame(columns=["a"])},
         ]
         wb = self.run_export(jobs)
-        self.assertEqual(wb["Data"]["A4"].value, "SELECT a")
-        self.assertEqual(wb["Empty"]["A3"].value, "SELECT a")
+        # R26 Q7: BAD starts with \x0b, which splits the line again
+        self.assertEqual(wb["Data"]["A4"].value, "SELECT")
+        self.assertEqual(wb["Data"]["A5"].value, " a")
+        self.assertEqual(wb["Data"]["A6"].value, "FROM t")
+        self.assertEqual(wb["Empty"]["A3"].value, "SELECT")
+        self.assertEqual(wb["Empty"]["A4"].value, " a")
         self.assert_counts(ok=2)
 
     def test_job_name_with_control_chars(self):
