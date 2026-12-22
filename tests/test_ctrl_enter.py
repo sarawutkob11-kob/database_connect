@@ -78,8 +78,7 @@ class CtrlEnterDisabledTests(unittest.TestCase):
         self.assertNotIsInstance(state, str)
         self.assertFalse(state == "disabled")  # old `== "disabled"` check fails
         stub = make_stub(state, running_job_ids={"job-1"})
-        with mock.patch.object(app, "messagebox") as mb, \
-                mock.patch.object(app, "ui_dialog") as dlg:
+        with mock.patch.object(app, "messagebox") as mb, mock.patch.object(app, "ui_dialog") as dlg:
             result = stub._on_sql_ctrl_enter(object())
         self.assertIsNone(result)
         stub.execute_query.assert_not_called()

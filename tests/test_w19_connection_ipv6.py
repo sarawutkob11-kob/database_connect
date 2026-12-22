@@ -30,9 +30,7 @@ IPV6_HOSTS = (
 
 
 def _url(db_type: str, host: str, port: str) -> str:
-    return app.DatabaseConnectorGUI.get_connection_string(
-        None, db_type, "u", "p", host, port, "d"
-    )
+    return app.DatabaseConnectorGUI.get_connection_string(None, db_type, "u", "p", host, port, "d")
 
 
 def _expected(db_type: str, netloc: str) -> str:

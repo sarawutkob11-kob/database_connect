@@ -21,17 +21,32 @@ import handoff_gui  # noqa: E402
 import handoff_windows  # noqa: E402
 
 CONSTANTS = (
-    "HANDOFF_POLL_MS", "_HANDOFF_MESSAGES", "_HANDOFF_GROUP_OK",
-    "_HANDOFF_SWITCHED", "_HANDOFF_RESTORED", "_HANDOFF_NOT_FOUND_SWITCHED",
-    "_HANDOFF_SWITCH_FAILED", "_HANDOFF_SWITCH_FAILED_CLOSED",
-    "_HANDOFF_SWITCH_FAILED_CLOSE_PENDING", "_HANDOFF_RESTORE_FAILED",
+    "HANDOFF_POLL_MS",
+    "_HANDOFF_MESSAGES",
+    "_HANDOFF_GROUP_OK",
+    "_HANDOFF_SWITCHED",
+    "_HANDOFF_RESTORED",
+    "_HANDOFF_NOT_FOUND_SWITCHED",
+    "_HANDOFF_SWITCH_FAILED",
+    "_HANDOFF_SWITCH_FAILED_CLOSED",
+    "_HANDOFF_SWITCH_FAILED_CLOSE_PENDING",
+    "_HANDOFF_RESTORE_FAILED",
 )
 METHODS = (
-    "start_handoff_listener", "stop_handoff_listener", "_poll_handoff",
-    "_drain_handoff", "_handoff_may_apply", "_handoff_ui_blocked",
-    "_apply_handoff_request", "_handoff_form_snapshot", "_handoff_restore_form",
-    "_handoff_switch_profile", "_handoff_switch_took_effect",
-    "_handoff_restore_profile", "_raise_main_window", "_report_handoff",
+    "start_handoff_listener",
+    "stop_handoff_listener",
+    "_poll_handoff",
+    "_drain_handoff",
+    "_handoff_may_apply",
+    "_handoff_ui_blocked",
+    "_apply_handoff_request",
+    "_handoff_form_snapshot",
+    "_handoff_restore_form",
+    "_handoff_switch_profile",
+    "_handoff_switch_took_effect",
+    "_handoff_restore_profile",
+    "_raise_main_window",
+    "_report_handoff",
     "_handoff_log",
 )
 HOOKS = ("_native_dialog_open", "_handoff_usable_groups")
@@ -51,9 +66,7 @@ class TestAc1Structure(unittest.TestCase):
                 self.assertNotIn(name, main_vars)
 
     def test_main_class_inherits_mixin(self) -> None:
-        self.assertTrue(
-            issubclass(app.DatabaseConnectorGUI, handoff_gui.HandoffGlueMixin)
-        )
+        self.assertTrue(issubclass(app.DatabaseConnectorGUI, handoff_gui.HandoffGlueMixin))
         self.assertIs(app.HandoffGlueMixin, handoff_gui.HandoffGlueMixin)
 
     def test_no_duplicate_non_dunder_names(self) -> None:
@@ -71,10 +84,15 @@ class TestAc1Structure(unittest.TestCase):
                 self.assertFalse(hasattr(handoff_gui.HandoffGlueMixin, name))
 
     def test_mixin_has_nothing_else_public(self) -> None:
-        extra = {
-            n for n in vars(handoff_gui.HandoffGlueMixin)
-            if not (n.startswith("__") and n.endswith("__"))
-        } - set(CONSTANTS) - set(METHODS)
+        extra = (
+            {
+                n
+                for n in vars(handoff_gui.HandoffGlueMixin)
+                if not (n.startswith("__") and n.endswith("__"))
+            }
+            - set(CONSTANTS)
+            - set(METHODS)
+        )
         self.assertEqual(extra, set())
 
 
@@ -151,13 +169,13 @@ class TestAc4BlockedByNativeDialogInSecondCopy(unittest.TestCase):
 
 class TestAc5StandaloneImport(unittest.TestCase):
     def test_import_does_not_load_main_module(self) -> None:
-        code = (
-            "import sys, handoff_gui; "
-            "print('database_connect_gui' in sys.modules)"
-        )
+        code = "import sys, handoff_gui; " "print('database_connect_gui' in sys.modules)"
         result = subprocess.run(
             [sys.executable, "-c", code],
-            cwd=ROOT, capture_output=True, text=True, timeout=60,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "False")

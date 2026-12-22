@@ -97,6 +97,7 @@ class ExportLiteralTextTests(unittest.TestCase):
 
             workbook = load_workbook(export_path, data_only=False)
             try:
+
                 def assert_literal(sheet_name, coordinate, expected):
                     cell = workbook[sheet_name][coordinate]
                     self.assertEqual(cell.data_type, "s", (sheet_name, coordinate))
@@ -111,9 +112,7 @@ class ExportLiteralTextTests(unittest.TestCase):
                 assert_literal("Failed", "C2", "=failed query literal")
 
                 assert_literal("Skipped", "A2", "Skipped")
-                assert_literal(
-                    "Skipped", "B2", "Not a SELECT query - not executed during export"
-                )
+                assert_literal("Skipped", "B2", "Not a SELECT query - not executed during export")
                 assert_literal("Skipped", "C2", "=skipped query literal")
             finally:
                 workbook.close()

@@ -80,16 +80,22 @@ def initial_groups():
 
 def import_payload(scenario):
     if scenario == "noclash":
-        return {"type": "script_groups", "groups": [
-            {"name": "New1", "scripts": [{"query": "NEW1", "params": {"a": [1]}}]},
-            {"name": "New2", "scripts": [{"query": "NEW2"}]},
-        ]}
+        return {
+            "type": "script_groups",
+            "groups": [
+                {"name": "New1", "scripts": [{"query": "NEW1", "params": {"a": [1]}}]},
+                {"name": "New2", "scripts": [{"query": "NEW2"}]},
+            ],
+        }
     # clash on G1 (case-insensitive) and G2 of profile P1
-    return {"type": "script_groups", "groups": [
-        {"name": "g1", "scripts": [{"query": "IMPORTED1"}]},
-        {"name": "G2", "scripts": [{"query": "IMPORTED2"}]},
-        {"name": "Fresh", "scripts": [{"query": "IMPORTED3"}]},
-    ]}
+    return {
+        "type": "script_groups",
+        "groups": [
+            {"name": "g1", "scripts": [{"query": "IMPORTED1"}]},
+            {"name": "G2", "scripts": [{"query": "IMPORTED2"}]},
+            {"name": "Fresh", "scripts": [{"query": "IMPORTED3"}]},
+        ],
+    }
 
 
 class R6Base(unittest.TestCase):
@@ -112,8 +118,9 @@ class R6Base(unittest.TestCase):
 
         # existing file on disk (different from memory on purpose)
         with open(self.sg_path, "w", encoding="utf-8") as fh:
-            json.dump({"version": 1, "groups": [{"name": "OnDisk", "profile": "P1",
-                                                 "scripts": []}]}, fh)
+            json.dump(
+                {"version": 1, "groups": [{"name": "OnDisk", "profile": "P1", "scripts": []}]}, fh
+            )
         self.disk_before = self.read_bytes(self.sg_path)
 
         p_mb = mock.patch.object(app, "messagebox")
@@ -141,8 +148,7 @@ class R6Base(unittest.TestCase):
             json.dump(data, fh)
 
     def logged_text(self):
-        return "".join(str(a) for c in self.stub.results_text.insert.call_args_list
-                       for a in c.args)
+        return "".join(str(a) for c in self.stub.results_text.insert.call_args_list for a in c.args)
 
     def assert_disk_unchanged(self):
         self.assertEqual(self.read_bytes(self.sg_path), self.disk_before)
@@ -155,8 +161,7 @@ class R6Base(unittest.TestCase):
             return []
         if mode == "write":
             self.stub._script_groups_backup_done = True
-            p = mock.patch.object(app, "write_json_atomic",
-                                  side_effect=OSError("disk locked"))
+            p = mock.patch.object(app, "write_json_atomic", side_effect=OSError("disk locked"))
         elif mode == "backup":
             p = mock.patch("shutil.copy2", side_effect=OSError("backup locked"))
         else:  # pragma: no cover
@@ -177,14 +182,14 @@ class R6Base(unittest.TestCase):
 # ----------------------------------------------------------------------
 class TestSaveReturnsBool(R6Base):
     def test_annotation_is_bool(self):
-        self.assertIs(app.DatabaseConnectorGUI.save_script_groups.__annotations__.get("return"),
-                      bool)
+        self.assertIs(
+            app.DatabaseConnectorGUI.save_script_groups.__annotations__.get("return"), bool
+        )
 
     # R6-AC-1
     def test_blocked_returns_false(self):
         self.stub._script_groups_save_blocked = True
-        with mock.patch.object(app, "write_json_atomic") as w, \
-                mock.patch("shutil.copy2") as cp:
+        with mock.patch.object(app, "write_json_atomic") as w, mock.patch("shutil.copy2") as cp:
             result = self.stub.save_script_groups()
         self.assertIs(result, False)
         self.assertIsInstance(result, bool)
@@ -205,13 +210,13 @@ class TestSaveReturnsBool(R6Base):
     # R6-AC-2
     def test_write_oserror_returns_false(self):
         self.stub._script_groups_backup_done = True
-        with mock.patch.object(app, "write_json_atomic",
-                               side_effect=OSError("disk locked")) as w:
+        with mock.patch.object(app, "write_json_atomic", side_effect=OSError("disk locked")) as w:
             result = self.stub.save_script_groups()
         self.assertIs(result, False)
         w.assert_called_once()
         self.mb.showerror.assert_called_once_with(
-            "Script Groups", "Cannot save script_groups.json:\ndisk locked")
+            "Script Groups", "Cannot save script_groups.json:\ndisk locked"
+        )
         self.assert_disk_unchanged()
 
     def test_real_write_failure_returns_false(self):
@@ -221,18 +226,21 @@ class TestSaveReturnsBool(R6Base):
             result = self.stub.save_script_groups()
         self.assertIs(result, False)
         self.mb.showerror.assert_called_once()
-        self.assertTrue(self.mb.showerror.call_args.args[1].startswith(
-            "Cannot save script_groups.json:\n"))
+        self.assertTrue(
+            self.mb.showerror.call_args.args[1].startswith("Cannot save script_groups.json:\n")
+        )
         self.assertEqual(self.read_bytes(self.sg_path), self.disk_before)
 
     def test_backup_copy_failure_returns_false(self):
-        with mock.patch("shutil.copy2", side_effect=OSError("backup locked")), \
-                mock.patch.object(app, "write_json_atomic") as w:
+        with mock.patch("shutil.copy2", side_effect=OSError("backup locked")), mock.patch.object(
+            app, "write_json_atomic"
+        ) as w:
             result = self.stub.save_script_groups()
         self.assertIs(result, False)
         w.assert_not_called()
         self.mb.showerror.assert_called_once_with(
-            "Script Groups", "Cannot save script_groups.json:\nbackup locked")
+            "Script Groups", "Cannot save script_groups.json:\nbackup locked"
+        )
         self.assert_disk_unchanged()
         self.assertFalse(getattr(self.stub, "_script_groups_backup_done", False))
 
@@ -241,7 +249,8 @@ class TestSaveReturnsBool(R6Base):
         result = self.stub.save_script_groups()
         self.assertIs(result, False)
         self.mb.showerror.assert_called_once_with(
-            "Script Groups", "Cannot save script_groups.json:\nbk")
+            "Script Groups", "Cannot save script_groups.json:\nbk"
+        )
         self.assert_disk_unchanged()
 
     def test_non_oserror_also_false(self):
@@ -261,9 +270,10 @@ class TestSaveReturnsBool(R6Base):
         self.assertEqual(set(data), {"version", "groups"})
         expected = copy.deepcopy(self.sg_before)
         for g in expected:
-            g["scripts"] = [{k: v for k, v in s.items()
-                             if not k.startswith("_") and k != "run_index"}
-                            for s in g["scripts"]]
+            g["scripts"] = [
+                {k: v for k, v in s.items() if not k.startswith("_") and k != "run_index"}
+                for s in g["scripts"]
+            ]
         self.assertEqual(data["groups"], expected)
         # memory is not stripped
         self.assertEqual(self.stub.script_groups, self.sg_before)
@@ -305,14 +315,14 @@ class TestImportRollback(R6Base):
 
     def assert_rolled_back(self, result, save_spy):
         self.assertIsNone(result)
-        self.assertIs(self.stub.script_groups, self.sg_ref)          # R6-AC-10
-        self.assertEqual(self.stub.script_groups, self.sg_before)    # R6-AC-4..7
+        self.assertIs(self.stub.script_groups, self.sg_ref)  # R6-AC-10
+        self.assertEqual(self.stub.script_groups, self.sg_before)  # R6-AC-4..7
         save_spy.assert_called_once_with()
-        self.assertNotIn(IMPORTED_MARK, self.logged_text())          # R6-AC-8
+        self.assertNotIn(IMPORTED_MARK, self.logged_text())  # R6-AC-8
         self.stub.results_text.insert.assert_not_called()
         self.stub.results_text.see.assert_not_called()
         self.mb.showinfo.assert_not_called()
-        self.mb.showerror.assert_called_once()                       # only the save error
+        self.mb.showerror.assert_called_once()  # only the save error
         self.assertEqual(self.mb.showerror.call_args.args[0], "Script Groups")
         self.assert_disk_unchanged()
 
@@ -324,8 +334,7 @@ class TestImportRollback(R6Base):
                     result, spy = self.run_failure(mode, scenario)
                     self.assert_rolled_back(result, spy)
                     names = [g["name"] for g in self.stub.script_groups]
-                    for leftover in ("New1", "New2", "Fresh", "g1", "G1 (2)", "g1 (2)",
-                                     "G2 (2)"):
+                    for leftover in ("New1", "New2", "Fresh", "g1", "G1 (2)", "g1 (2)", "G2 (2)"):
                         self.assertNotIn(leftover, names)
 
     # R6-AC-4
@@ -340,7 +349,8 @@ class TestImportRollback(R6Base):
         result, spy = self.run_failure("write", "noclash")
         self.assert_rolled_back(result, spy)
         self.mb.showerror.assert_called_once_with(
-            "Script Groups", "Cannot save script_groups.json:\ndisk locked")
+            "Script Groups", "Cannot save script_groups.json:\ndisk locked"
+        )
 
     # R6-AC-6
     def test_yes_replaced_groups_restored_in_place(self):
@@ -350,8 +360,10 @@ class TestImportRollback(R6Base):
                 old_g1 = self.sg_ref[0]
                 result, spy = self.run_failure(mode, "yes")
                 self.assert_rolled_back(result, spy)
-                self.assertEqual([(g["name"], g["profile"]) for g in self.stub.script_groups],
-                                 [("G1", "P1"), ("Shared", "P2"), ("G2", "P1"), ("G1", "P2")])
+                self.assertEqual(
+                    [(g["name"], g["profile"]) for g in self.stub.script_groups],
+                    [("G1", "P1"), ("Shared", "P2"), ("G2", "P1"), ("G1", "P2")],
+                )
                 self.assertEqual(self.stub.script_groups[0], old_g1)
                 queries = [s["query"] for g in self.stub.script_groups for s in g["scripts"]]
                 self.assertFalse([q for q in queries if q.startswith("IMPORTED")])
@@ -386,8 +398,7 @@ class TestImportRollback(R6Base):
                     result, spy = self.run_failure(mode, scenario, via_sidebar=True)
                     self.assert_rolled_back(result, spy)
                     self.fd.askopenfilename.assert_called_once()
-                    self.assertIs(self.fd.askopenfilename.call_args.kwargs["parent"],
-                                  self.parent)
+                    self.assertIs(self.fd.askopenfilename.call_args.kwargs["parent"], self.parent)
 
     # R6-AC-9
     def test_refresh_once_with_none_after_rollback(self):
@@ -398,8 +409,13 @@ class TestImportRollback(R6Base):
                     seen = []
 
                     def cb(name):
-                        seen.append((name, self.stub.script_groups is self.sg_ref,
-                                     copy.deepcopy(self.stub.script_groups)))
+                        seen.append(
+                            (
+                                name,
+                                self.stub.script_groups is self.sg_ref,
+                                copy.deepcopy(self.stub.script_groups),
+                            )
+                        )
 
                     callback = mock.Mock(side_effect=cb)
                     self.stub._script_groups_refresh = callback
@@ -424,7 +440,8 @@ class TestImportRollback(R6Base):
 
         self.stub.save_script_groups = save
         self.stub._refresh_script_groups_window = lambda name=None: order.append(
-            ("refresh", name, copy.deepcopy(self.stub.script_groups)))
+            ("refresh", name, copy.deepcopy(self.stub.script_groups))
+        )
         self.assertIsNone(self.stub.import_script_groups(self.parent))
         self.assertEqual(order, ["save", ("refresh", None, self.sg_before)])
 
@@ -460,8 +477,7 @@ class TestImportRollback(R6Base):
         self.assertEqual(self.stub.import_script_groups(self.parent), "New2")
         self.assertIs(self.stub.script_groups, self.sg_ref)
         on_disk = self.read_json(self.sg_path)["groups"]
-        self.assertEqual([g["name"] for g in on_disk],
-                         ["G1", "Shared", "G2", "G1", "New1", "New2"])
+        self.assertEqual([g["name"] for g in on_disk], ["G1", "Shared", "G2", "G1", "New1", "New2"])
 
     def test_empty_initial_list_rollback(self):
         self.stub.script_groups[:] = []
@@ -506,30 +522,36 @@ class TestImportSuccessUnchanged(R6Base):
         self.mb.showerror.assert_not_called()
         self.assertIs(self.stub.script_groups, self.sg_ref)
         on_disk = self.read_json(self.sg_path)
-        self.assertEqual([g["name"] for g in on_disk["groups"]],
-                         [g["name"] for g in self.stub.script_groups])
+        self.assertEqual(
+            [g["name"] for g in on_disk["groups"]], [g["name"] for g in self.stub.script_groups]
+        )
         self.assertNotEqual(self.read_bytes(self.sg_path), self.disk_before)
 
     def test_noclash(self):
         result, order = self.run_ok("noclash")
         self.assert_common(result, order, "New2", 2)
-        self.assertEqual([g["name"] for g in self.stub.script_groups],
-                         ["G1", "Shared", "G2", "G1", "New1", "New2"])
+        self.assertEqual(
+            [g["name"] for g in self.stub.script_groups],
+            ["G1", "Shared", "G2", "G1", "New1", "New2"],
+        )
         self.assertEqual(self.stub.script_groups[:4], self.sg_before)
 
     def test_yes_replace(self):
         result, order = self.run_ok("yes")
         self.assert_common(result, order, "Fresh", 3)
         pairs = [(g["name"], g["profile"]) for g in self.stub.script_groups]
-        self.assertEqual(pairs, [("Shared", "P2"), ("G1", "P2"), ("g1", "P1"),
-                                 ("G2", "P1"), ("Fresh", "P1")])
+        self.assertEqual(
+            pairs, [("Shared", "P2"), ("G1", "P2"), ("g1", "P1"), ("G2", "P1"), ("Fresh", "P1")]
+        )
         self.assertEqual(self.stub.script_groups[2]["scripts"], [{"query": "IMPORTED1"}])
 
     def test_no_keep_both(self):
         result, order = self.run_ok("no")
         self.assert_common(result, order, "Fresh", 3)
-        self.assertEqual([g["name"] for g in self.stub.script_groups],
-                         ["G1", "Shared", "G2", "G1", "g1 (2)", "G2 (2)", "Fresh"])
+        self.assertEqual(
+            [g["name"] for g in self.stub.script_groups],
+            ["G1", "Shared", "G2", "G1", "g1 (2)", "G2 (2)", "Fresh"],
+        )
         self.assertEqual(self.stub.script_groups[:4], self.sg_before)
 
     def test_sidebar_success_returns_last_name(self):

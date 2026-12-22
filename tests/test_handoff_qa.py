@@ -33,7 +33,7 @@ import test_handoff_e2e as e2e  # noqa: E402
 
 payload, PROFILE = e2e.payload, e2e.PROFILE
 
-BTN_REMOVE = "\U0001F5D1 Remove"
+BTN_REMOVE = "\U0001f5d1 Remove"
 LOG_LINE = re.compile(r"^🔗 Planning Progress handoff \[[A-Za-z0-9_-]{1,64}|-\] [a-z_]+: ")
 
 
@@ -49,8 +49,11 @@ class _Base(e2e.HandoffEndToEndTests):
         return super().send(data)
 
     def button(self, text):
-        found = [w for w in self._walk(self.gui._script_groups_window)
-                 if isinstance(w, app.ttk.Button) and w.cget("text") == text]
+        found = [
+            w
+            for w in self._walk(self.gui._script_groups_window)
+            if isinstance(w, app.ttk.Button) and w.cget("text") == text
+        ]
         self.assertEqual(len(found), 1)
         return found[0]
 
@@ -82,8 +85,9 @@ class ModalDialogTests(_Base):
         self.button(BTN_REMOVE).invoke()
         self.root.update()
         self.assertEqual(len(replies), 1)
-        self.assertEqual(replies[0]["status"], "busy",
-                         "handoff applied while a native messagebox was open")
+        self.assertEqual(
+            replies[0]["status"], "busy", "handoff applied while a native messagebox was open"
+        )
         self.assertEqual(self.selection(), before)
         self.assert_nothing_ran()
 
@@ -93,13 +97,15 @@ class ModalDialogTests(_Base):
         before = self.selection()
         replies = []
         self.gui.engine = None
-        app.messagebox.showerror.side_effect = (
-            lambda *_a, **_kw: self.send_during_modal(replies, script_name="FAKE_OTHER_1"))
+        app.messagebox.showerror.side_effect = lambda *_a, **_kw: self.send_during_modal(
+            replies, script_name="FAKE_OTHER_1"
+        )
         self.button("▶  Run Script").invoke()
         self.root.update()
         self.assertEqual(len(replies), 1)
-        self.assertEqual(replies[0]["status"], "busy",
-                         "handoff applied while a native messagebox was open")
+        self.assertEqual(
+            replies[0]["status"], "busy", "handoff applied while a native messagebox was open"
+        )
         self.assertEqual(self.selection(), before)
         self.assert_nothing_ran()
 
@@ -118,9 +124,16 @@ class ModalDialogTests(_Base):
                     widget.destroy()
 
         self.root.after(150, probe)
-        result = app.ui_dialog(self.root, "Confirm Data Change", "h", "s",
-                               buttons=(("No", False, "secondary"), ("Yes", True, "danger")),
-                               cancel_value=False, focus_value=False, message="m")
+        result = app.ui_dialog(
+            self.root,
+            "Confirm Data Change",
+            "h",
+            "s",
+            buttons=(("No", False, "secondary"), ("Yes", True, "danger")),
+            cancel_value=False,
+            focus_value=False,
+            message="m",
+        )
         self.assertFalse(result)
         self.assertTrue(seen["blocked"])
         self.assertIs(seen["status"], HandoffStatus.BUSY)
@@ -141,8 +154,9 @@ class RunAfterHandoffTests(_Base):
         self.spies["run_job"].assert_called_once()
         job = self.spies["run_job"].call_args.args[1]
         self.assertEqual((job["name"], job["profile"]), ("FAKE_OTHER_1", PROFILE))
-        self.assertEqual(self.spies["run_job"].call_args.kwargs,
-                         {"log_sql": False, "action": "Run Script"})
+        self.assertEqual(
+            self.spies["run_job"].call_args.kwargs, {"log_sql": False, "action": "Run Script"}
+        )
         self.spies["run_selected_job"].assert_not_called()
         for name in ("on_profile_selected", "load_profile_data", "connect_database"):
             self.spies[name].assert_not_called()
@@ -175,8 +189,15 @@ class BurstTests(unittest.TestCase):
         lock = threading.Lock()
 
         def client(i):
-            body = json.dumps({"version": 1, "request_id": f"b-{i}", "profile_name": "P",
-                               "group_name": "G", "script_name": "S"}).encode()
+            body = json.dumps(
+                {
+                    "version": 1,
+                    "request_id": f"b-{i}",
+                    "profile_name": "P",
+                    "group_name": "G",
+                    "script_name": "S",
+                }
+            ).encode()
             reply = json.loads(dispatcher.handle_message(body))
             with lock:
                 replies.append(reply)
@@ -189,8 +210,10 @@ class BurstTests(unittest.TestCase):
             t.join(5)
         self.assertEqual(len(replies), hw.QUEUE_CAPACITY + 8)
         self.assertTrue(all(r["status"] == "busy" for r in replies))
-        self.assertEqual(sorted(r["request_id"] for r in replies),
-                         sorted(f"b-{i}" for i in range(hw.QUEUE_CAPACITY + 8)))
+        self.assertEqual(
+            sorted(r["request_id"] for r in replies),
+            sorted(f"b-{i}" for i in range(hw.QUEUE_CAPACITY + 8)),
+        )
         self.assertIsNone(dispatcher.next_request())  # nothing applied later
         notices = dispatcher.drain_notices()
         self.assertEqual(len(notices), hw.QUEUE_CAPACITY + 8)
@@ -212,8 +235,15 @@ class BurstTests(unittest.TestCase):
         replies, lock = [], threading.Lock()
 
         def client(i):
-            body = json.dumps({"version": 1, "request_id": f"c-{i}", "profile_name": "P",
-                               "group_name": "G", "script_name": "S"}).encode()
+            body = json.dumps(
+                {
+                    "version": 1,
+                    "request_id": f"c-{i}",
+                    "profile_name": "P",
+                    "group_name": "G",
+                    "script_name": "S",
+                }
+            ).encode()
             reply = json.loads(dispatcher.handle_message(body))
             with lock:
                 replies.append(reply)
@@ -266,19 +296,24 @@ class RaiseAndLifecycleTests(unittest.TestCase):
         fake_app = mock.Mock()
         root = mock.Mock()
         root.mainloop.side_effect = RuntimeError("boom")
-        with mock.patch.object(app, "_acquire_single_instance", return_value=True), \
-                mock.patch.object(app.tk, "Tk", return_value=root), \
-                mock.patch.object(app, "DatabaseConnectorGUI", return_value=fake_app):
+        with mock.patch.object(
+            app, "_acquire_single_instance", return_value=True
+        ), mock.patch.object(app.tk, "Tk", return_value=root), mock.patch.object(
+            app, "DatabaseConnectorGUI", return_value=fake_app
+        ):
             with self.assertRaises(RuntimeError):
                 app.main()
         fake_app.start_handoff_listener.assert_called_once_with()
         fake_app.stop_handoff_listener.assert_called_once_with()
 
     def test_second_instance_creates_no_gui_and_no_listener(self):
-        with mock.patch.object(app, "_acquire_single_instance", return_value=False), \
-                mock.patch.object(app, "_focus_existing_window"), \
-                mock.patch.object(app, "DatabaseConnectorGUI") as gui_cls, \
-                mock.patch.object(app.handoff_windows, "HandoffPipeServer") as server_cls:
+        with mock.patch.object(
+            app, "_acquire_single_instance", return_value=False
+        ), mock.patch.object(app, "_focus_existing_window"), mock.patch.object(
+            app, "DatabaseConnectorGUI"
+        ) as gui_cls, mock.patch.object(
+            app.handoff_windows, "HandoffPipeServer"
+        ) as server_cls:
             app.main()
         gui_cls.assert_not_called()
         server_cls.assert_not_called()
@@ -294,11 +329,11 @@ class RealPipeStallTests(unittest.TestCase):
         gc.collect()
         self.api = hw.WinPipeApi()
         sid = self.api.current_user_sid()
-        self.name = (hw.pipe_name(sid, self.api.current_session_id())
-                     + "_qa_" + secrets.token_hex(4))
+        self.name = hw.pipe_name(sid, self.api.current_session_id()) + "_qa_" + secrets.token_hex(4)
         self.dispatcher = hw.HandoffDispatcher(reply_timeout=0.5)
-        self.server = hw.HandoffPipeServer(self.api, self.name, hw.pipe_sddl(sid),
-                                           self.dispatcher.handle_message, io_timeout=0.5)
+        self.server = hw.HandoffPipeServer(
+            self.api, self.name, hw.pipe_sddl(sid), self.dispatcher.handle_message, io_timeout=0.5
+        )
         self.assertEqual(self.server.start(), 0)
         self.addCleanup(self.server.stop)
         self.stop_main = threading.Event()
@@ -313,8 +348,15 @@ class RealPipeStallTests(unittest.TestCase):
             time.sleep(0.01)
 
     def body(self, rid="q-1"):
-        return json.dumps({"version": 1, "request_id": rid, "profile_name": "P",
-                           "group_name": "G", "script_name": "S"}).encode()
+        return json.dumps(
+            {
+                "version": 1,
+                "request_id": rid,
+                "profile_name": "P",
+                "group_name": "G",
+                "script_name": "S",
+            }
+        ).encode()
 
     def test_close_while_client_connected_but_silent(self):
         handle, error = self.api.open_client(self.name)
@@ -344,8 +386,9 @@ class RealPipeStallTests(unittest.TestCase):
     def test_stalled_client_does_not_block_next_client(self):
         handle, _ = self.api.open_client(self.name)
         try:
-            reply = json.loads(hw.send_handoff_request(self.api, self.name,
-                                                       self.body("q-next"), timeout=5))
+            reply = json.loads(
+                hw.send_handoff_request(self.api, self.name, self.body("q-next"), timeout=5)
+            )
             self.assertEqual(reply, {"request_id": "q-next", "status": "ok"})
         finally:
             self.api.close(handle)
@@ -355,8 +398,7 @@ class RealPipeStallTests(unittest.TestCase):
 
         def client(i):
             try:
-                data = hw.send_handoff_request(self.api, self.name, self.body(f"p-{i}"),
-                                               timeout=10)
+                data = hw.send_handoff_request(self.api, self.name, self.body(f"p-{i}"), timeout=10)
                 with lock:
                     replies.append(json.loads(data))
             except OSError as exc:
@@ -369,10 +411,10 @@ class RealPipeStallTests(unittest.TestCase):
         for t in threads:
             t.join(15)
         self.assertEqual(errors, [])
-        self.assertEqual(sorted(r["request_id"] for r in replies),
-                         sorted(f"p-{i}" for i in range(8)))
+        self.assertEqual(
+            sorted(r["request_id"] for r in replies), sorted(f"p-{i}" for i in range(8))
+        )
         self.assertTrue(all(r["status"] == "ok" for r in replies))
-
 
 
 # ===================================================== native dialog guard (T4 fix)
@@ -428,13 +470,23 @@ class NativeDialogGuardExtraTests(unittest.TestCase):
     def test_real_tkinter_modules_are_guarded_after_gui_init(self):
         import tkinter.filedialog as real_fd
         import tkinter.messagebox as real_mb
-        with mock.patch.object(app, "messagebox", real_mb), \
-                mock.patch.object(app, "filedialog", real_fd):
+
+        with mock.patch.object(app, "messagebox", real_mb), mock.patch.object(
+            app, "filedialog", real_fd
+        ):
             app._install_native_dialog_guard()
             self.assertIsInstance(app.messagebox, app._NativeDialogGuard)
             self.assertIsInstance(app.filedialog, app._NativeDialogGuard)
-            for name in ("showinfo", "showwarning", "showerror", "askyesno",
-                         "askokcancel", "askyesnocancel", "askretrycancel", "askquestion"):
+            for name in (
+                "showinfo",
+                "showwarning",
+                "showerror",
+                "askyesno",
+                "askokcancel",
+                "askyesnocancel",
+                "askretrycancel",
+                "askquestion",
+            ):
                 self.assertIsInstance(getattr(app.messagebox, name), app._GuardedDialogCall)
             for name in ("askopenfilename", "asksaveasfilename", "askdirectory"):
                 self.assertIsInstance(getattr(app.filedialog, name), app._GuardedDialogCall)
@@ -454,11 +506,13 @@ class RealNativeDialogPipeTests(_Base):
         gc.collect()
         self.api = hw.WinPipeApi()
         sid = self.api.current_user_sid()
-        self.pipe = (hw.pipe_name(sid, self.api.current_session_id())
-                     + "_qa_dialog_" + secrets.token_hex(4))
+        self.pipe = (
+            hw.pipe_name(sid, self.api.current_session_id()) + "_qa_dialog_" + secrets.token_hex(4)
+        )
         self.gui._handoff_dispatcher = hw.HandoffDispatcher()
-        server = hw.HandoffPipeServer(self.api, self.pipe, hw.pipe_sddl(sid),
-                                      self.gui._handoff_dispatcher.handle_message)
+        server = hw.HandoffPipeServer(
+            self.api, self.pipe, hw.pipe_sddl(sid), self.gui._handoff_dispatcher.handle_message
+        )
         self.assertEqual(server.start(), 0)
         self.addCleanup(server.stop)
         self.gui._handoff_server = server  # private pipe, never the contract name
@@ -468,8 +522,9 @@ class RealNativeDialogPipeTests(_Base):
         body = payload(request_id="req-native", script_name="FAKE_OTHER_2")
         try:
             time.sleep(0.3)  # dialog is up
-            replies.append(json.loads(hw.send_handoff_request(self.api, self.pipe, body,
-                                                              timeout=6)))
+            replies.append(
+                json.loads(hw.send_handoff_request(self.api, self.pipe, body, timeout=6))
+            )
         except OSError as exc:
             replies.append({"error": exc.args[0]})
         finally:
@@ -494,8 +549,9 @@ class RealNativeDialogPipeTests(_Base):
 
         self.gui._apply_handoff_request = spy
         self.addCleanup(vars(self.gui).pop, "_apply_handoff_request", None)
-        closer = threading.Thread(target=self._client_then_close,
-                                  args=(replies, self.TITLE), daemon=True)
+        closer = threading.Thread(
+            target=self._client_then_close, args=(replies, self.TITLE), daemon=True
+        )
         self.root.after(0, self.gui._poll_handoff)  # the real poll keeps running
         closer.start()
         show(self.TITLE, "probe", parent=self.root)  # blocks until WM_CLOSE
@@ -512,20 +568,32 @@ class RealNativeDialogPipeTests(_Base):
 
     def test_guarded_messagebox_blocks_real_pipe_handoff(self):
         import tkinter.messagebox as real_mb
+
         self._run_with_dialog(app._GuardedDialogCall(real_mb.showinfo))
 
     def test_unguarded_native_box_detected_by_winapi_fallback(self):
         import tkinter.messagebox as real_mb
+
         self._run_with_dialog(real_mb.showinfo)  # depth stays 0: EnumThreadWindows path
 
     def test_after_dialog_closes_handoff_works_again(self):
         import tkinter.messagebox as real_mb
+
         self._run_with_dialog(real_mb.showinfo)
         reply = []
-        worker = threading.Thread(target=lambda: reply.append(json.loads(
-            hw.send_handoff_request(self.api, self.pipe,
-                                    payload(request_id="req-after", script_name="FAKE_OTHER_2"),
-                                    timeout=6))), daemon=True)
+        worker = threading.Thread(
+            target=lambda: reply.append(
+                json.loads(
+                    hw.send_handoff_request(
+                        self.api,
+                        self.pipe,
+                        payload(request_id="req-after", script_name="FAKE_OTHER_2"),
+                        timeout=6,
+                    )
+                )
+            ),
+            daemon=True,
+        )
         worker.start()
         deadline = time.monotonic() + 6
         while worker.is_alive() and time.monotonic() < deadline:

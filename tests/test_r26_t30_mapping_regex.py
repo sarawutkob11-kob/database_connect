@@ -3,6 +3,7 @@
 The function is a closure inside show_enhanced_table_data_selection_dialog, so
 its source is extracted with ast and executed against stubs (no Tk, no real data).
 """
+
 import ast
 import os
 import re
@@ -122,9 +123,7 @@ class MappingNormalValues(unittest.TestCase):
     def test_bare_column_appended(self):
         for db in DB_TYPES:
             self.assertEqual(run_mapping("where col", ["abc"], db), "where col = 'abc'")
-            self.assertEqual(
-                run_mapping("where col", ["a", "b"], db), "where col in ('a', 'b')"
-            )
+            self.assertEqual(run_mapping("where col", ["a", "b"], db), "where col in ('a', 'b')")
 
     def test_no_match_inserts(self):
         self.assertEqual(run_mapping("select 1", ["abc"]), "select 1col = 'abc' ")
@@ -135,9 +134,7 @@ class MappingSpecialValues(unittest.TestCase):
     @unittest.expectedFailure
     def test_backslash_cond_branch(self):
         for db in ("Oracle", "PostgreSQL", "SQL Server"):
-            self.assertEqual(
-                run_mapping("where col = 'x'", ["a\\b"], db), "where col = 'a\\b'"
-            )
+            self.assertEqual(run_mapping("where col = 'x'", ["a\\b"], db), "where col = 'a\\b'")
 
     # T30: remove expectedFailure after fix
     @unittest.expectedFailure

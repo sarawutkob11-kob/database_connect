@@ -47,9 +47,7 @@ class ExcelDbValuePre1900Tests(unittest.TestCase):
         self.assertEqual(
             self.assert_text(dt.datetime(1850, 6, 1, 12, 0)), "1850-06-01 12:00:00.000"
         )
-        self.assertEqual(
-            self.assert_text(pd.Timestamp("1800-01-01")), "1800-01-01 00:00:00.000"
-        )
+        self.assertEqual(self.assert_text(pd.Timestamp("1800-01-01")), "1800-01-01 00:00:00.000")
 
     def test_other_early_values(self):
         for value in (
@@ -240,9 +238,7 @@ class ExportPre1900Tests(_ExportCase):
     def test_ac11_date_column_first_row_text_second_row_date(self):
         for read in (False, True):
             with self.subTest(read=read):
-                frame = pd.DataFrame(
-                    {"D": [dt.date(1899, 12, 31), dt.date(1900, 1, 1)]}
-                )
+                frame = pd.DataFrame({"D": [dt.date(1899, 12, 31), dt.date(1900, 1, 1)]})
                 ws = self.run_export(frame, read=read)
                 self.assertEqual(ws["A1"].value, "D")
                 self.assert_text_cell(ws["A2"], dt.date(1899, 12, 31))
@@ -271,8 +267,12 @@ class ExportPre1900Tests(_ExportCase):
     def test_tz_datetime64_column_mixed_before_and_after_1900(self):
         series = pd.Series(
             pd.to_datetime(
-                ["1800-01-01 08:00:00", "1899-12-31 23:00:00", "1900-01-01 00:30:00",
-                 "2026-03-04 05:06:07"]
+                [
+                    "1800-01-01 08:00:00",
+                    "1899-12-31 23:00:00",
+                    "1900-01-01 00:30:00",
+                    "2026-03-04 05:06:07",
+                ]
             )
         ).dt.tz_localize("Asia/Bangkok")
         self.assertIsInstance(series.dtype, pd.DatetimeTZDtype)
@@ -292,17 +292,17 @@ class ExportPre1900Tests(_ExportCase):
 
     def test_object_column_with_pre1900_datetime_and_nat(self):
         frame = pd.DataFrame(
-            {"X": pd.Series(
-                [dt.datetime(1899, 6, 1, 1, 2, 3), None, dt.datetime(2001, 2, 3, 4, 5, 6)],
-                dtype=object,
-            )}
+            {
+                "X": pd.Series(
+                    [dt.datetime(1899, 6, 1, 1, 2, 3), None, dt.datetime(2001, 2, 3, 4, 5, 6)],
+                    dtype=object,
+                )
+            }
         )
         ws = self.run_export(frame)
         self.assert_text_cell(ws["A2"], dt.datetime(1899, 6, 1, 1, 2, 3))
         self.assertEqual(ws["A3"].value, app.DB_NULL_TEXT)
-        self.assert_date_cell(
-            ws["A4"], dt.datetime(2001, 2, 3, 4, 5, 6), "yyyy-mm-dd hh:mm:ss.000"
-        )
+        self.assert_date_cell(ws["A4"], dt.datetime(2001, 2, 3, 4, 5, 6), "yyyy-mm-dd hh:mm:ss.000")
 
     def test_all_pre1900_date_column(self):
         values = [dt.date(1, 1, 1), dt.date(1066, 10, 14), dt.date(1899, 12, 31)]

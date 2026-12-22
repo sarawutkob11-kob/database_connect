@@ -31,8 +31,9 @@ class _TclObjLike:
 
 
 class FakeWidget:
-    def __init__(self, name: str, state="normal", *, alive=True, tcl_error=False,
-                 tcl_obj=False, text="") -> None:
+    def __init__(
+        self, name: str, state="normal", *, alive=True, tcl_error=False, tcl_obj=False, text=""
+    ) -> None:
         self.name = name
         self.state = state
         self.alive = alive
@@ -92,13 +93,23 @@ def make_stub(*, engine=True, n_job_buttons=2):
 
 
 def fixed_widgets(stub):
-    return [stub.connect_btn, stub.profile_combo, stub.execute_btn, stub.inspect_btn,
-            stub.run_all_btn, stub.export_excel_btn]
+    return [
+        stub.connect_btn,
+        stub.profile_combo,
+        stub.execute_btn,
+        stub.inspect_btn,
+        stub.run_all_btn,
+        stub.export_excel_btn,
+    ]
 
 
 def all_widgets(stub):
-    return (fixed_widgets(stub) + list(stub._profile_action_buttons)
-            + list(stub._job_run_buttons) + [b for b, _ in getattr(stub, "_run_lock_extra", [])])
+    return (
+        fixed_widgets(stub)
+        + list(stub._profile_action_buttons)
+        + list(stub._job_run_buttons)
+        + [b for b, _ in getattr(stub, "_run_lock_extra", [])]
+    )
 
 
 class ApplyRunLockTests(unittest.TestCase):
@@ -131,8 +142,13 @@ class ApplyRunLockTests(unittest.TestCase):
         stub._apply_run_lock(False)
         self.assertEqual(stub.execute_btn.state, "disabled")
         self.assertEqual(stub.inspect_btn.state, "disabled")
-        for w in (stub.connect_btn, stub.run_all_btn, stub.export_excel_btn,
-                  *stub._profile_action_buttons, *stub._job_run_buttons):
+        for w in (
+            stub.connect_btn,
+            stub.run_all_btn,
+            stub.export_excel_btn,
+            *stub._profile_action_buttons,
+            *stub._job_run_buttons,
+        ):
             self.assertEqual(w.state, "normal", w)
         self.assertEqual(stub.profile_combo.state, "readonly")
 
@@ -396,8 +412,9 @@ class LockPollRobustnessTests(unittest.TestCase):
         for exc in (app.tk.TclError("gone"), RuntimeError("boom"), AttributeError("x")):
             with self.subTest(exc=type(exc).__name__):
                 stub = self._poll_stub()
-                with mock.patch.object(GUI, "_apply_run_lock", side_effect=exc), \
-                        mock.patch("builtins.print"):
+                with mock.patch.object(GUI, "_apply_run_lock", side_effect=exc), mock.patch(
+                    "builtins.print"
+                ):
                     stub._refresh_stop_buttons()  # must not raise
                 stub.root.after.assert_called_once_with(300, stub._refresh_stop_buttons)
 
@@ -405,9 +422,9 @@ class LockPollRobustnessTests(unittest.TestCase):
         for exc in (app.tk.TclError("gone"), ValueError("boom")):
             with self.subTest(exc=type(exc).__name__):
                 stub = self._poll_stub()
-                with mock.patch.object(GUI, "_is_busy", side_effect=exc), \
-                        mock.patch.object(GUI, "_apply_run_lock") as lock, \
-                        mock.patch("builtins.print"):
+                with mock.patch.object(GUI, "_is_busy", side_effect=exc), mock.patch.object(
+                    GUI, "_apply_run_lock"
+                ) as lock, mock.patch("builtins.print"):
                     stub._refresh_stop_buttons()
                 lock.assert_not_called()
                 stub.root.after.assert_called_once_with(300, stub._refresh_stop_buttons)
@@ -431,8 +448,9 @@ class WiringSourceTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "database_connect_gui.py")
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database_connect_gui.py"
+        )
         with open(path, encoding="utf-8") as fh:
             cls.source = fh.read()
 
@@ -446,13 +464,16 @@ class WiringSourceTests(unittest.TestCase):
         )
 
     def test_profile_action_buttons_exclude_export(self):
-        self.assertIn('if _text != "Export":\n                self._profile_action_buttons.append(_b)',
-                      self.source)
+        self.assertIn(
+            'if _text != "Export":\n                self._profile_action_buttons.append(_b)',
+            self.source,
+        )
 
     def test_job_run_buttons_collected(self):
         self.assertIn("self._job_run_buttons = []", self.source)
-        self.assertIn('if kind == "run":\n                    self._job_run_buttons.append(b)',
-                      self.source)
+        self.assertIn(
+            'if kind == "run":\n                    self._job_run_buttons.append(b)', self.source
+        )
 
     def test_script_group_buttons_registered(self):
         self.assertIn("self._register_run_lock_button(btn, group_run_idle_state)", self.source)

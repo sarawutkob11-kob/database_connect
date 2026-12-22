@@ -218,10 +218,7 @@ def make_stub(jobs):
 def run_export(test_case, jobs, row_counts):
     stub = make_stub(jobs)
     writer = _FakeWriter()
-    frames = {
-        id(job): _FakeResultFrame(row_counts[job["name"]], writer)
-        for job in jobs
-    }
+    frames = {id(job): _FakeResultFrame(row_counts[job["name"]], writer) for job in jobs}
 
     def dataframe_factory(values):
         return _FakeFailureFrame(values, writer)
@@ -231,11 +228,15 @@ def run_export(test_case, jobs, row_counts):
     test_case.addCleanup(export_dir.cleanup)
     export_path = os.path.join(export_dir.name, "export.xlsx")
 
-    with mock.patch.object(app.pd, "ExcelWriter", return_value=writer), \
-            mock.patch.object(app.pd, "DataFrame", side_effect=dataframe_factory), \
-            mock.patch.object(app.filedialog, "asksaveasfilename", return_value=export_path), \
-            mock.patch.object(app.threading, "Thread", side_effect=lambda **kwargs: _ImmediateThread(**kwargs)), \
-            mock.patch.object(app, "messagebox") as messagebox:
+    with mock.patch.object(app.pd, "ExcelWriter", return_value=writer), mock.patch.object(
+        app.pd, "DataFrame", side_effect=dataframe_factory
+    ), mock.patch.object(
+        app.filedialog, "asksaveasfilename", return_value=export_path
+    ), mock.patch.object(
+        app.threading, "Thread", side_effect=lambda **kwargs: _ImmediateThread(**kwargs)
+    ), mock.patch.object(
+        app, "messagebox"
+    ) as messagebox:
         with mock.patch.object(
             stub,
             "_reuse_last_run_results",

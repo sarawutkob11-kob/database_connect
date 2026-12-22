@@ -92,14 +92,18 @@ def make_stub(*, selected="Profile B", connected="Profile A", with_info=True):
     stub._block_if_busy = mock.Mock(return_value=False)
 
     engine = mock.Mock(name="engine_A")
-    info = app.ConnectionInfo(
-        profile=connected,
-        db_type="PostgreSQL",
-        user="user",
-        host="localhost",
-        port="5432",
-        database="db",
-    ) if with_info else None
+    info = (
+        app.ConnectionInfo(
+            profile=connected,
+            db_type="PostgreSQL",
+            user="user",
+            host="localhost",
+            port="5432",
+            database="db",
+        )
+        if with_info
+        else None
+    )
     target = app.RunTarget(engine, info)
     stub.engine = engine
     stub._run_target = target
@@ -154,10 +158,13 @@ class ProfileMismatchEntryPointTests(unittest.TestCase):
                 target = stub._run_target
                 selected_before = stub.profile_combo.get()
 
-                with mock.patch.object(app.threading, "Thread") as thread, \
-                        mock.patch.object(app, "messagebox") as messagebox, \
-                        mock.patch.object(app, "filedialog") as filedialog, \
-                        mock.patch.object(app, "ui_dialog") as ui_dialog:
+                with mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(
+                    app, "messagebox"
+                ) as messagebox, mock.patch.object(
+                    app, "filedialog"
+                ) as filedialog, mock.patch.object(
+                    app, "ui_dialog"
+                ) as ui_dialog:
                     entry_calls(stub)[name]()
 
                 self.assertEqual(len(stub.results_text.inserted), 1)
@@ -224,10 +231,13 @@ class ProfileMismatchEntryPointTests(unittest.TestCase):
         ):
             with self.subTest(entry_point=name):
                 stub = make_stub(selected="Profile A", connected="Profile A")
-                with mock.patch.object(app.threading, "Thread") as thread, \
-                        mock.patch.object(app, "messagebox") as messagebox, \
-                        mock.patch.object(app, "filedialog") as filedialog, \
-                        mock.patch.object(app, "ui_dialog"):
+                with mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(
+                    app, "messagebox"
+                ) as messagebox, mock.patch.object(
+                    app, "filedialog"
+                ) as filedialog, mock.patch.object(
+                    app, "ui_dialog"
+                ):
                     filedialog.asksaveasfilename.return_value = ""
                     entry_calls(stub)[name]()
 
@@ -256,8 +266,9 @@ class ProfileMismatchEntryPointTests(unittest.TestCase):
         self.addCleanup(new_engine.dispose)
         stub._track_engine_connections = mock.Mock()
 
-        with mock.patch.object(app, "create_engine", return_value=new_engine), \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(app, "create_engine", return_value=new_engine), mock.patch.object(
+            app, "messagebox"
+        ) as messagebox:
             stub.connect_database()
 
         self.assertIs(stub.engine, new_engine)

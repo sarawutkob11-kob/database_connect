@@ -20,7 +20,17 @@ import zlib as _zlib
 from dataclasses import dataclass
 from enum import Enum
 from typing import (
-    Any, BinaryIO, Callable, Dict, Final, Iterator, List, Mapping, Optional, Sequence, Tuple,
+    Any,
+    BinaryIO,
+    Callable,
+    Dict,
+    Final,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
 )
 from urllib.parse import quote_plus
 import tkinter as tk
@@ -34,6 +44,7 @@ from sqlalchemy import create_engine, inspect, text
 
 # --- Local ---
 from handoff_gui import HandoffGlueMixin
+
 # Used by handoff_gui; kept here so tests can patch app.handoff_windows.
 import handoff_windows  # noqa: F401
 
@@ -143,8 +154,7 @@ _SECRET_PATTERNS = (
     # PWD / password with a quoted value: keep the quotes, mask what is inside
     # (an unclosed quote masks to the end of the line). DB_PASSWORD= / MY_PWD= count.
     re.compile(
-        r"(?i)(?<![a-z0-9])(?:PWD|PASSWORD)\s*=\s*(?P<q>['\"])"
-        r"(?P<secret>(?:(?!(?P=q)).)*)"
+        r"(?i)(?<![a-z0-9])(?:PWD|PASSWORD)\s*=\s*(?P<q>['\"])" r"(?P<secret>(?:(?!(?P=q)).)*)"
     ),
     # ODBC connection string: PWD={...} (with }} escapes) or PWD=value
     re.compile(
@@ -153,8 +163,7 @@ _SECRET_PATTERNS = (
     ),
     # The same, URL-encoded inside odbc_connect=... (= %3D, ; %3B, { %7B, } %7D)
     re.compile(
-        r"(?i)(?:PWD|PASSWORD)%3D"
-        r"(?P<secret>%7B(?:(?!%7D).|%7D%7D)*%7D|.*?(?=%3B|&|\s|['\"]|$))"
+        r"(?i)(?:PWD|PASSWORD)%3D" r"(?P<secret>%7B(?:(?!%7D).|%7D%7D)*%7D|.*?(?=%3B|&|\s|['\"]|$))"
     ),
     # URL userinfo: scheme://user:password@host (no "/" in the password:
     # the app quote_plus-es it, and http://host:8080/a@b is not userinfo)
@@ -166,7 +175,7 @@ def _mask_secret(match: "re.Match[str]") -> str:
     """The whole match with only its `secret` group replaced by ***."""
     base = match.start()
     whole = match.group(0)
-    return whole[: match.start("secret") - base] + "***" + whole[match.end("secret") - base:]
+    return whole[: match.start("secret") - base] + "***" + whole[match.end("secret") - base :]
 
 
 def redact_secrets(text: str, *secrets: Optional[str]) -> str:
@@ -300,8 +309,12 @@ def excel_value_text(value):
     """
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
-    if (isinstance(value, _dt.datetime) and value.tzinfo is None
-            and value.time() == _dt.time(0) and getattr(value, "nanosecond", 0) == 0):
+    if (
+        isinstance(value, _dt.datetime)
+        and value.tzinfo is None
+        and value.time() == _dt.time(0)
+        and getattr(value, "nanosecond", 0) == 0
+    ):
         return value.date().isoformat()
     return str(value)
 
@@ -315,8 +328,7 @@ def _ensure_excel_row_limit(row_count: int) -> None:
     """Reject export results that exceed Excel's worksheet data-row limit."""
     if row_count > EXCEL_MAX_DATA_ROWS:
         raise ValueError(
-            f"Excel worksheet limit is {EXCEL_MAX_DATA_ROWS:,} data rows; "
-            f"got {row_count:,}."
+            f"Excel worksheet limit is {EXCEL_MAX_DATA_ROWS:,} data rows; " f"got {row_count:,}."
         )
 
 
@@ -703,9 +715,7 @@ def _jobs_with_text_query(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     replaced by a copy with _query_text() (""); the saved job itself is not
     changed. A job whose "query" is text is returned as it is."""
     return [
-        dict(job, query=_query_text(job))
-        if not isinstance(job.get("query"), str)
-        else job
+        dict(job, query=_query_text(job)) if not isinstance(job.get("query"), str) else job
         for job in jobs
     ]
 
@@ -725,11 +735,17 @@ def _group_for_disk(group: Any) -> Any:
     scripts = group.get("scripts", [])
     if not isinstance(scripts, list):
         return group
-    return dict(group, scripts=[
-        {k: v for k, v in s.items() if not k.startswith("_") and k != "run_index"}
-        if isinstance(s, dict) else s
-        for s in scripts
-    ])
+    return dict(
+        group,
+        scripts=[
+            (
+                {k: v for k, v in s.items() if not k.startswith("_") and k != "run_index"}
+                if isinstance(s, dict)
+                else s
+            )
+            for s in scripts
+        ],
+    )
 
 
 def _host_without_port(host: str, cut_single_colon: bool = True) -> str:
@@ -769,14 +785,10 @@ def _tables_select_sql(db_type: str, database: Any, schema: Any, table: Any) -> 
     db_type falls back to PostgreSQL rules on purpose."""
     if db_type == "Microsoft SQL Server":
         parts = (str(database), str(schema), str(table))
-        return "SELECT * FROM " + ".".join(
-            "[" + part.replace("]", "]]") + "]" for part in parts
-        )
+        return "SELECT * FROM " + ".".join("[" + part.replace("]", "]]") + "]" for part in parts)
     if db_type == "MySQL":
         parts = (str(schema), str(table))
-        return "SELECT * FROM " + ".".join(
-            "`" + part.replace("`", "``") + "`" for part in parts
-        )
+        return "SELECT * FROM " + ".".join("`" + part.replace("`", "``") + "`" for part in parts)
     if db_type == "PostgreSQL":
         quote_rules = "PostgreSQL"
     elif db_type == "Oracle":
@@ -804,14 +816,39 @@ def _mark_oracle_slash_lines(sql: str) -> str:
     Same length as `sql`, so token offsets match the original text."""
     return _SQL_SLASH_LINE_RE.sub(lambda m: m.group(1) + _SQL_SLASH_MARK + m.group(2), sql)
 
+
 _SQL_READ_ONLY_COMMANDS = {"SELECT", "SHOW", "DESCRIBE", "DESC", "VALUES"}
 _SQL_DATA_CHANGE_COMMANDS = {"INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE"}
 _SQL_SCHEMA_COMMANDS = {"CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "COMMENT"}
 _SQL_ADMIN_COMMANDS = {"GRANT", "REVOKE", "SHUTDOWN", "STARTUP"}
-_SQL_ADMIN_OBJECTS = {"DATABASE", "USER", "ROLE", "LOGIN", "SYSTEM", "TABLESPACE", "SCHEMA", "PROFILE"}
+_SQL_ADMIN_OBJECTS = {
+    "DATABASE",
+    "USER",
+    "ROLE",
+    "LOGIN",
+    "SYSTEM",
+    "TABLESPACE",
+    "SCHEMA",
+    "PROFILE",
+}
 _SQL_DDL_MODIFIERS = {
-    "OR", "REPLACE", "GLOBAL", "LOCAL", "PRIVATE", "TEMPORARY", "TEMP", "UNIQUE", "PUBLIC",
-    "EDITIONABLE", "NONEDITIONABLE", "FORCE", "NOFORCE", "IF", "NOT", "EXISTS", "UNLOGGED",
+    "OR",
+    "REPLACE",
+    "GLOBAL",
+    "LOCAL",
+    "PRIVATE",
+    "TEMPORARY",
+    "TEMP",
+    "UNIQUE",
+    "PUBLIC",
+    "EDITIONABLE",
+    "NONEDITIONABLE",
+    "FORCE",
+    "NOFORCE",
+    "IF",
+    "NOT",
+    "EXISTS",
+    "UNLOGGED",
 }
 _SQL_PLSQL_OBJECTS = {"PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "TYPE"}
 
@@ -824,7 +861,7 @@ def _oracle_q_quote_end(sql: str, i: int) -> Optional[int]:
     end offset; otherwise None (also None when no closer is found, so the text
     scans as a plain word + string exactly as before q-quote support)."""
     n = len(sql)
-    p = i + 2 if sql[i:i + 2].lower() == "nq" else i + 1
+    p = i + 2 if sql[i : i + 2].lower() == "nq" else i + 1
     if sql[i:p].lower() not in ("q", "nq") or p + 1 >= n or sql[p] != "'":
         return None
     delim = sql[p + 1]
@@ -917,9 +954,7 @@ def _scan_sql(sql):
         i += 1
 
 
-_SQL_BRACED_PLACEHOLDER_RE = re.compile(
-    r"\{\{?\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}?"
-)
+_SQL_BRACED_PLACEHOLDER_RE = re.compile(r"\{\{?\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}?")
 _SQL_COLON_PLACEHOLDER_RE = re.compile(r":[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -937,10 +972,9 @@ def _detect_sql_placeholders(sql):
             # A '...' literal whose whole content is one placeholder
             if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
                 inner = value[1:-1]
-                if (
-                    _SQL_COLON_PLACEHOLDER_RE.fullmatch(inner)
-                    or _SQL_BRACED_PLACEHOLDER_RE.fullmatch(inner)
-                ):
+                if _SQL_COLON_PLACEHOLDER_RE.fullmatch(
+                    inner
+                ) or _SQL_BRACED_PLACEHOLDER_RE.fullmatch(inner):
                     placeholders.append(inner)
             continue
         if kind != "punct":
@@ -990,11 +1024,7 @@ def _is_pg_create_type(head: Sequence[Tuple[str, str]]) -> bool:
     if i >= len(head) or head[i][0] not in ("word", "ident"):
         return False
     i += 1
-    while (
-        i + 1 < len(head)
-        and head[i] == ("punct", ".")
-        and head[i + 1][0] in ("word", "ident")
-    ):
+    while i + 1 < len(head) and head[i] == ("punct", ".") and head[i + 1][0] in ("word", "ident"):
         i += 2
     if i >= len(head):
         return False
@@ -1021,11 +1051,26 @@ def _sql_statement_head(sql: str) -> Tuple[List[str], List[Tuple[str, str]]]:
 
 
 _SQL_BODY_MARKERS = {
-    "BEGIN", "DECLARE", "COMPOUND", "OBJECT", "VARRAY", "VARYING", "UNDER", "BODY",
-    "OF", "AS", "IS",
+    "BEGIN",
+    "DECLARE",
+    "COMPOUND",
+    "OBJECT",
+    "VARRAY",
+    "VARYING",
+    "UNDER",
+    "BODY",
+    "OF",
+    "AS",
+    "IS",
 }
 _SQL_BEGIN_TXN_WORDS = {
-    "TRAN", "TRANSACTION", "WORK", "ISOLATION", "READ", "DEFERRABLE", "NOT",
+    "TRAN",
+    "TRANSACTION",
+    "WORK",
+    "ISOLATION",
+    "READ",
+    "DEFERRABLE",
+    "NOT",
 }
 # BEGIN <word> followed by one of these is Oracle code (read.proc(1), x := 1)
 _SQL_BEGIN_NAME_PUNCT = {".", ":", "("}
@@ -1062,9 +1107,7 @@ def _sql_body_marks(sql: str) -> set:
     return marks
 
 
-def _begins_transaction(
-    words: Sequence[str], head: Optional[Sequence[Tuple[str, str]]]
-) -> bool:
+def _begins_transaction(words: Sequence[str], head: Optional[Sequence[Tuple[str, str]]]) -> bool:
     """BEGIN TRAN / WORK / ISOLATION LEVEL / READ ONLY ... (a transaction
     statement), but not Oracle code that calls or assigns a name like READ
     (BEGIN read.proc(1); / BEGIN isolation(2); / BEGIN work := 1;)."""
@@ -1080,8 +1123,7 @@ def _begins_transaction(
         if seen_words == 2:
             after = head[at + 1] if at + 1 < len(head) else None
             return not (
-                after is not None and after[0] == "punct"
-                and after[1] in _SQL_BEGIN_NAME_PUNCT
+                after is not None and after[0] == "punct" and after[1] in _SQL_BEGIN_NAME_PUNCT
             )
     return True
 
@@ -1178,7 +1220,7 @@ def _explain_option_analyze(tokens) -> bool:
     at = next((i for i, t in enumerate(tokens) if t[0] == "word"), None)
     if at is None or at + 1 >= len(tokens) or tokens[at + 1][1] != "(":
         return False
-    for kind, value, depth, _s, _e in tokens[at + 2:]:
+    for kind, value, depth, _s, _e in tokens[at + 2 :]:
         if depth == 0:
             return False
         if kind == "word" and value in ("ANALYZE", "ANALYSE"):
@@ -1219,9 +1261,7 @@ def _classify_sql_statement(statement):
                 return value, SqlRisk.DATA_CHANGE, ""
         # The statement's real command follows the CTE list at the same depth
         for word, depth in words[1:]:
-            if depth == first_depth and word in (
-                {"SELECT"} | _SQL_DATA_CHANGE_COMMANDS
-            ):
+            if depth == first_depth and word in ({"SELECT"} | _SQL_DATA_CHANGE_COMMANDS):
                 first = word
                 break
         else:
@@ -1236,11 +1276,7 @@ def _classify_sql_statement(statement):
     if first in _SQL_READ_ONLY_COMMANDS:
         return first, SqlRisk.READ_ONLY, ""
     if first == "EXPLAIN":
-        if (
-            "ANALYZE" in plain[1:3]
-            or "PLAN" in plain[1:2]
-            or _explain_option_analyze(tokens)
-        ):
+        if "ANALYZE" in plain[1:3] or "PLAN" in plain[1:2] or _explain_option_analyze(tokens):
             return first, SqlRisk.UNKNOWN, "EXPLAIN ANALYZE / PLAN runs or writes"
         return first, SqlRisk.READ_ONLY, ""
     if first in _SQL_DATA_CHANGE_COMMANDS:
@@ -1267,12 +1303,7 @@ def strip_sql_terminator(sql):
         return sql
     # Fast path: with no ';', '/', '--' or marker char there is no terminator,
     # comment or separator, so the scan below would give the text back as is.
-    if (
-        ";" not in sql
-        and "/" not in sql
-        and "--" not in sql
-        and _SQL_SLASH_MARK not in sql
-    ):
+    if ";" not in sql and "/" not in sql and "--" not in sql and _SQL_SLASH_MARK not in sql:
         return sql
     # At most 2 statements are needed: more than one leaves the text alone
     pieces = list(itertools.islice(_iter_sql_statements(sql), 2))
@@ -1302,9 +1333,7 @@ def changes_session_state(sql: str) -> bool:
     return first in ("USE", "SET")
 
 
-def _discard_session_connection(
-    conn: Any, notify: Optional[Callable[[str], None]] = None
-) -> None:
+def _discard_session_connection(conn: Any, notify: Optional[Callable[[str], None]] = None) -> None:
     """Invalidate the connection so it is closed instead of pooled, and note
     why. notify (thread-safe, e.g. hands the line to the Tk main loop) gets
     the note when given. Never raises (the statement result must not be lost)."""
@@ -1313,10 +1342,7 @@ def _discard_session_connection(
     except Exception as exc:
         log_suppressed("Could not discard connection after session setting", exc)
         return
-    line = (
-        "ℹ Session setting applies only to this statement; it is not kept "
-        "for the next run."
-    )
+    line = "ℹ Session setting applies only to this statement; it is not kept " "for the next run."
     try:
         sink = _suppressed_log_sink
         if notify is not None:
@@ -1374,8 +1400,11 @@ def _where_main_index(body: list) -> int:
     main = 0
     if value == "WITH":
         main = next(
-            (i for i, t in enumerate(body)
-             if i > 0 and t[0] == "word" and t[2] == 0 and t[1] in _WHERE_MAIN_COMMANDS),
+            (
+                i
+                for i, t in enumerate(body)
+                if i > 0 and t[0] == "word" and t[2] == 0 and t[1] in _WHERE_MAIN_COMMANDS
+            ),
             None,
         )
         if main is None:
@@ -1463,8 +1492,9 @@ def _sql_where_layout(sql: str) -> _WhereLayout:
 def _where_main_command(sql: str) -> Optional[str]:
     """SELECT / UPDATE / DELETE of the statement Auto WHERE works on, or None
     when it cannot be told (same rules as _sql_where_layout)."""
-    body = [t for t in _scan_sql(_mark_oracle_slash_lines(sql or ""))
-            if t[0] not in ("semi", "sep")]
+    body = [
+        t for t in _scan_sql(_mark_oracle_slash_lines(sql or "")) if t[0] not in ("semi", "sep")
+    ]
     if not body:
         return None
     try:
@@ -1722,7 +1752,8 @@ def parse_script_groups_import(data: Any) -> list:
                 "(it has 'query' but no 'scripts' list)"
             )
     incoming = [
-        g for g in incoming
+        g
+        for g in incoming
         if isinstance(g, dict)
         and isinstance(g.get("name"), str)
         and g["name"].strip()
@@ -1952,18 +1983,26 @@ ROUND = {"theme": None}
 
 def _rgb(hex_color):
     c = hex_color.lstrip("#")
-    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+    return tuple(int(c[i : i + 2], 16) for i in (0, 2, 4))
 
 
 def _png_rgba(w, h, rows):
     raw = b"".join(b"\x00" + bytes(r) for r in rows)
 
     def chunk(kind, data):
-        return (_struct.pack(">I", len(data)) + kind + data
-                + _struct.pack(">I", _zlib.crc32(kind + data) & 0xFFFFFFFF))
+        return (
+            _struct.pack(">I", len(data))
+            + kind
+            + data
+            + _struct.pack(">I", _zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
 
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", _struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", _zlib.compress(raw)) + chunk(b"IEND", b""))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", _struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", _zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
 
 
 def _sdf_round_rect(px, py, w, h, r, inset=0.0):
@@ -1978,8 +2017,18 @@ def _seg_dist(px, py, ax, ay, bx, by):
     return _math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
-def _make_image(w, h, r, fill=None, border=None, bw=1.0, stroke=None, stroke_color=None,
-                stroke_w=1.6, underline=None):
+def _make_image(
+    w,
+    h,
+    r,
+    fill=None,
+    border=None,
+    bw=1.0,
+    stroke=None,
+    stroke_color=None,
+    stroke_w=1.6,
+    underline=None,
+):
     """Anti-aliased rounded rectangle as a PhotoImage.
 
     Big plain shapes are built from a small one (corners computed, middle row /
@@ -1993,9 +2042,9 @@ def _make_image(w, h, r, fill=None, border=None, bw=1.0, stroke=None, stroke_col
         mx, my = sw // 2, sh // 2
         rows = []
         for row in small:
-            mid = row[mx * 4:(mx + 1) * 4]
-            rows.append(row[:mx * 4] + mid * (w - sw + 1) + row[(mx + 1) * 4:])
-        rows = rows[:my] + [rows[my]] * (h - sh + 1) + rows[my + 1:]
+            mid = row[mx * 4 : (mx + 1) * 4]
+            rows.append(row[: mx * 4] + mid * (w - sw + 1) + row[(mx + 1) * 4 :])
+        rows = rows[:my] + [rows[my]] * (h - sh + 1) + rows[my + 1 :]
     else:
         rows = _image_rows(w, h, r, fill, border, bw, stroke, stroke_color, stroke_w, underline)
     return tk.PhotoImage(data=base64.b64encode(_png_rgba(w, h, rows)))
@@ -2014,7 +2063,9 @@ def _image_rows(w, h, r, fill, border, bw, stroke, stroke_color, stroke_w, under
             layers = []  # (colour, coverage) painted bottom → top
             if f or b:
                 outer = min(max(0.5 - _sdf_round_rect(px, py, w, h, r), 0.0), 1.0)
-                inner = min(max(0.5 - _sdf_round_rect(px, py, w, h, r, bw), 0.0), 1.0) if b else outer
+                inner = (
+                    min(max(0.5 - _sdf_round_rect(px, py, w, h, r, bw), 0.0), 1.0) if b else outer
+                )
                 if f:
                     layers.append((f, inner))
                 if b:
@@ -2022,7 +2073,9 @@ def _image_rows(w, h, r, fill, border, bw, stroke, stroke_color, stroke_w, under
             if u and y >= h - 2:
                 layers.append((u, 1.0))
             if s and stroke:
-                d = min(_seg_dist(px, py, *stroke[i], *stroke[i + 1]) for i in range(len(stroke) - 1))
+                d = min(
+                    _seg_dist(px, py, *stroke[i], *stroke[i + 1]) for i in range(len(stroke) - 1)
+                )
                 layers.append((s, min(max(stroke_w / 2 + 0.5 - d, 0.0), 1.0)))
             a, col = 0.0, [0.0, 0.0, 0.0]
             for c, cov in layers:  # "over" compositing
@@ -2041,20 +2094,78 @@ class RoundTheme:
 
     BUTTONS = {
         # kind: (normal, hover, pressed, disabled) as (fill, border); fg, disabled fg, bold
-        "primary": ((("#2563EB", None), ("#1D4ED8", None), ("#1E40AF", None), ("#BFDBFE", None)), "#FFFFFF", "#EFF6FF", True),
-        "success": ((("#16A34A", None), ("#15803D", None), ("#166534", None), ("#BBF7D0", None)), "#FFFFFF", "#F0FDF4", True),
-        "danger": ((("#FEF2F2", None), ("#FEE2E2", None), ("#FECACA", None), ("#FEF2F2", None)), "#DC2626", "#FCA5A5", False),
-        "secondary": ((("#FFFFFF", "#CBD5E1"), ("#F1F5F9", "#CBD5E1"), ("#E2E8F0", "#94A3B8"), ("#F8FAFC", "#E2E8F0")), "#0F172A", "#94A3B8", False),
-        "secondary_focus": ((("#FFFFFF", "#60A5FA"), ("#F1F5F9", "#60A5FA"), ("#E2E8F0", "#2563EB"), ("#F8FAFC", "#E2E8F0")), "#0F172A", "#94A3B8", False),
-        "soft": ((("#DBEAFE", None), ("#BFDBFE", None), ("#93C5FD", None), ("#EFF6FF", None)), "#2563EB", "#93C5FD", True),
-        "ghost": (((None, None), ("#F1F5F9", None), ("#E2E8F0", None), (None, None)), "#2563EB", "#94A3B8", False),
-        "ghost_muted": (((None, None), ("#F1F5F9", None), ("#E2E8F0", None), (None, None)), "#64748B", "#94A3B8", False),
-        "ghost_danger": (((None, None), ("#FEF2F2", None), ("#FEE2E2", None), (None, None)), "#DC2626", "#FCA5A5", False),
+        "primary": (
+            (("#2563EB", None), ("#1D4ED8", None), ("#1E40AF", None), ("#BFDBFE", None)),
+            "#FFFFFF",
+            "#EFF6FF",
+            True,
+        ),
+        "success": (
+            (("#16A34A", None), ("#15803D", None), ("#166534", None), ("#BBF7D0", None)),
+            "#FFFFFF",
+            "#F0FDF4",
+            True,
+        ),
+        "danger": (
+            (("#FEF2F2", None), ("#FEE2E2", None), ("#FECACA", None), ("#FEF2F2", None)),
+            "#DC2626",
+            "#FCA5A5",
+            False,
+        ),
+        "secondary": (
+            (
+                ("#FFFFFF", "#CBD5E1"),
+                ("#F1F5F9", "#CBD5E1"),
+                ("#E2E8F0", "#94A3B8"),
+                ("#F8FAFC", "#E2E8F0"),
+            ),
+            "#0F172A",
+            "#94A3B8",
+            False,
+        ),
+        "secondary_focus": (
+            (
+                ("#FFFFFF", "#60A5FA"),
+                ("#F1F5F9", "#60A5FA"),
+                ("#E2E8F0", "#2563EB"),
+                ("#F8FAFC", "#E2E8F0"),
+            ),
+            "#0F172A",
+            "#94A3B8",
+            False,
+        ),
+        "soft": (
+            (("#DBEAFE", None), ("#BFDBFE", None), ("#93C5FD", None), ("#EFF6FF", None)),
+            "#2563EB",
+            "#93C5FD",
+            True,
+        ),
+        "ghost": (
+            ((None, None), ("#F1F5F9", None), ("#E2E8F0", None), (None, None)),
+            "#2563EB",
+            "#94A3B8",
+            False,
+        ),
+        "ghost_muted": (
+            ((None, None), ("#F1F5F9", None), ("#E2E8F0", None), (None, None)),
+            "#64748B",
+            "#94A3B8",
+            False,
+        ),
+        "ghost_danger": (
+            ((None, None), ("#FEF2F2", None), ("#FEE2E2", None), (None, None)),
+            "#DC2626",
+            "#FCA5A5",
+            False,
+        ),
     }
     PADDING = {"lg": (18, 8), "md": (14, 6), "sm": (10, 4), "icon": (4, 1)}
     PILLS = {
-        "success": ("#DCFCE7", "#16A34A"), "danger": ("#FEE2E2", "#DC2626"), "warn": ("#FEF3C7", "#D97706"),
-        "info": ("#DBEAFE", "#2563EB"), "neutral": ("#F1F5F9", "#64748B"),
+        "success": ("#DCFCE7", "#16A34A"),
+        "danger": ("#FEE2E2", "#DC2626"),
+        "warn": ("#FEF3C7", "#D97706"),
+        "info": ("#DBEAFE", "#2563EB"),
+        "neutral": ("#F1F5F9", "#64748B"),
     }
 
     def __init__(self, style):
@@ -2073,43 +2184,131 @@ class RoundTheme:
         field = img(320, 44, 6, "#FFFFFF", "#CBD5E1")
         field_focus = img(320, 44, 6, "#FFFFFF", "#2563EB", bw=1.6)
         field_dis = img(320, 44, 6, "#F8FAFC", "#E2E8F0")
-        style.element_create("R.field", "image", field, ("disabled", field_dis), ("focus", field_focus),
-                             border=7, sticky="nsew", width=24, height=24)
-        chevron = img(18, 16, 0, stroke=[(5, 6), (9, 10), (13, 6)], stroke_color="#64748B", stroke_w=1.6)
+        style.element_create(
+            "R.field",
+            "image",
+            field,
+            ("disabled", field_dis),
+            ("focus", field_focus),
+            border=7,
+            sticky="nsew",
+            width=24,
+            height=24,
+        )
+        chevron = img(
+            18, 16, 0, stroke=[(5, 6), (9, 10), (13, 6)], stroke_color="#64748B", stroke_w=1.6
+        )
         style.element_create("R.downarrow", "image", chevron, sticky="")
-        style.layout("Fluent.TEntry", [("R.field", {"sticky": "nsew", "children": [
-            ("Entry.padding", {"sticky": "nsew", "children": [("Entry.textarea", {"sticky": "nsew"})]})]})])
+        style.layout(
+            "Fluent.TEntry",
+            [
+                (
+                    "R.field",
+                    {
+                        "sticky": "nsew",
+                        "children": [
+                            (
+                                "Entry.padding",
+                                {
+                                    "sticky": "nsew",
+                                    "children": [("Entry.textarea", {"sticky": "nsew"})],
+                                },
+                            )
+                        ],
+                    },
+                )
+            ],
+        )
         style.layout("TEntry", style.layout("Fluent.TEntry"))
-        combo = [("R.field", {"sticky": "nsew", "children": [
-            ("R.downarrow", {"side": "right", "sticky": ""}),
-            ("Combobox.padding", {"expand": "1", "sticky": "nsew", "children": [
-                ("Combobox.textarea", {"sticky": "nsew"})]})]})]
+        combo = [
+            (
+                "R.field",
+                {
+                    "sticky": "nsew",
+                    "children": [
+                        ("R.downarrow", {"side": "right", "sticky": ""}),
+                        (
+                            "Combobox.padding",
+                            {
+                                "expand": "1",
+                                "sticky": "nsew",
+                                "children": [("Combobox.textarea", {"sticky": "nsew"})],
+                            },
+                        ),
+                    ],
+                },
+            )
+        ]
         style.layout("Fluent.TCombobox", combo)
         style.layout("TCombobox", combo)
         for name in ("Fluent.TCombobox", "TCombobox"):
             style.configure(name, padding=(8, 5, 4, 5))
         # check / radio indicators
         self.check_off = img(18, 18, 4.5, "#FFFFFF", "#94A3B8", bw=1.4)
-        self.check_on = img(18, 18, 4.5, "#2563EB", stroke=[(4.5, 9.5), (7.6, 12.6), (13.5, 5.8)],
-                            stroke_color="#FFFFFF", stroke_w=2.0)
+        self.check_on = img(
+            18,
+            18,
+            4.5,
+            "#2563EB",
+            stroke=[(4.5, 9.5), (7.6, 12.6), (13.5, 5.8)],
+            stroke_color="#FFFFFF",
+            stroke_w=2.0,
+        )
         self.radio_off = img(18, 18, 9, "#FFFFFF", "#94A3B8", bw=1.4)
         self.radio_on = img(18, 18, 9, "#FFFFFF", "#2563EB", bw=5.0)
         # tabs: blue underline when selected, light hover
         tab_idle = img(160, 44, 0)
         tab_hover = img(160, 44, 6, "#F1F5F9")
         tab_sel = img(160, 44, 0, underline="#2563EB")
-        style.element_create("R.tab", "image", tab_idle, ("selected", tab_sel), ("active", tab_hover),
-                             border=(5, 5, 5, 3), sticky="nsew", width=12, height=12)
-        style.layout("Fluent.TNotebook.Tab", [("R.tab", {"sticky": "nsew", "children": [
-            ("Notebook.padding", {"side": "top", "sticky": "nsew", "children": [
-                ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
+        style.element_create(
+            "R.tab",
+            "image",
+            tab_idle,
+            ("selected", tab_sel),
+            ("active", tab_hover),
+            border=(5, 5, 5, 3),
+            sticky="nsew",
+            width=12,
+            height=12,
+        )
+        style.layout(
+            "Fluent.TNotebook.Tab",
+            [
+                (
+                    "R.tab",
+                    {
+                        "sticky": "nsew",
+                        "children": [
+                            (
+                                "Notebook.padding",
+                                {
+                                    "side": "top",
+                                    "sticky": "nsew",
+                                    "children": [("Notebook.label", {"side": "top", "sticky": ""})],
+                                },
+                            )
+                        ],
+                    },
+                )
+            ],
+        )
         style.configure("Fluent.TNotebook.Tab", padding=(14, 8), background=UI["card"])
-        style.map("Fluent.TNotebook.Tab", background=[("selected", UI["card"])],
-                  foreground=[("selected", UI["primary"]), ("active", UI["text"])])
+        style.map(
+            "Fluent.TNotebook.Tab",
+            background=[("selected", UI["card"])],
+            foreground=[("selected", UI["primary"]), ("active", UI["text"])],
+        )
         # pills (badges)
         for tone, (bg, _fg) in self.PILLS.items():
-            style.element_create(f"R.pill.{tone}", "image", img(240, 28, 12, bg), border=12, sticky="nsew",
-                                 width=26, height=24)
+            style.element_create(
+                f"R.pill.{tone}",
+                "image",
+                img(240, 28, 12, bg),
+                border=12,
+                sticky="nsew",
+                width=26,
+                height=24,
+            )
 
         # rounded LabelFrames (dialogs)
         lf = img(600, 400, 8, "#FFFFFF", "#E2E8F0")
@@ -2123,11 +2322,19 @@ class RoundTheme:
         key = (fill.lower(), (border or "").lower(), radius)
         if key not in self._frame_elements:
             element = f"R.card.{fill.lstrip('#')}.{(border or 'none').lstrip('#')}.{radius}"
-            self.style.element_create(element, "image", self._img(900, 600, radius, fill, border),
-                                      border=radius + 2, sticky="nsew",
-                                      width=2 * radius + 6, height=2 * radius + 6)
+            self.style.element_create(
+                element,
+                "image",
+                self._img(900, 600, radius, fill, border),
+                border=radius + 2,
+                sticky="nsew",
+                width=2 * radius + 6,
+                height=2 * radius + 6,
+            )
             self._frame_elements[key] = element
-        name = f"{self._frame_elements[key]}.{bg.lstrip('#').lower()}.TFrame".replace("R.card.", "Rc")
+        name = f"{self._frame_elements[key]}.{bg.lstrip('#').lower()}.TFrame".replace(
+            "R.card.", "Rc"
+        )
         if name not in self._styles:
             self.style.layout(name, [(self._frame_elements[key], {"sticky": "nsew"})])
             self.style.configure(name, background=bg)
@@ -2146,10 +2353,20 @@ class RoundTheme:
     def _button_element(self, kind):
         if kind not in self._button_elements:
             states, _fg, _dfg, _bold = self.BUTTONS[kind]
-            (n, h, p, d) = [self._img(320, 48, 6, fill, border) for fill, border in states]
+            n, h, p, d = [self._img(320, 48, 6, fill, border) for fill, border in states]
             name = f"R.btn.{kind}"
-            self.style.element_create(name, "image", n, ("disabled", d), ("pressed", p), ("active", h),
-                                      border=7, sticky="nsew", width=24, height=24)
+            self.style.element_create(
+                name,
+                "image",
+                n,
+                ("disabled", d),
+                ("pressed", p),
+                ("active", h),
+                border=7,
+                sticky="nsew",
+                width=24,
+                height=24,
+            )
             self._button_elements[kind] = name
         return self._button_elements[kind]
 
@@ -2160,11 +2377,34 @@ class RoundTheme:
         if name not in self._styles:
             _states, fg, dfg, bold = self.BUTTONS[kind]
             element = self._button_element(kind)
-            self.style.layout(name, [(element, {"sticky": "nsew", "children": [
-                ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
+            self.style.layout(
+                name,
+                [
+                    (
+                        element,
+                        {
+                            "sticky": "nsew",
+                            "children": [
+                                (
+                                    "Button.padding",
+                                    {
+                                        "sticky": "nsew",
+                                        "children": [("Button.label", {"sticky": "nsew"})],
+                                    },
+                                )
+                            ],
+                        },
+                    )
+                ],
+            )
             font_size = 9 if size in ("sm", "icon") else 10
             self.style.configure(
-                name, foreground=fg, background=bg, padding=self.PADDING[size], anchor="center", width=-1,
+                name,
+                foreground=fg,
+                background=bg,
+                padding=self.PADDING[size],
+                anchor="center",
+                width=-1,
                 font=("Segoe UI Semibold" if bold else "Segoe UI", font_size),
             )
             self.style.map(name, foreground=[("disabled", dfg)], background=[("active", bg)])
@@ -2174,10 +2414,33 @@ class RoundTheme:
     def pill_style(self, tone, bg):
         name = f"{tone}.{bg.lstrip('#').lower()}.Pill.TLabel"
         if name not in self._styles:
-            self.style.layout(name, [(f"R.pill.{tone}", {"sticky": "nsew", "children": [
-                ("Label.padding", {"sticky": "nsew", "children": [("Label.label", {"sticky": "nsew"})]})]})])
-            self.style.configure(name, foreground=self.PILLS[tone][1], background=bg,
-                                 padding=(10, 3), font=UI_FONT_LABEL)
+            self.style.layout(
+                name,
+                [
+                    (
+                        f"R.pill.{tone}",
+                        {
+                            "sticky": "nsew",
+                            "children": [
+                                (
+                                    "Label.padding",
+                                    {
+                                        "sticky": "nsew",
+                                        "children": [("Label.label", {"sticky": "nsew"})],
+                                    },
+                                )
+                            ],
+                        },
+                    )
+                ],
+            )
+            self.style.configure(
+                name,
+                foreground=self.PILLS[tone][1],
+                background=bg,
+                padding=(10, 3),
+                font=UI_FONT_LABEL,
+            )
             self._styles.add(name)
         return name
 
@@ -2206,8 +2469,14 @@ def ui_rbutton(parent, text, command=None, kind="secondary", size="md", state=No
     bg = _parent_bg(parent)
     if not bg.startswith("#"):
         bg = UI["card"]
-    btn = ttk.Button(parent, text=text, command=command, style=theme.button_style(kind, size, bg),
-                     cursor="hand2", takefocus=True)
+    btn = ttk.Button(
+        parent,
+        text=text,
+        command=command,
+        style=theme.button_style(kind, size, bg),
+        cursor="hand2",
+        takefocus=True,
+    )
     if state:
         btn.configure(state=state)
     if width:
@@ -2217,7 +2486,11 @@ def ui_rbutton(parent, text, command=None, kind="secondary", size="md", state=No
 
 def ui_pill(parent, text, tone="neutral"):
     bg = _parent_bg(parent)
-    return ttk.Label(parent, text=text, style=ROUND["theme"].pill_style(tone, bg if bg.startswith("#") else UI["card"]))
+    return ttk.Label(
+        parent,
+        text=text,
+        style=ROUND["theme"].pill_style(tone, bg if bg.startswith("#") else UI["card"]),
+    )
 
 
 def ui_pill_set(label, text, tone):
@@ -2271,13 +2544,28 @@ def ui_round_tkbutton(w, kind="secondary", size="md"):
         if not bg.startswith("#"):
             bg = UI["card"]
         _states, fg, dfg, _bold = theme.BUTTONS[kind]
-        w.configure(image=imgs["normal"] if str(w["state"]) != "disabled" else imgs["disabled"],
-                    compound="center", width=0, height=0, padx=0, pady=0, bd=0, relief="flat",
-                    overrelief="flat", highlightthickness=0, bg=bg, activebackground=bg, fg=fg,
-                    activeforeground=fg, disabledforeground=dfg, cursor="hand2")
+        w.configure(
+            image=imgs["normal"] if str(w["state"]) != "disabled" else imgs["disabled"],
+            compound="center",
+            width=0,
+            height=0,
+            padx=0,
+            pady=0,
+            bd=0,
+            relief="flat",
+            overrelief="flat",
+            highlightthickness=0,
+            bg=bg,
+            activebackground=bg,
+            fg=fg,
+            activeforeground=fg,
+            disabledforeground=dfg,
+            cursor="hand2",
+        )
         w._round_imgs = imgs
         w._ui_bg = str(w.cget("bg")).lower()
         if not getattr(w, "_round_bound", False):
+
             def _img(name, b=w):
                 if getattr(b, "_round_imgs", None) and str(b["state"]) != "disabled":
                     b.configure(image=b._round_imgs[name])
@@ -2314,13 +2602,27 @@ def ui_round_check(widget):
         return
     try:
         cls = widget.winfo_class()
-        on, off = ((theme.check_on, theme.check_off) if cls == "Checkbutton"
-                   else (theme.radio_on, theme.radio_off))
+        on, off = (
+            (theme.check_on, theme.check_off)
+            if cls == "Checkbutton"
+            else (theme.radio_on, theme.radio_off)
+        )
         bg = widget.cget("bg")
         text = str(widget.cget("text"))
-        widget.configure(image=off, selectimage=on, indicatoron=False, compound="left",
-                         relief="flat", offrelief="flat", overrelief="flat", bd=0,
-                         highlightthickness=0, selectcolor=bg, activebackground=bg, cursor="hand2")
+        widget.configure(
+            image=off,
+            selectimage=on,
+            indicatoron=False,
+            compound="left",
+            relief="flat",
+            offrelief="flat",
+            overrelief="flat",
+            bd=0,
+            highlightthickness=0,
+            selectcolor=bg,
+            activebackground=bg,
+            cursor="hand2",
+        )
         if text and not text.startswith(" "):
             widget.configure(text="  " + text)
         widget._round_done = True
@@ -2330,8 +2632,15 @@ def ui_round_check(widget):
 
 def ui_button(parent, text, command, kind="secondary", size="md", **options):
     """Create a themed (rounded) button. Returns (outer, button): place `outer`, keep `button`."""
-    btn = ui_rbutton(parent, text, command, kind=kind, size=size,
-                     state=options.get("state"), width=options.get("width"))
+    btn = ui_rbutton(
+        parent,
+        text,
+        command,
+        kind=kind,
+        size=size,
+        state=options.get("state"),
+        width=options.get("width"),
+    )
     return btn, btn
 
 
@@ -2399,9 +2708,19 @@ DIALOG_TONES = {
 }
 
 
-def ui_dialog(parent, title, heading, subtitle="", tone="info", build_body=None,
-              buttons=(("OK", True, "primary"),), cancel_value=None, focus_value=None,
-              message="", width=540):
+def ui_dialog(
+    parent,
+    title,
+    heading,
+    subtitle="",
+    tone="info",
+    build_body=None,
+    buttons=(("OK", True, "primary"),),
+    cancel_value=None,
+    focus_value=None,
+    message="",
+    width=540,
+):
     """Modal dialog in the app style; returns the value of the pressed button.
 
     build_body(container) adds the dialog content; it may return a function
@@ -2429,11 +2748,26 @@ def ui_dialog(parent, title, heading, subtitle="", tone="info", build_body=None,
     badge.pack(side="left", anchor="n", padx=(0, 14))
     titles = tk.Frame(head, bg=UI["card"])
     titles.pack(side="left", fill="x", expand=True)
-    tk.Label(titles, text=heading, bg=UI["card"], fg=UI["text"],
-             font=UI_FONT_TITLE, anchor="w", justify="left").pack(fill="x")
+    tk.Label(
+        titles,
+        text=heading,
+        bg=UI["card"],
+        fg=UI["text"],
+        font=UI_FONT_TITLE,
+        anchor="w",
+        justify="left",
+    ).pack(fill="x")
     if subtitle:
-        tk.Label(titles, text=subtitle, bg=UI["card"], fg=UI["muted"], font=UI_FONT,
-                 anchor="w", justify="left", wraplength=width - 120).pack(fill="x", pady=(2, 0))
+        tk.Label(
+            titles,
+            text=subtitle,
+            bg=UI["card"],
+            fg=UI["muted"],
+            font=UI_FONT,
+            anchor="w",
+            justify="left",
+            wraplength=width - 120,
+        ).pack(fill="x", pady=(2, 0))
 
     body = tk.Frame(content, bg=UI["card"])
     body.pack(fill="both", expand=True, pady=(14, 0))
@@ -2452,8 +2786,13 @@ def ui_dialog(parent, title, heading, subtitle="", tone="info", build_body=None,
     focus_btn = None
     for label, value, kind in buttons:
         focused = value == focus_value and focus_value is not None
-        btn = ui_rbutton(bar, label, lambda v=value: _finish(v),
-                         kind="secondary_focus" if focused and kind == "secondary" else kind, size="md")
+        btn = ui_rbutton(
+            bar,
+            label,
+            lambda v=value: _finish(v),
+            kind="secondary_focus" if focused and kind == "secondary" else kind,
+            size="md",
+        )
         btn.pack(side="left", padx=(8, 0))
         if focused or (focus_btn is None and kind == "primary" and focus_value is None):
             focus_btn = btn
@@ -2759,9 +3098,14 @@ class DialogTheme:
             if style in ("", "TButton", "Accent.TButton") and ROUND["theme"] is not None:
                 accent = style == "Accent.TButton" or text in self.ACCENT_TTK_TEXT
                 bg = _parent_bg(w.master)
-                w.config(style=ROUND["theme"].button_style(
-                    "primary" if accent else "secondary", "sm", bg if bg.startswith("#") else UI["card"]),
-                    cursor="hand2")
+                w.config(
+                    style=ROUND["theme"].button_style(
+                        "primary" if accent else "secondary",
+                        "sm",
+                        bg if bg.startswith("#") else UI["card"],
+                    ),
+                    cursor="hand2",
+                )
             elif text in self.ACCENT_TTK_TEXT and not style:
                 w.config(style="Accent.TButton")
         w._ui_themed = True
@@ -3207,9 +3551,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         self.engine = None
         self._connected_password: Optional[Tuple[Any, str]] = None
-        self.config_file = os.path.join(
-            APP_DIR, "db_profiles.json"
-        )
+        self.config_file = os.path.join(APP_DIR, "db_profiles.json")
         self.jobs_file = os.path.join(APP_DIR, "saved_jobs.json")
         self.saved_profiles = self.load_profiles()
         self.saved_jobs = self.load_jobs()
@@ -3335,7 +3677,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         conn_badge = ui_pill(top_inner, "●  Not Connected", "danger")
         conn_badge.pack(side="left", padx=(0, 10))
 
-        self.connect_btn = ui_rbutton(top_inner, "🔌  Connect", self.connect_database, "primary", "sm")
+        self.connect_btn = ui_rbutton(
+            top_inner, "🔌  Connect", self.connect_database, "primary", "sm"
+        )
         self.connect_btn.pack(side="left")
 
         # Profile actions (right)
@@ -3622,8 +3966,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Label(
             presets_inner, text="Preset", bg=UI["surface"], fg=UI["muted"], font=UI_FONT_LABEL
         ).pack(side="left", padx=(4, 6))
-        _ghost(presets_inner, "💾  Save", self.save_preset_dialog, bg=UI["surface"]).pack(side="left")
-        _ghost(presets_inner, "📂  Load", self.load_preset_dialog, bg=UI["surface"]).pack(side="left")
+        _ghost(presets_inner, "💾  Save", self.save_preset_dialog, bg=UI["surface"]).pack(
+            side="left"
+        )
+        _ghost(presets_inner, "📂  Load", self.load_preset_dialog, bg=UI["surface"]).pack(
+            side="left"
+        )
         groups_io = tk.Frame(presets, bg=UI["surface"])
         groups_io.pack(fill="x", padx=8, pady=(0, 6))
         _ghost(
@@ -3760,10 +4108,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             side="left", padx=(12, 6), pady=5
         )
         excel_strip_text.pack(side="left", pady=5)
-        _ghost(
-            excel_strip, "✎  เปลี่ยนค่า", self.load_excel_template_dialog, bg=SELECTED
-        ).pack(side="right", padx=8)
-        tk.Frame(excel_strip, bg=FL["border"], height=1).place(relx=0, rely=1.0, relwidth=1, anchor="sw")
+        _ghost(excel_strip, "✎  เปลี่ยนค่า", self.load_excel_template_dialog, bg=SELECTED).pack(
+            side="right", padx=8
+        )
+        tk.Frame(excel_strip, bg=FL["border"], height=1).place(
+            relx=0, rely=1.0, relwidth=1, anchor="sw"
+        )
 
         # --- SQL editor -------------------------------------------------
         editor_border = tk.Frame(query_frame, bg=FL["card"], bd=0)
@@ -3955,7 +4305,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             rb_left, style="Running.Horizontal.TProgressbar", mode="determinate", maximum=100
         )
         rb_progress.pack(fill="x", pady=(4, 0))
-        self.stop_btn = ui_rbutton(running_banner, "⏹  Stop", self.stop_running_queries, "danger", "sm")
+        self.stop_btn = ui_rbutton(
+            running_banner, "⏹  Stop", self.stop_running_queries, "danger", "sm"
+        )
         self.stop_btn.pack(side="right", padx=12)
         self._register_stop_button(self.stop_btn)
 
@@ -4100,10 +4452,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 except (TypeError, ValueError):
                     continue
                 count = len([v for v in str(sql_values).split(",") if v.strip()])
-                name = key if parameter in (
-                    getattr(self, "AUTO_WHERE_PARAMETER", None),
-                    getattr(self, "IN_COLUMN_PARAMETER", None),
-                ) else parameter
+                name = (
+                    key
+                    if parameter
+                    in (
+                        getattr(self, "AUTO_WHERE_PARAMETER", None),
+                        getattr(self, "IN_COLUMN_PARAMETER", None),
+                    )
+                    else parameter
+                )
                 parts.append(f"{name} ← {count} ค่า")
             return parts
 
@@ -4783,7 +5140,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         current_profile = self.profile_combo.get()
 
         filtered_jobs = [
-            job for job in self.saved_jobs
+            job
+            for job in self.saved_jobs
             if isinstance(job, dict) and job.get("profile", current_profile) == current_profile
         ]
 
@@ -4833,8 +5191,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             row_bg = SELECTED_BG if is_checked else UI["card"]
 
             _row_outer, job_frame = ui_round_frame(
-                self.jobs_container, fill=row_bg,
-                border=SELECTED_BORDER if is_checked else UI["border"], radius=8, pad=2,
+                self.jobs_container,
+                fill=row_bg,
+                border=SELECTED_BORDER if is_checked else UI["border"],
+                radius=8,
+                pad=2,
             )
             _row_outer.pack(fill=tk.X, padx=(0, 4), pady=(8 if idx == 1 else 0, 6))
 
@@ -4884,7 +5245,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             # width=1: the label never asks for more room than the sidebar gives;
             # the text is fitted (cut with …) to the real width below.
             name_label = tk.Label(
-                name_row, text=job_name, width=1, bg=row_bg, fg=UI["text"], font=UI_FONT_SEMI,
+                name_row,
+                text=job_name,
+                width=1,
+                bg=row_bg,
+                fg=UI["text"],
+                font=UI_FONT_SEMI,
                 anchor="w",
             )
             name_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -4905,7 +5271,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 full_sql = str(job.get("query", "")).strip()
                 ui_tooltip(sql_label, full_sql if len(full_sql) <= 600 else full_sql[:600] + "…")
 
-            def _fit(event, name=job_name, nl=name_label, num=num_label, sl=sql_label, sq=query_preview):
+            def _fit(
+                event, name=job_name, nl=name_label, num=num_label, sl=sql_label, sq=query_preview
+            ):
                 ui_fit_text(nl, name, event.width - num.winfo_reqwidth() - 8)
                 if sl is not None:
                     ui_fit_text(sl, sq, event.width - 2)
@@ -4917,7 +5285,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     def _current_profile_jobs(self):
         current_profile = self.profile_combo.get()
         return [
-            job for job in self.saved_jobs
+            job
+            for job in self.saved_jobs
             if isinstance(job, dict) and job.get("profile", current_profile) == current_profile
         ]
 
@@ -5318,7 +5687,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         all groups or only the selected one. Returns the written path or None.
         """
         if not groups:
-            messagebox.showinfo("Export Groups", "This profile has no groups to export", parent=parent)
+            messagebox.showinfo(
+                "Export Groups", "This profile has no groups to export", parent=parent
+            )
             return None
         scope_all = True
         if selected is not None and len(groups) > 1:
@@ -5385,7 +5756,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 data = json.load(f)
             incoming = parse_script_groups_import(data)
         except Exception as e:
-            messagebox.showerror("Import Groups", f"Not a valid Script Groups file:\n{e}", parent=parent)
+            messagebox.showerror(
+                "Import Groups", f"Not a valid Script Groups file:\n{e}", parent=parent
+            )
             return None
         if not incoming:
             messagebox.showinfo("Import Groups", "No groups found in this file", parent=parent)
@@ -5503,9 +5876,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Button(buttons, text="OK", width=10, bg="#27ae60", fg="white", command=ok).pack(
             side="left", padx=4
         )
-        tk.Button(buttons, text="Cancel", width=10, bg="#95a5a6", fg="white", command=dialog.destroy).pack(
-            side="left", padx=4
-        )
+        tk.Button(
+            buttons, text="Cancel", width=10, bg="#95a5a6", fg="white", command=dialog.destroy
+        ).pack(side="left", padx=4)
         entry.bind("<Return>", ok)
         dialog.bind("<Escape>", lambda _e: dialog.destroy())
 
@@ -5638,9 +6011,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Button(buttons, text="Save", width=12, bg="#27ae60", fg="white", command=save).pack(
             side="left", padx=5
         )
-        tk.Button(buttons, text="Cancel", width=12, bg="#95a5a6", fg="white", command=dialog.destroy).pack(
-            side="left", padx=5
-        )
+        tk.Button(
+            buttons, text="Cancel", width=12, bg="#95a5a6", fg="white", command=dialog.destroy
+        ).pack(side="left", padx=5)
         dialog.bind("<Escape>", lambda _e: dialog.destroy())
 
         dialog.update_idletasks()
@@ -5690,12 +6063,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 return
             dialog.destroy()
 
-        tk.Button(buttons, text="Add to Group", width=14, bg="#27ae60", fg="white", command=add).pack(
-            side="left", padx=5
-        )
-        tk.Button(buttons, text="Cancel", width=12, bg="#95a5a6", fg="white", command=dialog.destroy).pack(
-            side="left", padx=5
-        )
+        tk.Button(
+            buttons, text="Add to Group", width=14, bg="#27ae60", fg="white", command=add
+        ).pack(side="left", padx=5)
+        tk.Button(
+            buttons, text="Cancel", width=12, bg="#95a5a6", fg="white", command=dialog.destroy
+        ).pack(side="left", padx=5)
         listbox.bind("<Double-Button-1>", lambda _e: add())
 
         dialog.update_idletasks()
@@ -5735,14 +6108,29 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         CARD, SURF = UI["card"], UI["surface"]
 
         def _panel(parent):
-            return tk.Frame(parent, bg=SURF, highlightthickness=1,
-                            highlightbackground=UI["border"], highlightcolor=UI["border"])
+            return tk.Frame(
+                parent,
+                bg=SURF,
+                highlightthickness=1,
+                highlightbackground=UI["border"],
+                highlightcolor=UI["border"],
+            )
 
         def _listbox(parent, **kw):
             return tk.Listbox(
-                parent, font=UI_FONT, exportselection=False, activestyle="none", bd=0,
-                highlightthickness=1, highlightbackground=UI["border"], highlightcolor=UI["primary"],
-                selectbackground="#DBEAFE", selectforeground=UI["text"], fg=UI["text"], bg=CARD, **kw,
+                parent,
+                font=UI_FONT,
+                exportselection=False,
+                activestyle="none",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=UI["border"],
+                highlightcolor=UI["primary"],
+                selectbackground="#DBEAFE",
+                selectforeground=UI["text"],
+                fg=UI["text"],
+                bg=CARD,
+                **kw,
             )
 
         # Header: title + subtitle (profile), Import / Export on the right
@@ -5750,8 +6138,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         header.pack(fill="x", padx=20, pady=(16, 10))
         titles = tk.Frame(header, bg=CARD)
         titles.pack(side="left")
-        tk.Label(titles, text="Script Groups", font=("Segoe UI Semibold", 15), bg=CARD,
-                 fg=UI["text"]).pack(anchor="w")
+        tk.Label(
+            titles, text="Script Groups", font=("Segoe UI Semibold", 15), bg=CARD, fg=UI["text"]
+        ).pack(anchor="w")
         profile_label = tk.Label(titles, text="", font=UI_FONT_SM, bg=CARD, fg=UI["muted"])
         profile_label.pack(anchor="w")
         header_buttons = tk.Frame(header, bg=CARD)
@@ -5775,8 +6164,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         _left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         left_head = tk.Frame(left, bg=SURF)
         left_head.pack(fill="x", padx=12, pady=(12, 8))
-        tk.Label(left_head, text="กลุ่ม", font=("Segoe UI Semibold", 11), bg=SURF,
-                 fg=UI["text"]).pack(side="left")
+        tk.Label(
+            left_head, text="กลุ่ม", font=("Segoe UI Semibold", 11), bg=SURF, fg=UI["text"]
+        ).pack(side="left")
         group_buttons = tk.Frame(left, bg=SURF)
         group_buttons.pack(side="bottom", fill="x", padx=12, pady=12)
         groups_box = _listbox(left)
@@ -5787,8 +6177,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         right.grid(row=0, column=1, sticky="nsew")
         right_head = tk.Frame(right, bg=CARD)
         right_head.pack(fill="x", pady=(0, 8))
-        scripts_title = tk.Label(right_head, text="Scripts", font=("Segoe UI Semibold", 11),
-                                 bg=CARD, fg=UI["text"])
+        scripts_title = tk.Label(
+            right_head, text="Scripts", font=("Segoe UI Semibold", 11), bg=CARD, fg=UI["text"]
+        )
         scripts_title.pack(side="left")
         script_buttons = tk.Frame(right_head, bg=CARD)
         script_buttons.pack(side="right")
@@ -5804,8 +6195,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             anchor="w", pady=(10, 4)
         )
         preview = scrolledtext.ScrolledText(
-            right, height=7, font=UI_FONT_MONO, wrap=tk.NONE, bg=SURF, fg=UI["text"], bd=0,
-            relief="flat", highlightthickness=1, highlightbackground=UI["border"], padx=10, pady=8,
+            right,
+            height=7,
+            font=UI_FONT_MONO,
+            wrap=tk.NONE,
+            bg=SURF,
+            fg=UI["text"],
+            bd=0,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=UI["border"],
+            padx=10,
+            pady=8,
         )
         preview.pack(fill="both", expand=False)
         preview.config(state="disabled")
@@ -5830,7 +6231,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         def refresh_groups(select_name=None):
             profile = self.profile_combo.get()
             state["profile"] = profile
-            profile_label.config(text=f"เก็บ Script เป็นชุด แยกจาก Saved Jobs · Profile: {profile or '-'}")
+            profile_label.config(
+                text=f"เก็บ Script เป็นชุด แยกจาก Saved Jobs · Profile: {profile or '-'}"
+            )
             previous = current_group()
             keep = select_name or (previous["name"] if previous else None)
             state["groups"] = _usable_profile_groups(self.script_groups, profile)
@@ -5918,13 +6321,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         # ---- group actions -------------------------------------------------
         def new_group():
             if not self.profile_combo.get():
-                messagebox.showwarning("Script Groups", "Please select a profile first", parent=dialog)
+                messagebox.showwarning(
+                    "Script Groups", "Please select a profile first", parent=dialog
+                )
                 return
             name = self._ask_group_text(dialog, "New Group", "Group name:")
             if not name:
                 return
             if name_taken(name):
-                messagebox.showwarning("Script Groups", f"Group '{name}' already exists", parent=dialog)
+                messagebox.showwarning(
+                    "Script Groups", f"Group '{name}' already exists", parent=dialog
+                )
                 return
             previous = current_group()
             prev_name = previous["name"] if previous else None
@@ -5950,7 +6357,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if not name or name == group["name"]:
                 return
             if name_taken(name, ignore=group):
-                messagebox.showwarning("Script Groups", f"Group '{name}' already exists", parent=dialog)
+                messagebox.showwarning(
+                    "Script Groups", f"Group '{name}' already exists", parent=dialog
+                )
                 return
             prev_name = group["name"]
             prev_index = current_script_index()
@@ -6004,7 +6413,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 return
             jobs = self._current_profile_jobs()
             if not jobs:
-                messagebox.showinfo("Script Groups", "This profile has no saved jobs", parent=dialog)
+                messagebox.showinfo(
+                    "Script Groups", "This profile has no saved jobs", parent=dialog
+                )
                 return
             chosen = self._pick_jobs_dialog(dialog, jobs)
             if not chosen:
@@ -6013,7 +6424,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             prev_index = current_script_index()
             snapshot = copy.deepcopy(self.script_groups)
             for job in chosen:
-                copy_ = json.loads(json.dumps({k: v for k, v in job.items() if not k.startswith("_")}, default=str))
+                copy_ = json.loads(
+                    json.dumps({k: v for k, v in job.items() if not k.startswith("_")}, default=str)
+                )
                 copy_.pop("run_index", None)
                 copy_.pop("profile", None)
                 copy_["created"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -6117,7 +6530,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             self.import_script_groups(dialog)
 
         # ---- buttons -------------------------------------------------------
-        KIND = {"#27ae60": "success", "#3498db": "secondary", "#e74c3c": "danger", "#95a5a6": "secondary"}
+        KIND = {
+            "#27ae60": "success",
+            "#3498db": "secondary",
+            "#e74c3c": "danger",
+            "#95a5a6": "secondary",
+        }
 
         def _btn(parent, text, command, color="#95a5a6", size="sm", **pack):
             b = ui_rbutton(parent, text, command, kind=KIND.get(color, "secondary"), size=size)
@@ -6130,10 +6548,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         rename_btn = _btn(group_buttons, "✎  Rename", rename_group, side="left", padx=(0, 6))
         delete_group_btn = _btn(group_buttons, "🗑  Delete", delete_group, "#e74c3c", side="left")
 
-        up_btn = _btn(order_buttons, "↑", lambda: move_script(-1), side="top", pady=(0, 4), fill="x")
-        down_btn = _btn(order_buttons, "↓", lambda: move_script(1), side="top", pady=(0, 12), fill="x")
+        up_btn = _btn(
+            order_buttons, "↑", lambda: move_script(-1), side="top", pady=(0, 4), fill="x"
+        )
+        down_btn = _btn(
+            order_buttons, "↓", lambda: move_script(1), side="top", pady=(0, 12), fill="x"
+        )
         edit_btn = _btn(order_buttons, "✎ Edit", edit_script, side="top", pady=(0, 4), fill="x")
-        delete_script_btn = _btn(order_buttons, "🗑 Remove", delete_script, "#e74c3c", side="top", fill="x")
+        delete_script_btn = _btn(
+            order_buttons, "🗑 Remove", delete_script, "#e74c3c", side="top", fill="x"
+        )
 
         add_editor_btn = _btn(script_buttons, "＋ Add SQL", add_sql, side="left", padx=(0, 6))
         add_jobs_btn = _btn(script_buttons, "🕘  From Saved Jobs", add_from_jobs, side="left")
@@ -6143,7 +6567,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             run_bar, "▶  Run Script", run_script, "#27ae60", size="md", side="left", padx=(0, 8)
         )
         run_script_btn.configure(takefocus=False)
-        run_btn = _btn(run_bar, "▶  Run Group", run_group, "#27ae60", size="md", side="left", padx=(0, 8))
+        run_btn = _btn(
+            run_bar, "▶  Run Group", run_group, "#27ae60", size="md", side="left", padx=(0, 8)
+        )
         export_btn = _btn(run_bar, "⇩  Export Group to Excel", export_group, size="md", side="left")
 
         def group_run_idle_state():
@@ -6201,9 +6627,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         def _on_destroy(event):
             # <Destroy> of every child widget also reaches the Toplevel binding
-            if event.widget is dialog and getattr(self, "_script_groups_select", None) is select_target:
+            if (
+                event.widget is dialog
+                and getattr(self, "_script_groups_select", None) is select_target
+            ):
                 self._script_groups_select = None
-            if event.widget is dialog and getattr(self, "_script_groups_refresh", None) is registered:
+            if (
+                event.widget is dialog
+                and getattr(self, "_script_groups_refresh", None) is registered
+            ):
                 self._script_groups_refresh = None
 
         dialog.bind("<Destroy>", _on_destroy, add="+")
@@ -6214,9 +6646,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         """Save current jobs as a preset"""
         current_profile = self.profile_combo.get()
 
-        profile_jobs = [
-            job for job in self.saved_jobs if _belongs_to_profile(job, current_profile)
-        ]
+        profile_jobs = [job for job in self.saved_jobs if _belongs_to_profile(job, current_profile)]
 
         for index, job in enumerate(profile_jobs, start=1):
             job["run_index"] = index
@@ -6464,7 +6894,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 try:
                     # ลบเฉพาะ Job ของ Profile ปัจจุบัน
                     self.saved_jobs = [
-                        job for job in self.saved_jobs
+                        job
+                        for job in self.saved_jobs
                         if not isinstance(job, dict) or job.get("profile") != current_profile
                     ]
 
@@ -6477,9 +6908,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
                     saved = self.save_jobs()
                 except Exception as e:
-                    self._restore_jobs_snapshot(
-                        saved_jobs_before, original_jobs, jobs_snapshot
-                    )
+                    self._restore_jobs_snapshot(saved_jobs_before, original_jobs, jobs_snapshot)
                     messagebox.showerror(
                         "Load Preset Failed",
                         f"Preset '{preset_name}' was not loaded. "
@@ -6490,9 +6919,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     return
 
                 if not saved:
-                    self._restore_jobs_snapshot(
-                        saved_jobs_before, original_jobs, jobs_snapshot
-                    )
+                    self._restore_jobs_snapshot(saved_jobs_before, original_jobs, jobs_snapshot)
                     return
                 self.update_jobs_list()
 
@@ -7248,7 +7675,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             success_msg += "\n".join(inserted_items)
 
             if insert_mode == "variable" and self.auto_sync_enabled.get():
-                success_msg += "\n\n🔄 Auto-sync enabled - variables use the latest data on every Run"
+                success_msg += (
+                    "\n\n🔄 Auto-sync enabled - variables use the latest data on every Run"
+                )
 
             messagebox.showinfo("Success", success_msg, parent=dialog)
             dialog.destroy()
@@ -7721,7 +8150,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return loading_dialog
 
     def _execute_query_background(
-        self, sql_query, loading_dialog, engine: Any = None, debug_mode=None,
+        self,
+        sql_query,
+        loading_dialog,
+        engine: Any = None,
+        debug_mode=None,
         password: Optional[str] = None,
     ) -> None:
         """NEW: Execute query in background with comprehensive error logging.
@@ -8096,7 +8529,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             host_clean = _host_without_port(host)
             # oracledb format: host:port/?service_name=<database>
             return DatabaseConnectorGUI._render_db_url(
-                "oracle+oracledb", user, password, host_clean, port_clean,
+                "oracle+oracledb",
+                user,
+                password,
+                host_clean,
+                port_clean,
                 query={"service_name": database} if database else None,
             )
         else:
@@ -8309,16 +8746,32 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             _box_outer, box = ui_round_frame(frame, fill=UI["danger_soft"], radius=8, pad=2)
             _box_outer.pack(fill="x")
             msg = str(error).strip()
-            tk.Label(box, text=msg if len(msg) <= 400 else msg[:399] + "…", bg=UI["danger_soft"],
-                     fg=UI["danger"], font=("Consolas", 9), anchor="w", justify="left",
-                     wraplength=470).pack(fill="x", padx=12, pady=10)
-            tk.Label(frame, text="ลองตรวจสอบ", bg=UI["card"], fg=UI["muted"], font=UI_FONT_LABEL,
-                     anchor="w").pack(fill="x", pady=(12, 2))
-            for tip in ("•  User / Password ถูกต้อง และยังไม่หมดอายุ",
-                        "•  Host, Port และ Database / Service Name",
-                        "•  ต่อ VPN / network ของธนาคารอยู่"):
-                tk.Label(frame, text=tip, bg=UI["card"], fg=UI["text"], font=UI_FONT,
-                         anchor="w").pack(fill="x")
+            tk.Label(
+                box,
+                text=msg if len(msg) <= 400 else msg[:399] + "…",
+                bg=UI["danger_soft"],
+                fg=UI["danger"],
+                font=("Consolas", 9),
+                anchor="w",
+                justify="left",
+                wraplength=470,
+            ).pack(fill="x", padx=12, pady=10)
+            tk.Label(
+                frame,
+                text="ลองตรวจสอบ",
+                bg=UI["card"],
+                fg=UI["muted"],
+                font=UI_FONT_LABEL,
+                anchor="w",
+            ).pack(fill="x", pady=(12, 2))
+            for tip in (
+                "•  User / Password ถูกต้อง และยังไม่หมดอายุ",
+                "•  Host, Port และ Database / Service Name",
+                "•  ต่อ VPN / network ของธนาคารอยู่",
+            ):
+                tk.Label(
+                    frame, text=tip, bg=UI["card"], fg=UI["text"], font=UI_FONT, anchor="w"
+                ).pack(fill="x")
 
         choice = ui_dialog(
             self.root,
@@ -8327,7 +8780,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             f"Profile {profile} ต่อ {self.db_type.get()} ไม่ได้ ข้อความจากฐานข้อมูล:",
             tone="danger",
             build_body=body,
-            buttons=(("แก้ไขข้อมูลเชื่อมต่อ", "edit", "secondary"), ("↻  ลองใหม่", "retry", "primary")),
+            buttons=(
+                ("แก้ไขข้อมูลเชื่อมต่อ", "edit", "secondary"),
+                ("↻  ลองใหม่", "retry", "primary"),
+            ),
             cancel_value=None,
             message=str(error),
         )
@@ -8511,8 +8967,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             print(f"Table data file is missing: {error}")
             return None
         data = self.loaded_table_data
-        if not (isinstance(data, dict)
-                and getattr(self, "last_table_data_mtime", None) == mtime):
+        if not (isinstance(data, dict) and getattr(self, "last_table_data_mtime", None) == mtime):
             try:
                 with open(self.table_data_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -8618,8 +9073,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         """Write why `action` was refused to Execution Logs. No popup."""
         self.results_text.insert(
             tk.END,
-            f"⏳ {action}: ทำไม่ได้ระหว่างที่มีงานรันอยู่ — "
-            "รอให้งานเสร็จหรือกด ⏹ Stop ก่อน\n",
+            f"⏳ {action}: ทำไม่ได้ระหว่างที่มีงานรันอยู่ — " "รอให้งานเสร็จหรือกด ⏹ Stop ก่อน\n",
         )
         self.results_text.see(tk.END)
 
@@ -8650,18 +9104,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         self._log_blocked(action)
         return True
 
-    def _block_if_profile_mismatch(
-        self, action: str, target: Optional[RunTarget] = None
-    ) -> bool:
+    def _block_if_profile_mismatch(self, action: str, target: Optional[RunTarget] = None) -> bool:
         """Log and block only when the selected and connected Profiles differ."""
         profile_widget = getattr(self, "profile_combo", None)
         selected_value = profile_widget.get() if profile_widget is not None else ""
         selected_profile = selected_value.strip() if isinstance(selected_value, str) else ""
         target = target if target is not None else self._capture_run_target()
         connected_value = (
-            target.info.profile
-            if target is not None and target.info is not None
-            else ""
+            target.info.profile if target is not None and target.info is not None else ""
         )
         connected_profile = connected_value.strip() if isinstance(connected_value, str) else ""
         if not selected_profile or not connected_profile or selected_profile == connected_profile:
@@ -8773,7 +9223,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             cutoff = _dt.datetime.now().timestamp() - self.RUN_LOG_KEEP_DAYS * 86400
             for name in os.listdir(self._log_dir):
                 path = os.path.join(self._log_dir, name)
-                if name.startswith("run_") and name.endswith(".log") and os.path.getmtime(path) < cutoff:
+                if (
+                    name.startswith("run_")
+                    and name.endswith(".log")
+                    and os.path.getmtime(path) < cutoff
+                ):
                     os.remove(path)
         except Exception as e:
             print(f"Run log: {e}")
@@ -8961,8 +9415,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         self._run_lock_extra = [
             (button, idle_state)
             for button, idle_state in getattr(self, "_run_lock_extra", [])
-            if self._widget_alive(button)
-            and self._set_extra_lock_state(button, idle_state, busy)
+            if self._widget_alive(button) and self._set_extra_lock_state(button, idle_state, busy)
         ]
 
     def _set_extra_lock_state(self, button, idle_state: Callable[[], str], busy: bool) -> bool:
@@ -9000,11 +9453,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         found = set(risks.values())
         notes = []
         if SqlRisk.SCHEMA_CHANGE in found:
-            notes.append("DDL (CREATE/ALTER/DROP/TRUNCATE) — บาง database commit ทันทีและย้อนกลับไม่ได้")
+            notes.append(
+                "DDL (CREATE/ALTER/DROP/TRUNCATE) — บาง database commit ทันทีและย้อนกลับไม่ได้"
+            )
         if SqlRisk.ADMIN in found:
             notes.append("ADMIN (user / grant / system) — ตรวจสอบสิทธิ์และเป้าหมายให้แน่ใจ")
         if SqlRisk.UNKNOWN in found:
-            notes.append("UNKNOWN (procedure / block / คำสั่งอื่น) — ระบุผลกระทบจากข้อความ SQL ไม่ได้")
+            notes.append(
+                "UNKNOWN (procedure / block / คำสั่งอื่น) — ระบุผลกระทบจากข้อความ SQL ไม่ได้"
+            )
 
         if target is None:
             target = self._capture_run_target()
@@ -9023,45 +9480,79 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             _box_outer, box = ui_round_frame(frame, fill="#FEF3C7", radius=8, pad=2)
             _box_outer.pack(fill="x")
             for job in changes[:6]:
-                tk.Label(box, text=f"[{risks[id(job)].value}]  {job.get('name') or 'SQL Editor'}",
-                         bg="#FEF3C7", fg=UI["text"],
-                         font=UI_FONT_SEMI, anchor="w").pack(fill="x", padx=12, pady=(8, 0))
+                tk.Label(
+                    box,
+                    text=f"[{risks[id(job)].value}]  {job.get('name') or 'SQL Editor'}",
+                    bg="#FEF3C7",
+                    fg=UI["text"],
+                    font=UI_FONT_SEMI,
+                    anchor="w",
+                ).pack(fill="x", padx=12, pady=(8, 0))
                 sql = " ".join(str(job.get("query", "")).split())
-                tk.Label(box, text=sql if len(sql) <= 90 else sql[:89] + "…", bg="#FEF3C7",
-                         fg=UI["muted"], font=("Consolas", 9), anchor="w").pack(fill="x", padx=12)
+                tk.Label(
+                    box,
+                    text=sql if len(sql) <= 90 else sql[:89] + "…",
+                    bg="#FEF3C7",
+                    fg=UI["muted"],
+                    font=("Consolas", 9),
+                    anchor="w",
+                ).pack(fill="x", padx=12)
             if len(changes) > 6:
-                tk.Label(box, text=f"… และอีก {len(changes) - 6} คำสั่ง", bg="#FEF3C7",
-                         fg=UI["muted"], font=UI_FONT_SM, anchor="w").pack(fill="x", padx=12)
+                tk.Label(
+                    box,
+                    text=f"… และอีก {len(changes) - 6} คำสั่ง",
+                    bg="#FEF3C7",
+                    fg=UI["muted"],
+                    font=UI_FONT_SM,
+                    anchor="w",
+                ).pack(fill="x", padx=12)
             tk.Frame(box, bg="#FEF3C7", height=8).pack()
             info = tk.Frame(frame, bg=UI["card"])
             info.pack(fill="x", pady=(12, 0))
             for r, (k, v) in enumerate((("Profile", profile), ("Database", target_text))):
                 tk.Label(info, text=k, bg=UI["card"], fg=UI["muted"], font=UI_FONT_SM).grid(
-                    row=r, column=0, sticky="w", padx=(0, 16), pady=1)
+                    row=r, column=0, sticky="w", padx=(0, 16), pady=1
+                )
                 tk.Label(info, text=v, bg=UI["card"], fg=UI["text"], font=UI_FONT_SEMI).grid(
-                    row=r, column=1, sticky="w", pady=1)
-            tk.Label(frame, text="ⓘ  ย้อนกลับไม่ได้หลัง commit", bg=UI["card"], fg=UI["danger"],
-                     font=UI_FONT_SM, anchor="w").pack(fill="x", pady=(10, 0))
+                    row=r, column=1, sticky="w", pady=1
+                )
+            tk.Label(
+                frame,
+                text="ⓘ  ย้อนกลับไม่ได้หลัง commit",
+                bg=UI["card"],
+                fg=UI["danger"],
+                font=UI_FONT_SM,
+                anchor="w",
+            ).pack(fill="x", pady=(10, 0))
             for note in notes:
-                tk.Label(frame, text="⚠  " + note, bg=UI["card"], fg=UI["danger"],
-                         font=UI_FONT_SM, anchor="w", justify="left", wraplength=520).pack(
-                    fill="x", pady=(2, 0))
+                tk.Label(
+                    frame,
+                    text="⚠  " + note,
+                    bg=UI["card"],
+                    fg=UI["danger"],
+                    font=UI_FONT_SM,
+                    anchor="w",
+                    justify="left",
+                    wraplength=520,
+                ).pack(fill="x", pady=(2, 0))
 
-        return bool(ui_dialog(
-            self.root,
-            "Confirm Data Change",
-            "ยืนยันการแก้ไขข้อมูล",
-            f"มี {len(changes)} คำสั่งที่จะแก้ไขข้อมูลและ commit ทันที ตรวจสอบก่อนกดรัน",
-            tone="warn",
-            build_body=body,
-            buttons=(("ยกเลิก", False, "secondary"), ("▶  รันและ commit", True, "danger")),
-            cancel_value=False,
-            focus_value=False,
-            message=f"{len(changes)} statement(s) will CHANGE DATA and be committed immediately:\n\n"
-            + "\n".join(lines)
-            + "".join(f"\n⚠ {note}" for note in notes)
-            + f"\n\nProfile : {profile}\nDatabase: {target_text}",
-        ))
+        return bool(
+            ui_dialog(
+                self.root,
+                "Confirm Data Change",
+                "ยืนยันการแก้ไขข้อมูล",
+                f"มี {len(changes)} คำสั่งที่จะแก้ไขข้อมูลและ commit ทันที ตรวจสอบก่อนกดรัน",
+                tone="warn",
+                build_body=body,
+                buttons=(("ยกเลิก", False, "secondary"), ("▶  รันและ commit", True, "danger")),
+                cancel_value=False,
+                focus_value=False,
+                message=f"{len(changes)} statement(s) will CHANGE DATA and be committed immediately:\n\n"
+                + "\n".join(lines)
+                + "".join(f"\n⚠ {note}" for note in notes)
+                + f"\n\nProfile : {profile}\nDatabase: {target_text}",
+            )
+        )
 
     def execute_query(self):
         """Execute the SQL query with comprehensive error handling and retry capability"""
@@ -9107,7 +9598,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         debug_mode = self.debug_mode.get()
         run_password = self._connected_password_for(target.engine)
         self._execute_query_background(
-            sql_query, loading_dialog, engine=target.engine, debug_mode=debug_mode,
+            sql_query,
+            loading_dialog,
+            engine=target.engine,
+            debug_mode=debug_mode,
             password=run_password,
         )
 
@@ -9756,6 +10250,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     def sort_treeview(self, tree, col, reverse):
         """Sort treeview by column"""
+
         def _key(item):
             value = item[0]
             try:  # numbers sort as numbers ("9" before "10"); text after them
@@ -9866,9 +10361,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             current_db_name = self.db_name.get().strip()
             connection_credentials = (
                 getattr(self, "db_user", None).get() if getattr(self, "db_user", None) else "",
-                getattr(self, "db_password", None).get()
-                if getattr(self, "db_password", None)
-                else "",
+                (
+                    getattr(self, "db_password", None).get()
+                    if getattr(self, "db_password", None)
+                    else ""
+                ),
                 getattr(self, "db_host", None).get() if getattr(self, "db_host", None) else "",
                 getattr(self, "db_port", None).get() if getattr(self, "db_port", None) else "",
             )
@@ -10029,7 +10526,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                                     )
                                                     tables = [row[0] for row in result]
                                             else:
-                                                tables = temp_inspector.get_table_names(schema=schema)
+                                                tables = temp_inspector.get_table_names(
+                                                    schema=schema
+                                                )
 
                                             if len(tables) > 0:
                                                 print(
@@ -10109,8 +10608,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             except Exception as e:
                 # Handle error in main thread
                 self.root.after(
-                    0, lambda err=e, pw=credentials[1]: self.on_list_tables_error(
-                        err, loading_dialog, pw)
+                    0,
+                    lambda err=e, pw=credentials[1]: self.on_list_tables_error(
+                        err, loading_dialog, pw
+                    ),
                 )
 
         # Start background thread
@@ -10572,7 +11073,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         self.save_job_btn.config(state="disabled")
 
         def finish(
-            status, result_data=None, query_type="select", error=None, query_time=0,
+            status,
+            result_data=None,
+            query_type="select",
+            error=None,
+            query_time=0,
             error_log=None,
         ):
             running_jobs.discard(id(job))
@@ -10666,8 +11171,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         else:
             profile_jobs = self.get_jobs_to_run()
             list_numbers = {
-                id(job): number
-                for number, job in enumerate(self._current_profile_jobs(), start=1)
+                id(job): number for number, job in enumerate(self._current_profile_jobs(), start=1)
             }
         if DatabaseConnectorGUI._block_if_job_profile_mismatch(self, "Run all", profile_jobs):
             return
@@ -10925,7 +11429,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 "Status      : Success\n",
             )
             if log_sql:
-                self._write_run_log(f"SQL         : {' '.join(str(job.get('query', '')).split())}\n")
+                self._write_run_log(
+                    f"SQL         : {' '.join(str(job.get('query', '')).split())}\n"
+                )
             self.results_text.see(tk.END)
             if not show_popup:
                 return
@@ -10946,11 +11452,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             )
             if log_sql:
                 self.results_text.insert(tk.END, summary + f"Error       : {error}\n")
-                self._write_run_log(f"SQL         : {' '.join(str(job.get('query', '')).split())}\n")
+                self._write_run_log(
+                    f"SQL         : {' '.join(str(job.get('query', '')).split())}\n"
+                )
             else:
                 self.results_text.insert(tk.END, summary)
                 # Full error on screen only (it may hold SQL); the run log gets type + code
-                raw_insert = getattr(self, "_results_text_raw_insert", None) or self.results_text.insert
+                raw_insert = (
+                    getattr(self, "_results_text_raw_insert", None) or self.results_text.insert
+                )
                 raw_insert(tk.END, f"Error       : {error}\n")
                 self._write_run_log(f"Error       : {error_log or 'code=-'}\n")
             self.results_text.see(tk.END)
@@ -10978,7 +11488,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             "time": pd.Timestamp.now(),
             "engine": self.engine,
             "items": {
-                r.get("_run_key") or (r["Name"], str(r["_job"].get("query", "")).strip()): r["_data"]
+                r.get("_run_key")
+                or (r["Name"], str(r["_job"].get("query", "")).strip()): r["_data"]
                 for r in job_results
                 if r["_error"] is None and r["_query_type"] == "select"
             },
@@ -11064,28 +11575,52 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             choice = tk.BooleanVar(value=True)
 
             def option(value, title, desc):
-                _card_outer, card = ui_round_frame(frame, fill=UI["card"], border=UI["border"], radius=8, pad=2)
+                _card_outer, card = ui_round_frame(
+                    frame, fill=UI["card"], border=UI["border"], radius=8, pad=2
+                )
                 _card_outer.pack(fill="x", pady=(0, 8))
                 card.configure(cursor="hand2")
-                rb = tk.Radiobutton(card, variable=choice, value=value, bg=UI["card"],
-                                    activebackground=UI["card"], selectcolor="#FFFFFF",
-                                    highlightthickness=0, bd=0, cursor="hand2")
+                rb = tk.Radiobutton(
+                    card,
+                    variable=choice,
+                    value=value,
+                    bg=UI["card"],
+                    activebackground=UI["card"],
+                    selectcolor="#FFFFFF",
+                    highlightthickness=0,
+                    bd=0,
+                    cursor="hand2",
+                )
                 rb.pack(side="left", padx=(12, 6), pady=10, anchor="n")
                 ui_round_check(rb)
                 col = tk.Frame(card, bg=UI["card"])
                 col.pack(side="left", fill="x", expand=True, pady=8)
-                t = tk.Label(col, text=title, bg=UI["card"], fg=UI["text"], font=UI_FONT_SEMI, anchor="w")
+                t = tk.Label(
+                    col, text=title, bg=UI["card"], fg=UI["text"], font=UI_FONT_SEMI, anchor="w"
+                )
                 t.pack(fill="x")
-                d = tk.Label(col, text=desc, bg=UI["card"], fg=UI["muted"], font=UI_FONT_SM,
-                             anchor="w", justify="left", wraplength=400)
+                d = tk.Label(
+                    col,
+                    text=desc,
+                    bg=UI["card"],
+                    fg=UI["muted"],
+                    font=UI_FONT_SM,
+                    anchor="w",
+                    justify="left",
+                    wraplength=400,
+                )
                 d.pack(fill="x")
                 for w in (card, col, t, d):
                     w.bind("<Button-1>", lambda _e: choice.set(value))
                 return card, (card, col, t, d, rb)
 
             cards = [
-                option(True, "ใช้ผลเดิม (เร็ว)", "Export ทันทีจากผลที่รันไว้"
-                       + (f" อีก {others} Job ที่ยังไม่มีผลจะถูกรันให้" if others else "")),
+                option(
+                    True,
+                    "ใช้ผลเดิม (เร็ว)",
+                    "Export ทันทีจากผลที่รันไว้"
+                    + (f" อีก {others} Job ที่ยังไม่มีผลจะถูกรันให้" if others else ""),
+                ),
                 option(False, "รัน Query ใหม่ทั้งหมด", "ได้ข้อมูลล่าสุด แต่ใช้เวลานานกว่า"),
             ]
 
@@ -11337,9 +11872,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         t0 = time.time()
 
                         # ---- ตั้งชื่อ Sheet จากชื่อ Job (<=31 ตัว, ห้ามมี [ ] : * ? / \ , ห้ามซ้ำ) ----
-                        base = re.sub(
-                            r"[\[\]\:\*\?\/\\]", "_", strip_illegal(str(job_name))
-                        ).strip().strip("'")
+                        base = (
+                            re.sub(r"[\[\]\:\*\?\/\\]", "_", strip_illegal(str(job_name)))
+                            .strip()
+                            .strip("'")
+                        )
                         base = (base or f"Job{idx}")[:31]
                         sheet = base
                         n = 2
@@ -11356,7 +11893,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         try:
                             preloaded_df = job.get("_export_dataframe")
                             if preloaded_df is None and find_table_variables(query):
-                                rendered = render_table_variables(query, export_tables, export_db_type)
+                                rendered = render_table_variables(
+                                    query, export_tables, export_db_type
+                                )
                                 if not rendered.ok:
                                     raise ValueError(
                                         "Table variable has no data / is ambiguous: "
@@ -11386,9 +11925,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                         "Query": query,
                                     },
                                 )
-                                pd.DataFrame(
-                                    {k: [v] for k, v in skipped_row.items()}
-                                ).to_excel(writer, sheet_name=sheet, index=False)
+                                pd.DataFrame({k: [v] for k, v in skipped_row.items()}).to_excel(
+                                    writer, sheet_name=sheet, index=False
+                                )
                                 force_literal_strings(writer.sheets[sheet])
                                 continue
                             query_start = time.time()
@@ -11465,7 +12004,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                     # column is exported as it is (not cleaned)
                                     log_suppressed("Export cell cleanup skipped", clean_error)
 
-
                             # ตัด timezone ออก (openpyxl เขียน datetime ที่มี tz ไม่ได้)
                             for col in df.columns:
                                 if isinstance(df[col].dtype, pd.DatetimeTZDtype):
@@ -11491,9 +12029,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                     column_values = df.iloc[:, column_index]
                                     oversized = column_values.map(_excel_text_too_long)
                                     if oversized.any():
-                                        df.iloc[:, column_index] = column_values.mask(
-                                            oversized, ""
-                                        )
+                                        df.iloc[:, column_index] = column_values.mask(oversized, "")
                                         job_warning = True
                                         log(
                                             f"⚠️ Warning: Job '{job_name}', column "
@@ -11611,15 +12147,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                                 job_name,
                                 {"Status": "Failed", "Error": error_text, "Query": query},
                             )
-                            pd.DataFrame(
-                                {k: [v] for k, v in failed_row.items()}
-                            ).to_excel(writer, sheet_name=sheet, index=False)
+                            pd.DataFrame({k: [v] for k, v in failed_row.items()}).to_excel(
+                                writer, sheet_name=sheet, index=False
+                            )
                             force_literal_strings(writer.sheets[sheet])
 
                     if not writer.sheets:
                         # Stopped before the first job: a workbook needs one sheet
                         pd.DataFrame(
-                            {"Status": ["Stopped"], "Message": ["Export was stopped before any job ran"]}
+                            {
+                                "Status": ["Stopped"],
+                                "Message": ["Export was stopped before any job ran"],
+                            }
                         ).to_excel(writer, sheet_name="Export", index=False)
 
                 temp_handle.close()  # flush fully before replace (Windows: close before rename)
@@ -11651,9 +12190,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                         log(f"⚠️ Could not delete temporary file: {temp_path} ({remove_error})\n")
 
             elapsed = time.time() - start_all
-            self.root.after(
-                0, lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error)
-            )
+            self.root.after(0, lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -11864,7 +12401,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         if busy:
             self._cancel_deferred_connection_reset()  # never stack two timers
             self._reset_after_id = self.root.after(
-                500, lambda: self._run_deferred_connection_reset(engine_at_switch))
+                500, lambda: self._run_deferred_connection_reset(engine_at_switch)
+            )
             return
 
         self._cancel_deferred_connection_reset()
@@ -12116,21 +12654,30 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         badge.pack(side="left", padx=(0, 14))
         titles = tk.Frame(head, bg=CARD)
         titles.pack(side="left", fill="x")
-        tk.Label(titles, text="สร้าง Profile ใหม่", bg=CARD, fg=UI["text"],
-                 font=UI_FONT_TITLE).pack(anchor="w")
-        tk.Label(titles, text="บันทึกข้อมูลเชื่อมต่อไว้ใช้ครั้งถัดไป เลือก Profile แล้วกด Connect ได้เลย",
-                 bg=CARD, fg=UI["muted"], font=UI_FONT_SM).pack(anchor="w")
+        tk.Label(
+            titles, text="สร้าง Profile ใหม่", bg=CARD, fg=UI["text"], font=UI_FONT_TITLE
+        ).pack(anchor="w")
+        tk.Label(
+            titles,
+            text="บันทึกข้อมูลเชื่อมต่อไว้ใช้ครั้งถัดไป เลือก Profile แล้วกด Connect ได้เลย",
+            bg=CARD,
+            fg=UI["muted"],
+            font=UI_FONT_SM,
+        ).pack(anchor="w")
 
         def label(parent, text, required=False):
             row = tk.Frame(parent, bg=CARD)
             row.pack(fill="x", pady=(0, 4))
             tk.Label(row, text=text, bg=CARD, fg=UI["text"], font=UI_FONT_LABEL).pack(side="left")
             if required:
-                tk.Label(row, text="*", bg=CARD, fg=UI["danger"], font=UI_FONT_LABEL).pack(side="left")
+                tk.Label(row, text="*", bg=CARD, fg=UI["danger"], font=UI_FONT_LABEL).pack(
+                    side="left"
+                )
 
         def helper(parent, text):
-            tk.Label(parent, text=text, bg=CARD, fg=UI["muted"], font=UI_FONT_SM,
-                     anchor="w").pack(fill="x", pady=(3, 0))
+            tk.Label(parent, text=text, bg=CARD, fg=UI["muted"], font=UI_FONT_SM, anchor="w").pack(
+                fill="x", pady=(3, 0)
+            )
 
         def entry(parent, show=None):
             e = ttk.Entry(parent, font=UI_FONT, style="Fluent.TEntry", show=show or "")
@@ -12146,8 +12693,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return box, e
 
         # Profile name
-        box, name_entry = field(body, "ชื่อ Profile", True,
-                                hint="ตั้งให้รู้ว่าต่อที่ไหน เช่น uat select, prod readonly")
+        box, name_entry = field(
+            body, "ชื่อ Profile", True, hint="ตั้งให้รู้ว่าต่อที่ไหน เช่น uat select, prod readonly"
+        )
         box.pack(fill="x", pady=(0, 14))
 
         # Database type: 4 cards
@@ -12158,24 +12706,39 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         cards_row = tk.Frame(type_box, bg=CARD)
         cards_row.pack(fill="x")
         type_cards = {}
-        for col, (db, title) in enumerate((("Oracle", "Oracle"), ("PostgreSQL", "PostgreSQL"),
-                                           ("MySQL", "MySQL"), ("Microsoft SQL Server", "SQL Server"))):
+        for col, (db, title) in enumerate(
+            (
+                ("Oracle", "Oracle"),
+                ("PostgreSQL", "PostgreSQL"),
+                ("MySQL", "MySQL"),
+                ("Microsoft SQL Server", "SQL Server"),
+            )
+        ):
             cards_row.columnconfigure(col, weight=1, uniform="type")
-            _type_outer, card = ui_round_frame(cards_row, fill=CARD, border=UI["border_strong"], radius=8, pad=2)
+            _type_outer, card = ui_round_frame(
+                cards_row, fill=CARD, border=UI["border_strong"], radius=8, pad=2
+            )
             _type_outer.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 8, 0))
             card.configure(cursor="hand2")
             t = tk.Label(card, text=title, bg=CARD, fg=UI["text"], font=UI_FONT_SEMI, anchor="w")
             t.pack(fill="x", padx=12, pady=(8, 0))
-            p = tk.Label(card, text=f"port {port_defaults[db]}", bg=CARD, fg=UI["muted"],
-                         font=UI_FONT_SM, anchor="w")
+            p = tk.Label(
+                card,
+                text=f"port {port_defaults[db]}",
+                bg=CARD,
+                fg=UI["muted"],
+                font=UI_FONT_SM,
+                anchor="w",
+            )
             p.pack(fill="x", padx=12, pady=(0, 8))
             for w in (card, t, p):
                 w.bind("<Button-1>", lambda _e, v=db: type_var.set(v))
             type_cards[db] = (card, t, p)
 
         tk.Frame(body, bg=UI["border"], height=1).pack(fill="x", pady=(0, 12))
-        tk.Label(body, text="การเชื่อมต่อ", bg=CARD, fg=UI["text"],
-                 font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 8))
+        tk.Label(
+            body, text="การเชื่อมต่อ", bg=CARD, fg=UI["text"], font=("Segoe UI Semibold", 11)
+        ).pack(anchor="w", pady=(0, 8))
 
         # Host + Port
         row1 = tk.Frame(body, bg=CARD)
@@ -12188,8 +12751,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         pb.grid(row=0, column=1, sticky="new")
         port_entry.insert(0, port_defaults["PostgreSQL"])
 
-        db_box, dbname_entry = field(body, "Database / Service Name",
-                                     hint="Oracle ใส่ Service Name · SQL Server ถ้าว่างจะต่อ master")
+        db_box, dbname_entry = field(
+            body,
+            "Database / Service Name",
+            hint="Oracle ใส่ Service Name · SQL Server ถ้าว่างจะต่อ master",
+        )
         db_box.pack(fill="x", pady=(0, 12))
 
         # User + Password
@@ -12202,8 +12768,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         pwb, pass_entry = field(row2, "Password", True, show="*")
         pwb.grid(row=0, column=1, sticky="new")
         pass_entry.configure(style="Password.Fluent.TEntry")
-        eye = tk.Label(pass_entry, text=PASSWORD_ICON_SHOW, font=("Segoe MDL2 Assets", 11),
-                       bg="#FFFFFF", fg=UI["muted"], cursor="hand2", bd=0, padx=4)
+        eye = tk.Label(
+            pass_entry,
+            text=PASSWORD_ICON_SHOW,
+            font=("Segoe MDL2 Assets", 11),
+            bg="#FFFFFF",
+            fg=UI["muted"],
+            cursor="hand2",
+            bd=0,
+            padx=4,
+        )
         eye.place(relx=1.0, rely=0.5, x=-6, anchor="e")
 
         def _toggle_eye(_e=None):
@@ -12216,8 +12790,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         # Test result (hidden until "Test connection" is used)
         _result_outer, result_box = ui_round_frame(body, fill=CARD, radius=8, pad=1)
         _result_outer.pack(fill="x")
-        result_label = tk.Label(result_box, text="", bg=CARD, font=UI_FONT_SEMI, anchor="w",
-                                justify="left", wraplength=540)
+        result_label = tk.Label(
+            result_box,
+            text="",
+            bg=CARD,
+            font=UI_FONT_SEMI,
+            anchor="w",
+            justify="left",
+            wraplength=540,
+        )
 
         def _on_type_change(*_):
             db = type_var.get()
@@ -12227,8 +12808,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 on = key == db
                 bg = "#EFF6FF" if on else CARD
                 ui_round_frame_set(card, bg, UI["primary"] if on else UI["border_strong"])
-                t.config(bg=bg, fg=UI["primary"] if on else UI["text"],
-                         text=(("✓  " if on else "") + t.cget("text").replace("✓  ", "")))
+                t.config(
+                    bg=bg,
+                    fg=UI["primary"] if on else UI["text"],
+                    text=(("✓  " if on else "") + t.cget("text").replace("✓  ", "")),
+                )
                 p.config(bg=bg)
 
         type_var.trace_add("write", _on_type_change)
@@ -12243,8 +12827,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         def test_connection():
             """Try the entered details with a throw-away connection (main one untouched)."""
             db_type = type_var.get()
-            args = (db_type, user_entry.get().strip(), pass_entry.get(), host_entry.get().strip(),
-                    port_entry.get().strip().split(":")[0], dbname_entry.get().strip())
+            args = (
+                db_type,
+                user_entry.get().strip(),
+                pass_entry.get(),
+                host_entry.get().strip(),
+                port_entry.get().strip().split(":")[0],
+                dbname_entry.get().strip(),
+            )
             result_label.config(text="⏳  กำลังทดสอบการเชื่อมต่อ…", bg="#FEF3C7", fg=UI["warn"])
             ui_round_frame_set(result_box, "#FEF3C7")
             result_label.pack(fill="x", padx=12, pady=10)
@@ -12257,7 +12847,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                     if not dialog.winfo_exists():
                         return
                     ok, msg = outcome
-                    bg, fg = (UI["success_soft"], UI["success"]) if ok else (UI["danger_soft"], UI["danger"])
+                    bg, fg = (
+                        (UI["success_soft"], UI["success"])
+                        if ok
+                        else (UI["danger_soft"], UI["danger"])
+                    )
                     ui_round_frame_set(result_box, bg)
                     result_label.config(text=msg, bg=bg, fg=fg)
                     test_btn.config(state="normal")
@@ -12326,8 +12920,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Frame(dialog, bg=UI["border"], height=1).pack(fill="x")
         footer = tk.Frame(dialog, bg=UI["surface"])
         footer.pack(fill="x")
-        _test_outer, test_btn = ui_button(footer, "🔌  ทดสอบการเชื่อมต่อ", test_connection,
-                                          kind="secondary", size="md")
+        _test_outer, test_btn = ui_button(
+            footer, "🔌  ทดสอบการเชื่อมต่อ", test_connection, kind="secondary", size="md"
+        )
         _test_outer.pack(side=tk.LEFT, padx=24, pady=12)
         _create_outer, _ = ui_button(footer, "＋  สร้าง Profile", create, kind="primary", size="md")
         _create_outer.pack(side=tk.RIGHT, padx=(6, 24), pady=12)
@@ -12357,11 +12952,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return
 
         profile_jobs = [
-            job for job in getattr(self, "saved_jobs", [])
-            if _belongs_to_profile(job, profile_name)
+            job for job in getattr(self, "saved_jobs", []) if _belongs_to_profile(job, profile_name)
         ]
         profile_groups = [
-            group for group in self._ensure_script_groups_loaded()
+            group
+            for group in self._ensure_script_groups_loaded()
             if _belongs_to_profile(group, profile_name)
         ]
         delete_owned = False
@@ -12390,10 +12985,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 self.saved_profiles.clear()
                 self.saved_profiles.update(previous_profiles)
                 return
-            notes = (
-                self._delete_profile_jobs_and_groups(profile_name)
-                if delete_owned else []
-            )
+            notes = self._delete_profile_jobs_and_groups(profile_name) if delete_owned else []
             self.update_profile_list()
             self.results_text.insert(tk.END, f"🗑️ Deleted profile: {profile_name}\n\n")
             for note in notes:
@@ -12429,17 +13021,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         groups = self._ensure_script_groups_loaded()
         groups_before = list(groups)
-        groups[:] = [
-            group for group in groups
-            if not _belongs_to_profile(group, profile_name)
-        ]
+        groups[:] = [group for group in groups if not _belongs_to_profile(group, profile_name)]
         if len(groups) == len(groups_before):
             return []
         if not self.save_script_groups():
             groups[:] = groups_before
             return [
-                "⚠️ ลบ Profile และ Job แล้ว แต่ลบ Script Group ไม่สำเร็จ"
-                " — Script Group ยังอยู่"
+                "⚠️ ลบ Profile และ Job แล้ว แต่ลบ Script Group ไม่สำเร็จ" " — Script Group ยังอยู่"
             ]
         self._refresh_script_groups_window(None)
         return []
@@ -12556,8 +13144,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     def _in_list_key_parts(cls, key):
         """Parameter key -> (column, negated)."""
         if key.startswith(cls.NOT_IN_KEY_PREFIX):
-            return key[len(cls.NOT_IN_KEY_PREFIX):], True
-        return key[len(cls.IN_KEY_PREFIX):], False
+            return key[len(cls.NOT_IN_KEY_PREFIX) :], True
+        return key[len(cls.IN_KEY_PREFIX) :], False
 
     @classmethod
     def _replace_column_in_list(cls, sql, column, sql_values, negated=False):
@@ -12766,20 +13354,66 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return token
 
     # SQL keywords never taken as an IN-list column name
-    _IN_LIST_KEYWORDS = frozenset({
-        "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "ON", "CASE", "WHEN",
-        "THEN", "ELSE", "END", "HAVING", "BY", "IS", "NULL", "EXISTS", "BETWEEN",
-        "LIKE", "AS", "DISTINCT", "ALL", "ANY", "SOME", "UNION", "JOIN", "SET",
-        "VALUES", "WITH", "GROUP", "ORDER", "INTERSECT", "EXCEPT", "MINUS",
-        "IF", "ELSIF", "WHILE",
-    })
+    _IN_LIST_KEYWORDS = frozenset(
+        {
+            "SELECT",
+            "FROM",
+            "WHERE",
+            "AND",
+            "OR",
+            "NOT",
+            "IN",
+            "ON",
+            "CASE",
+            "WHEN",
+            "THEN",
+            "ELSE",
+            "END",
+            "HAVING",
+            "BY",
+            "IS",
+            "NULL",
+            "EXISTS",
+            "BETWEEN",
+            "LIKE",
+            "AS",
+            "DISTINCT",
+            "ALL",
+            "ANY",
+            "SOME",
+            "UNION",
+            "JOIN",
+            "SET",
+            "VALUES",
+            "WITH",
+            "GROUP",
+            "ORDER",
+            "INTERSECT",
+            "EXCEPT",
+            "MINUS",
+            "IF",
+            "ELSIF",
+            "WHILE",
+        }
+    )
     # Tokens allowed right before an IN-list column (besides the SQL start,
     # "(" and ","): anything else, e.g. `1 - n IN (5)`, makes the column part
     # of a larger expression, so the list is not detected. IF / ELSIF / WHILE
     # (PL/SQL conditions) are detected so the dialog can say why they are refused.
-    _IN_LIST_LEAD_WORDS = frozenset({
-        "NOT", "AND", "OR", "WHERE", "WHEN", "ON", "HAVING", "IF", "ELSIF", "WHILE",
-    })
+    _IN_LIST_LEAD_WORDS = frozenset(
+        {
+            "NOT",
+            "AND",
+            "OR",
+            "WHERE",
+            "WHEN",
+            "ON",
+            "HAVING",
+            "IF",
+            "ELSIF",
+            "WHILE",
+        }
+    )
 
     @classmethod
     def _is_name_token(cls, token: tuple) -> bool:
@@ -12807,22 +13441,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             index -= 1
         if index < 0 or not cls._is_name_token(tokens[index]):
             return None
-        while (index >= 2 and tokens[index - 1][:2] == ("punct", ".")
-               and cls._is_name_token(tokens[index - 2])):
+        while (
+            index >= 2
+            and tokens[index - 1][:2] == ("punct", ".")
+            and cls._is_name_token(tokens[index - 2])
+        ):
             index -= 2
         if not cls._is_in_list_lead(tokens[index - 1] if index > 0 else None):
             return None
         return index
 
     @staticmethod
-    def _in_list_value_tokens(sql: str, tokens: list, open_index: int,
-                              close_index: int) -> Optional[list]:
+    def _in_list_value_tokens(
+        sql: str, tokens: list, open_index: int, close_index: int
+    ) -> Optional[list]:
         """Value texts of the list between tokens[open_index] '(' and
         tokens[close_index] ')', split on ',' tokens of _scan_sql, so commas
         in comments and strings never split a value. Comments between values
         are dropped. None (skip the list) when it is empty, a subquery
         (SELECT / WITH), has an empty value or a comment inside a value."""
-        inner = tokens[open_index + 1:close_index]
+        inner = tokens[open_index + 1 : close_index]
         if not inner or (inner[0][0] == "word" and inner[0][1] in ("SELECT", "WITH")):
             return None
         groups, current = [], []
@@ -12837,9 +13475,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         for group in groups:
             if not group:
                 return None
-            if any(sql[a[4]:b[3]].strip() for a, b in zip(group, group[1:])):
+            if any(sql[a[4] : b[3]].strip() for a, b in zip(group, group[1:])):
                 return None  # a comment inside one value
-            values.append(sql[group[0][3]:group[-1][4]])
+            values.append(sql[group[0][3] : group[-1][4]])
         return values
 
     @staticmethod
@@ -12890,13 +13528,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             negated = cls._is_not_word(tokens[column_end - 1])
             if negated:
                 column_end -= 1
-            found.append({
-                "negated": negated,
-                "column": "".join(sql[t[3]:t[4]] for t in tokens[column_index:column_end]),
-                "span": (tokens[column_index][3], tokens[close_index][4]),
-                "vals_span": vals_span,
-                "tokens": values_tokens,
-            })
+            found.append(
+                {
+                    "negated": negated,
+                    "column": "".join(sql[t[3] : t[4]] for t in tokens[column_index:column_end]),
+                    "span": (tokens[column_index][3], tokens[close_index][4]),
+                    "vals_span": vals_span,
+                    "tokens": values_tokens,
+                }
+            )
         return found
 
     @staticmethod
@@ -12910,28 +13550,107 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
     # Leads of a nested list's own predicate inside its subquery / group
     _RESET_OWN_LEADS = frozenset({"AND", "OR", "WHERE", "ON"})
     # Words that may follow a positive group: it is not compared or computed with
-    _RESET_FOLLOW_WORDS = frozenset({
-        "AND", "OR", "GROUP", "ORDER", "HAVING", "UNION", "INTERSECT", "MINUS",
-        "EXCEPT", "FETCH", "LIMIT", "OFFSET", "RETURNING", "FOR", "WINDOW",
-        "CONNECT", "START", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
-        "NATURAL",
-    })
+    _RESET_FOLLOW_WORDS = frozenset(
+        {
+            "AND",
+            "OR",
+            "GROUP",
+            "ORDER",
+            "HAVING",
+            "UNION",
+            "INTERSECT",
+            "MINUS",
+            "EXCEPT",
+            "FETCH",
+            "LIMIT",
+            "OFFSET",
+            "RETURNING",
+            "FOR",
+            "WINDOW",
+            "CONNECT",
+            "START",
+            "WHERE",
+            "JOIN",
+            "INNER",
+            "LEFT",
+            "RIGHT",
+            "FULL",
+            "CROSS",
+            "NATURAL",
+        }
+    )
     # Clause words: the nearest one before a token tells which clause it is in
-    _RESET_CLAUSE_WORDS = frozenset({
-        "SELECT", "FROM", "WHERE", "ON", "HAVING", "SET", "GROUP", "ORDER", "USING",
-        "VALUES", "INTO", "CONNECT", "START", "RETURNING", "UPDATE", "DELETE", "MERGE",
-        "INSERT", "WITH", "UNION", "INTERSECT", "MINUS", "EXCEPT", "FETCH", "LIMIT",
-        "OFFSET", "WINDOW",
-    })
+    _RESET_CLAUSE_WORDS = frozenset(
+        {
+            "SELECT",
+            "FROM",
+            "WHERE",
+            "ON",
+            "HAVING",
+            "SET",
+            "GROUP",
+            "ORDER",
+            "USING",
+            "VALUES",
+            "INTO",
+            "CONNECT",
+            "START",
+            "RETURNING",
+            "UPDATE",
+            "DELETE",
+            "MERGE",
+            "INSERT",
+            "WITH",
+            "UNION",
+            "INTERSECT",
+            "MINUS",
+            "EXCEPT",
+            "FETCH",
+            "LIMIT",
+            "OFFSET",
+            "WINDOW",
+        }
+    )
     # Words in a subquery that make its rows depend on other rows (not monotone)
-    _RESET_UNSAFE_SUBQUERY_WORDS = frozenset({
-        "GROUP", "HAVING", "ROWNUM", "LIMIT", "FETCH", "OFFSET", "TOP", "CONNECT", "START",
-    })
-    _RESET_AGGREGATE_WORDS = frozenset({
-        "COUNT", "SUM", "MIN", "MAX", "AVG", "LISTAGG", "MEDIAN", "STDDEV", "VARIANCE",
-        "GROUP_CONCAT", "STRING_AGG", "ARRAY_AGG", "ROW_NUMBER", "RANK", "DENSE_RANK",
-        "FIRST_VALUE", "LAST_VALUE", "LAG", "LEAD", "NTILE", "OVER", "KEEP",
-    })
+    _RESET_UNSAFE_SUBQUERY_WORDS = frozenset(
+        {
+            "GROUP",
+            "HAVING",
+            "ROWNUM",
+            "LIMIT",
+            "FETCH",
+            "OFFSET",
+            "TOP",
+            "CONNECT",
+            "START",
+        }
+    )
+    _RESET_AGGREGATE_WORDS = frozenset(
+        {
+            "COUNT",
+            "SUM",
+            "MIN",
+            "MAX",
+            "AVG",
+            "LISTAGG",
+            "MEDIAN",
+            "STDDEV",
+            "VARIANCE",
+            "GROUP_CONCAT",
+            "STRING_AGG",
+            "ARRAY_AGG",
+            "ROW_NUMBER",
+            "RANK",
+            "DENSE_RANK",
+            "FIRST_VALUE",
+            "LAST_VALUE",
+            "LAG",
+            "LEAD",
+            "NTILE",
+            "OVER",
+            "KEEP",
+        }
+    )
 
     @staticmethod
     def _token_before(tokens: list, index: int) -> Optional[tuple]:
@@ -13009,9 +13728,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         parentheses level) has any LEFT / RIGHT / FULL / OUTER JOIN."""
         depth = tokens[on_index][2]
         start = on_index
-        while start > 0 and not (tokens[start - 1][2] < depth
-                                 or cls._is_word(tokens[start - 1], ("FROM",))
-                                 and tokens[start - 1][2] == depth):
+        while start > 0 and not (
+            tokens[start - 1][2] < depth
+            or cls._is_word(tokens[start - 1], ("FROM",))
+            and tokens[start - 1][2] == depth
+        ):
             start -= 1
         for at in range(start, len(tokens)):
             kind, value, level = tokens[at][:3]
@@ -13021,8 +13742,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 continue
             if value in cls._RESET_CLAUSE_WORDS and value not in ("ON", "USING"):
                 break  # WHERE / GROUP / UNION ...: the end of this FROM
-            if value == "JOIN" and cls._is_word(cls._token_before(tokens, at),
-                                                cls._RESET_OUTER_JOIN_WORDS):
+            if value == "JOIN" and cls._is_word(
+                cls._token_before(tokens, at), cls._RESET_OUTER_JOIN_WORDS
+            ):
                 return True
         return False
 
@@ -13068,8 +13790,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return token[1] == ")"
         return cls._is_word(token, cls._RESET_FOLLOW_WORDS)
 
-    _MERGE_ON_REASON = ("in the MERGE ON condition (removing values can change which rows "
-                        "are matched / inserted)")
+    _MERGE_ON_REASON = (
+        "in the MERGE ON condition (removing values can change which rows "
+        "are matched / inserted)"
+    )
     _OUTER_ON_REASON = "in the ON condition of an outer (LEFT / RIGHT / FULL) JOIN"
 
     @classmethod
@@ -13087,8 +13811,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             elif not balance and kind == "word" and value == "JOIN":
                 return False
             elif not balance and kind == "word" and value in cls._RESET_CLAUSE_WORDS:
-                return value == "USING" and any(
-                    cls._is_word(t, ("MERGE",)) for t in tokens[:at])
+                return value == "USING" and any(cls._is_word(t, ("MERGE",)) for t in tokens[:at])
         return False
 
     @classmethod
@@ -13114,8 +13837,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return None
 
     @classmethod
-    def _subquery_body_refusal(cls, tokens: list, open_index: int, close_index: int,
-                               list_index: int) -> Optional[str]:
+    def _subquery_body_refusal(
+        cls, tokens: list, open_index: int, close_index: int, list_index: int
+    ) -> Optional[str]:
         """Why removing rows inside this subquery could add rows outside, or None."""
         depth = tokens[open_index][2] + 1
         for at in range(open_index + 1, close_index):
@@ -13127,13 +13851,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if level == depth and value in cls._RESET_UNSAFE_SUBQUERY_WORDS:
                 return f"inside a subquery that uses {value}"
             if value in cls._RESET_AGGREGATE_WORDS and (
-                    value == "OVER" or tokens[at + 1][:2] == ("punct", "(")):
+                value == "OVER" or tokens[at + 1][:2] == ("punct", "(")
+            ):
                 return f"inside a subquery that uses {value}"
         return None
 
     @classmethod
-    def _enclosing_paren_refusal(cls, tokens: list, open_index: int, list_index: int,
-                                 scope: Optional[Tuple[int, int]] = None) -> Optional[str]:
+    def _enclosing_paren_refusal(
+        cls, tokens: list, open_index: int, list_index: int, scope: Optional[Tuple[int, int]] = None
+    ) -> Optional[str]:
         """Why the "(" at open_index is not a provably positive level, or None.
 
         Positive: `col IN (subquery)`, `EXISTS (subquery)` or a grouping "("
@@ -13159,17 +13885,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return cls._MERGE_ON_REASON
         if cls._is_from_item(tokens, open_index):
             if scope is not None:
-                return cls._from_item_refusal(tokens, open_index, close_index, list_index,
-                                              is_query)
+                return cls._from_item_refusal(tokens, open_index, close_index, list_index, is_query)
             what = "an inline view" if is_query else "a parenthesised join"
-            return (f"inside {what} after {prev[1]} (only UPDATE / DELETE / INSERT / MERGE "
-                    "can reset one)")
+            return (
+                f"inside {what} after {prev[1]} (only UPDATE / DELETE / INSERT / MERGE "
+                "can reset one)"
+            )
         if cls._is_word(prev, ("AS",)):
             info = cls._cte_info(tokens, open_index)
             if info is not None:
                 if scope is None:
-                    return (f"inside the WITH (CTE) body of {info['cte']['name']} "
-                            "(only UPDATE / DELETE / INSERT / MERGE can reset one)")
+                    return (
+                        f"inside the WITH (CTE) body of {info['cte']['name']} "
+                        "(only UPDATE / DELETE / INSERT / MERGE can reset one)"
+                    )
                 return cls._cte_refusal(tokens, info, list_index, scope)
         if cls._is_word(prev, ("IN",)):
             if cls._is_not_word(cls._token_before(tokens, open_index - 1)):
@@ -13216,8 +13945,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         lead = cls._token_before(tokens, column)
         if cls._is_not_word(lead):
             lead = cls._token_before(tokens, column - 1)
-        if not (lead is not None and (lead[:2] == ("punct", "(")
-                                      or cls._is_word(lead, cls._RESET_OWN_LEADS))):
+        if not (
+            lead is not None
+            and (lead[:2] == ("punct", "(") or cls._is_word(lead, cls._RESET_OWN_LEADS))
+        ):
             return "part of a CASE, function or expression"
         reason = cls._positive_clause_refusal(tokens, column)
         if reason:
@@ -13245,14 +13976,24 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return not any(cls._is_word(t, cls._RESET_WRITE_WORDS) for t in body)
 
     # Words that make a statement more than a read (any depth, fail safe)
-    _RESET_WRITE_WORDS = frozenset({
-        "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "INTO", "TRUNCATE", "DROP",
-        "ALTER",
-    })
+    _RESET_WRITE_WORDS = frozenset(
+        {
+            "INSERT",
+            "UPDATE",
+            "DELETE",
+            "MERGE",
+            "CREATE",
+            "INTO",
+            "TRUNCATE",
+            "DROP",
+            "ALTER",
+        }
+    )
 
     @classmethod
-    def _statement_level_refusal(cls, tokens: list, top_index: int, start: int = 0,
-                                 end: Optional[int] = None) -> Optional[str]:
+    def _statement_level_refusal(
+        cls, tokens: list, top_index: int, start: int = 0, end: Optional[int] = None
+    ) -> Optional[str]:
         """Why a list at depth-0 position top_index (the list itself or its
         outermost "(") could add rows through the statement's own query, or
         None: its SELECT branch comes after MINUS / EXCEPT, or that branch has
@@ -13268,13 +14009,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if cls._is_word(tokens[at], _WHERE_SET_OPERATORS):
                 break
             if cls._is_word(tokens[at], ("HAVING",)):
-                return ("in a query with GROUP BY ... HAVING "
-                        "(fewer rows can change which groups match)")
+                return (
+                    "in a query with GROUP BY ... HAVING "
+                    "(fewer rows can change which groups match)"
+                )
         return None
 
     @classmethod
-    def _whitelist_refusal(cls, tokens: list, column: int, open_index: int, enclosing: list,
-                           scope: Optional[Tuple[int, int]] = None) -> Optional[str]:
+    def _whitelist_refusal(
+        cls,
+        tokens: list,
+        column: int,
+        open_index: int,
+        enclosing: list,
+        scope: Optional[Tuple[int, int]] = None,
+    ) -> Optional[str]:
         """Nested: the list's own predicate and every enclosing level must be
         provably positive. Top level: not inside a CASE, not in the ON of an
         outer JOIN (or of an inner JOIN in a FROM with any outer join) or of
@@ -13295,14 +14044,28 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     # ---- FROM items: inline views and parenthesised joins (R2-T-fix2) ------
     # Words at a FROM level that make its rows depend on other rows
-    _RESET_FROM_LEVEL_WORDS = frozenset({
-        "APPLY", "LATERAL", "PIVOT", "UNPIVOT", "MATCH_RECOGNIZE",
-    })
+    _RESET_FROM_LEVEL_WORDS = frozenset(
+        {
+            "APPLY",
+            "LATERAL",
+            "PIVOT",
+            "UNPIVOT",
+            "MATCH_RECOGNIZE",
+        }
+    )
     # Words after a FROM item that are not an alias
-    _RESET_FROM_NOT_ALIAS = frozenset({
-        "PIVOT", "UNPIVOT", "MATCH_RECOGNIZE", "SAMPLE", "TABLESAMPLE", "PARTITION",
-        "MODEL", "OUTER",
-    })
+    _RESET_FROM_NOT_ALIAS = frozenset(
+        {
+            "PIVOT",
+            "UNPIVOT",
+            "MATCH_RECOGNIZE",
+            "SAMPLE",
+            "TABLESAMPLE",
+            "PARTITION",
+            "MODEL",
+            "OUTER",
+        }
+    )
 
     @classmethod
     def _is_from_item(cls, tokens: list, index: int) -> bool:
@@ -13325,12 +14088,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         (deeper tokens included), stopping at ";" / "/"."""
         depth = tokens[index][2]
         start = index
-        while start > 0 and tokens[start - 1][2] >= depth and tokens[start - 1][0] not in (
-                "semi", "sep"):
+        while (
+            start > 0
+            and tokens[start - 1][2] >= depth
+            and tokens[start - 1][0] not in ("semi", "sep")
+        ):
             start -= 1
         end = index
-        while end < len(tokens) and tokens[end][2] >= depth and tokens[end][0] not in (
-                "semi", "sep"):
+        while (
+            end < len(tokens) and tokens[end][2] >= depth and tokens[end][0] not in ("semi", "sep")
+        ):
             end += 1
         return start, end
 
@@ -13349,9 +14116,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 continue
             if cls._is_word(token, cls._RESET_FROM_LEVEL_WORDS):
                 return f"in a FROM that uses {token[1]}"
-            if (token[:2] == ("punct", "(") and at + 2 < end
-                    and tokens[at + 1][:2] == ("punct", "+")
-                    and tokens[at + 2][:2] == ("punct", ")")):
+            if (
+                token[:2] == ("punct", "(")
+                and at + 2 < end
+                and tokens[at + 1][:2] == ("punct", "+")
+                and tokens[at + 2][:2] == ("punct", ")")
+            ):
                 return "in a query with an Oracle (+) outer join"
         return None
 
@@ -13360,10 +14130,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         """True when the FROM item ending at tokens[last] is followed only by
         an optional [AS] alias and then the end, ")", ",", a JOIN / WHERE /
         ON / USING or another clause (no PIVOT, column list, sampling ...)."""
+
         def plain_follow(token: Optional[tuple]) -> bool:
-            return cls._is_positive_follow(token) or cls._is_word(
-                token, ("ON", "USING", "WHERE")) or (token is not None
-                                                    and token[:2] == ("punct", ","))
+            return (
+                cls._is_positive_follow(token)
+                or cls._is_word(token, ("ON", "USING", "WHERE"))
+                or (token is not None and token[:2] == ("punct", ","))
+            )
 
         at = last + 1
         token = tokens[at] if at < len(tokens) else None
@@ -13372,8 +14145,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             token = tokens[at] if at < len(tokens) else None
             if token is None or not cls._is_name_token(token):
                 return False
-        if (token is not None and not plain_follow(token) and cls._is_name_token(token)
-                and not cls._is_word(token, cls._RESET_FROM_NOT_ALIAS)):
+        if (
+            token is not None
+            and not plain_follow(token)
+            and cls._is_name_token(token)
+            and not cls._is_word(token, cls._RESET_FROM_NOT_ALIAS)
+        ):
             at += 1
             token = tokens[at] if at < len(tokens) else None
         return plain_follow(token)
@@ -13396,8 +14173,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return None
 
     @classmethod
-    def _from_item_refusal(cls, tokens: list, open_index: int, close_index: int,
-                           list_index: int, is_query: bool) -> Optional[str]:
+    def _from_item_refusal(
+        cls, tokens: list, open_index: int, close_index: int, list_index: int, is_query: bool
+    ) -> Optional[str]:
         """Inline view `(SELECT ...)` or parenthesised join `(b JOIN c ON ...)`
         in a FROM: positive when its JOIN is inner / plain (or a comma list),
         that FROM has no outer join at all, and a view body has no set
@@ -13408,8 +14186,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return reason
         if not is_query:
             return None  # parenthesised join: its own ON / items are checked level by level
-        if any(cls._is_word(t, cls._RESET_WRITE_COMMANDS)
-               for t in tokens[open_index + 1:close_index]):
+        if any(
+            cls._is_word(t, cls._RESET_WRITE_COMMANDS) for t in tokens[open_index + 1 : close_index]
+        ):
             return "inside an inline view that is not a plain SELECT"
         return cls._subquery_body_refusal(tokens, open_index, close_index, list_index)
 
@@ -13440,14 +14219,23 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 if close is None:
                     return None
                 at = close + 1
-            if at + 1 >= count or not cls._is_word(tokens[at], ("AS",)) \
-                    or tokens[at + 1][:2] != ("punct", "("):
+            if (
+                at + 1 >= count
+                or not cls._is_word(tokens[at], ("AS",))
+                or tokens[at + 1][:2] != ("punct", "(")
+            ):
                 return None
             close = cls._matching_close(tokens, at + 1)
             if close is None:
                 return None
-            ctes.append({"name": cls._name_key(tokens[name_index]), "name_index": name_index,
-                         "open": at + 1, "close": close})
+            ctes.append(
+                {
+                    "name": cls._name_key(tokens[name_index]),
+                    "name_index": name_index,
+                    "open": at + 1,
+                    "close": close,
+                }
+            )
             at = close + 1
             if at < count and tokens[at][:2] == ("punct", ","):
                 at += 1
@@ -13480,12 +14268,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         dot = ("punct", ".")
         before = cls._token_before(tokens, index)
         after = tokens[index + 1] if index + 1 < len(tokens) else None
-        return not ((before is not None and before[:2] == dot)
-                    or (after is not None and after[:2] == dot))
+        return not (
+            (before is not None and before[:2] == dot) or (after is not None and after[:2] == dot)
+        )
 
     @classmethod
-    def _cte_refusal(cls, tokens: list, info: dict, list_index: int,
-                     scope: Tuple[int, int]) -> Optional[str]:
+    def _cte_refusal(
+        cls, tokens: list, info: dict, list_index: int, scope: Tuple[int, int]
+    ) -> Optional[str]:
         """A list in a CTE body is positive when the CTE is not recursive,
         its body is a plain SELECT passing _subquery_body_refusal, no other
         CTE uses it, and every use of its name in the statement is a
@@ -13495,8 +14285,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         if info["recursive"]:
             return f"inside a recursive WITH (CTE {name})"
         if not cls._is_word(tokens[open_index + 1], ("SELECT", "WITH")) or any(
-                cls._is_word(t, cls._RESET_WRITE_COMMANDS)
-                for t in tokens[open_index + 1:close_index]):
+            cls._is_word(t, cls._RESET_WRITE_COMMANDS) for t in tokens[open_index + 1 : close_index]
+        ):
             return f"inside CTE {name}, which is not a plain SELECT"
         reason = cls._subquery_body_refusal(tokens, open_index, close_index, list_index)
         if reason:
@@ -13519,8 +14309,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         return None
 
     @classmethod
-    def _cte_reference_refusal(cls, tokens: list, ref: int, info: dict,
-                               scope: Tuple[int, int]) -> Optional[str]:
+    def _cte_reference_refusal(
+        cls, tokens: list, ref: int, info: dict, scope: Tuple[int, int]
+    ) -> Optional[str]:
         """Why the use of a CTE name at ref is not a positive FROM item: not
         a FROM / inner-JOIN item, a FROM with an outer join, inside NOT
         EXISTS / NOT IN / ALL / ANY / a compared scalar / CASE, or after
@@ -13549,31 +14340,55 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
     # ---- the statement a list belongs to; PL/SQL blocks (R2-T-fix2) ---------
     _RESET_WRITE_COMMANDS = frozenset({"DELETE", "UPDATE", "INSERT", "MERGE"})
-    _RESET_DDL_OBJECT_WORDS = frozenset({
-        "TABLE", "VIEW", "INDEX", "SCHEMA", "SEQUENCE", "DATABASE", "PROCEDURE",
-        "FUNCTION", "TRIGGER", "TYPE", "USER", "ROLE", "EXTENSION", "PACKAGE", "SYNONYM",
-    })
+    _RESET_DDL_OBJECT_WORDS = frozenset(
+        {
+            "TABLE",
+            "VIEW",
+            "INDEX",
+            "SCHEMA",
+            "SEQUENCE",
+            "DATABASE",
+            "PROCEDURE",
+            "FUNCTION",
+            "TRIGGER",
+            "TYPE",
+            "USER",
+            "ROLE",
+            "EXTENSION",
+            "PACKAGE",
+            "SYNONYM",
+        }
+    )
     # Words that may start a PL/SQL piece before its statement
     _PLSQL_PREFIX_WORDS = frozenset({"BEGIN", "DECLARE", "ELSE", "LOOP", "EXCEPTION", "THEN"})
     # Control-flow header word -> word that ends its condition (None: the ";")
     _PLSQL_HEADERS = {
-        "IF": "THEN", "ELSIF": "THEN", "CASE": "THEN", "WHEN": "THEN", "WHILE": "LOOP",
-        "FOR": "LOOP", "EXIT": None, "CONTINUE": None,
+        "IF": "THEN",
+        "ELSIF": "THEN",
+        "CASE": "THEN",
+        "WHEN": "THEN",
+        "WHILE": "LOOP",
+        "FOR": "LOOP",
+        "EXIT": None,
+        "CONTINUE": None,
     }
     _PLSQL_HEADER_REASONS = {
         "IF": "in a PL/SQL IF / ELSIF condition (removing values can switch which branch runs)",
         "CASE": "in a PL/SQL CASE / WHEN condition (removing values can switch which "
-                "branch runs)",
+        "branch runs)",
         "WHILE": "in a PL/SQL WHILE condition (removing values can change how the loop runs)",
         "FOR": "in a PL/SQL FOR loop / cursor (removing values changes the rows the "
-               "loop works on)",
+        "loop works on)",
         "EXIT": "in a PL/SQL EXIT / CONTINUE WHEN condition (removing values can change "
-                "how the loop runs)",
+        "how the loop runs)",
     }
-    _PLSQL_HEADER_REASONS.update({
-        "ELSIF": _PLSQL_HEADER_REASONS["IF"], "WHEN": _PLSQL_HEADER_REASONS["CASE"],
-        "CONTINUE": _PLSQL_HEADER_REASONS["EXIT"],
-    })
+    _PLSQL_HEADER_REASONS.update(
+        {
+            "ELSIF": _PLSQL_HEADER_REASONS["IF"],
+            "WHEN": _PLSQL_HEADER_REASONS["CASE"],
+            "CONTINUE": _PLSQL_HEADER_REASONS["EXIT"],
+        }
+    )
     _ROW_COUNT_WORDS = frozenset({"ROWCOUNT", "FOUND", "NOTFOUND", "BULK_ROWCOUNT"})
 
     @staticmethod
@@ -13613,13 +14428,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             value = token[1]
             after = tokens[at + 1] if at + 1 < len(tokens) else None
             if value == "BEGIN":
-                if not (after is None or after[0] in ("semi", "sep")
-                        or cls._is_word(after, ("TRAN", "TRANSACTION", "WORK"))):
+                if not (
+                    after is None
+                    or after[0] in ("semi", "sep")
+                    or cls._is_word(after, ("TRAN", "TRANSACTION", "WORK"))
+                ):
                     return True
             elif value in ("DECLARE", "ELSIF", "WHILE", "LOOP") or value == "@@ROWCOUNT":
                 return True
-            elif value == "IF" and not cls._is_word(cls._token_before(tokens, at),
-                                                    cls._RESET_DDL_OBJECT_WORDS):
+            elif value == "IF" and not cls._is_word(
+                cls._token_before(tokens, at), cls._RESET_DDL_OBJECT_WORDS
+            ):
                 return True
         return _is_plsql_block([t[1] for t in tokens if t[0] == "word"][:8])
 
@@ -13632,14 +14451,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         command = tokens[start][1]
         if command != "WITH":
             return command
-        return next((tokens[at][1] for at in range(start + 1, end)
-                     if tokens[at][2] == tokens[start][2]
-                     and cls._is_word(tokens[at], cls._RESET_WRITE_COMMANDS | {"SELECT"})),
-                    None)
+        return next(
+            (
+                tokens[at][1]
+                for at in range(start + 1, end)
+                if tokens[at][2] == tokens[start][2]
+                and cls._is_word(tokens[at], cls._RESET_WRITE_COMMANDS | {"SELECT"})
+            ),
+            None,
+        )
 
     @classmethod
-    def _plsql_statement(cls, tokens: list, target: int, start: int,
-                         end: int) -> Tuple[Optional[str], int]:
+    def _plsql_statement(
+        cls, tokens: list, target: int, start: int, end: int
+    ) -> Tuple[Optional[str], int]:
         """(refusal or None, index where the SQL statement holding
         tokens[target] starts) for the PL/SQL piece [start, end): BEGIN /
         DECLARE / ELSE / LOOP / THEN are skipped, IF / ELSIF / CASE / WHEN
@@ -13654,9 +14479,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 continue
             if word in cls._PLSQL_HEADERS:
                 stop = cls._PLSQL_HEADERS[word]
-                close = end if stop is None else next(
-                    (i for i in range(at + 1, end)
-                     if tokens[i][2] == 0 and cls._is_word(tokens[i], (stop,))), end)
+                close = (
+                    end
+                    if stop is None
+                    else next(
+                        (
+                            i
+                            for i in range(at + 1, end)
+                            if tokens[i][2] == 0 and cls._is_word(tokens[i], (stop,))
+                        ),
+                        end,
+                    )
+                )
                 if target < close:
                     return cls._PLSQL_HEADER_REASONS[word], at
                 at = close + 1
@@ -13665,8 +14499,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 return None, at
             if word == "CURSOR":
                 return "in a PL/SQL cursor definition (its rows can steer the block)", at
-            return ("in a PL/SQL statement that is not UPDATE / DELETE / INSERT / MERGE "
-                    "(its effect on the block cannot be told)"), at
+            return (
+                "in a PL/SQL statement that is not UPDATE / DELETE / INSERT / MERGE "
+                "(its effect on the block cannot be told)"
+            ), at
         return "in a PL/SQL block where its statement cannot be told", start
 
     @classmethod
@@ -13678,18 +14514,30 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         top = [t for t in tokens[start:end] if t[2] == 0]
         if command not in cls._RESET_WRITE_COMMANDS:
             if any(cls._is_word(t, ("INTO",)) for t in top):
-                return ("in a SELECT ... INTO inside a PL/SQL block (fewer rows can change "
-                        "the variables and which branch runs)")
+                return (
+                    "in a SELECT ... INTO inside a PL/SQL block (fewer rows can change "
+                    "the variables and which branch runs)"
+                )
             return "in a query inside a PL/SQL block (its rows can steer the block)"
         if any(cls._is_word(t, ("RETURNING",)) for t in top):
-            return ("in a statement with RETURNING ... INTO inside a PL/SQL block (the "
-                    "returned values can steer the block)")
+            return (
+                "in a statement with RETURNING ... INTO inside a PL/SQL block (the "
+                "returned values can steer the block)"
+            )
         for at, token in enumerate(tokens):
-            if token[0] == "word" and token[1] == "@@ROWCOUNT" or (
-                    token[:2] == ("punct", "%") and at + 1 < len(tokens)
-                    and cls._is_word(tokens[at + 1], cls._ROW_COUNT_WORDS)):
-                return ("in a block that reads SQL%ROWCOUNT / %FOUND / %NOTFOUND / "
-                        "@@ROWCOUNT (fewer rows changed can switch which branch runs)")
+            if (
+                token[0] == "word"
+                and token[1] == "@@ROWCOUNT"
+                or (
+                    token[:2] == ("punct", "%")
+                    and at + 1 < len(tokens)
+                    and cls._is_word(tokens[at + 1], cls._ROW_COUNT_WORDS)
+                )
+            ):
+                return (
+                    "in a block that reads SQL%ROWCOUNT / %FOUND / %NOTFOUND / "
+                    "@@ROWCOUNT (fewer rows changed can switch which branch runs)"
+                )
         return None
 
     @classmethod
@@ -13698,8 +14546,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         [start, end) writes: INSERT / MERGE / SELECT INTO t, UPDATE t,
         DELETE [FROM] t, CREATE ... TABLE t; None when it cannot be told."""
         top = [at for at in range(start, end) if tokens[at][2] == 0]
-        found = next((at for at in top if cls._is_word(
-            tokens[at], ("INTO", "UPDATE", "DELETE", "TABLE"))), None)
+        found = next(
+            (at for at in top if cls._is_word(tokens[at], ("INTO", "UPDATE", "DELETE", "TABLE"))),
+            None,
+        )
         if found is None:
             return None
         before = cls._token_before(tokens, found)
@@ -13731,20 +14581,25 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return None  # writes nothing
         target = cls._write_target(tokens, start, end)
         if target is None:
-            return ("in a statement whose target table cannot be told, next to other "
-                    "statements that could read it")
+            return (
+                "in a statement whose target table cannot be told, next to other "
+                "statements that could read it"
+            )
         for at, token in enumerate(tokens):
             if start <= at < end:
                 continue
             if token[0] in ("word", "ident") and cls._name_key(token) == target:
-                return (f"in a statement that writes {target}, which another statement in "
-                        "the SQL also uses (fewer rows written there can make it affect "
-                        "more rows)")
+                return (
+                    f"in a statement that writes {target}, which another statement in "
+                    "the SQL also uses (fewer rows written there can make it affect "
+                    "more rows)"
+                )
         return None
 
     @classmethod
-    def _statement_scope_refusal(cls, tokens: list, column: int, start: int,
-                                 end: int) -> Tuple[Optional[str], int]:
+    def _statement_scope_refusal(
+        cls, tokens: list, column: int, start: int, end: int
+    ) -> Tuple[Optional[str], int]:
         """(refusal or None, statement start) of the list at tokens[column]
         whose ";"-separated piece is [start, end). PL/SQL / T-SQL blocks:
         only a list of an UPDATE / DELETE / INSERT / MERGE statement may be
@@ -13823,11 +14678,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 reason = f"{scope_reason}; also {reason}" if reason else scope_reason
         if not reason:
             reason = cls._statement_level_refusal(
-                tokens, enclosing[-1] if enclosing else column, start, end)
+                tokens, enclosing[-1] if enclosing else column, start, end
+            )
         if reason:
-            return (f"Cannot reset {name} IN (...): it is {reason}, so removing values "
-                    "could make the statement affect more rows (up to every row) — "
-                    "edit the SQL by hand")
+            return (
+                f"Cannot reset {name} IN (...): it is {reason}, so removing values "
+                "could make the statement affect more rows (up to every row) — "
+                "edit the SQL by hand"
+            )
         if not emptied:
             return None
         if cls._is_not_word(tokens[open_index - 2]):
@@ -13838,11 +14696,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             outer = cls._enclosing_negation(tokens, enclosing)
             if outer is None:
                 return None
-            return (f"Cannot reset {name} IN (...): it is inside {outer}; with no values "
-                    "left it would match every row — keep at least one value or edit "
-                    "the SQL by hand")
-        return (f"{negated} would have no values left, which matches every row — "
-                "keep at least one value or edit the SQL by hand")
+            return (
+                f"Cannot reset {name} IN (...): it is inside {outer}; with no values "
+                "left it would match every row — keep at least one value or edit "
+                "the SQL by hand"
+            )
+        return (
+            f"{negated} would have no values left, which matches every row — "
+            "keep at least one value or edit the SQL by hand"
+        )
 
     @classmethod
     def _reset_sql_in_lists(cls, sql: str, in_lists: list, selected: dict) -> str:
@@ -13900,16 +14762,19 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         # Header
         _head = tk.Frame(dialog, bg=CARD)
         _head.pack(side="top", fill="x", padx=20, pady=(16, 4))
-        tk.Label(_head, text="Reset Parameter", bg=CARD, fg=UI["text"],
-                 font=("Segoe UI Semibold", 14)).pack(anchor="w")
+        tk.Label(
+            _head, text="Reset Parameter", bg=CARD, fg=UI["text"], font=("Segoe UI Semibold", 14)
+        ).pack(anchor="w")
         tk.Label(
             _head,
             text="เลือกคอลัมน์ แล้วติ๊กค่าที่ต้องการเอาออกจาก SQL "
-                 "(ถ้าเอาออกครบทุกค่า: parameter กลับเป็นค่าเดิมใน template; "
-                 "Auto WHERE / IN-list ที่เอาออกครบจะกลายเป็น 1=0; "
-                 "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
-                 "จะ Reset ไม่ได้)",
-            bg=CARD, fg=UI["muted"], font=UI_FONT_SM,
+            "(ถ้าเอาออกครบทุกค่า: parameter กลับเป็นค่าเดิมใน template; "
+            "Auto WHERE / IN-list ที่เอาออกครบจะกลายเป็น 1=0; "
+            "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
+            "จะ Reset ไม่ได้)",
+            bg=CARD,
+            fg=UI["muted"],
+            font=UI_FONT_SM,
         ).pack(anchor="w")
 
         # Footer (buttons added at the end)
@@ -13929,10 +14794,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Label(content, text="①  เลือกคอลัมน์", bg=CARD, fg=UI["primary"], font=_step_font).grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=(0, 6)
         )
-        tk.Label(content, text="②  เลือกค่าที่จะ Reset", bg=CARD, fg=UI["primary"],
-                 font=_step_font).grid(row=0, column=1, sticky="w", padx=10, pady=(0, 6))
-        selected_title = tk.Label(content, text="③ ค่าที่จะ Reset", bg=CARD, fg=UI["primary"],
-                                  font=_step_font)
+        tk.Label(
+            content, text="②  เลือกค่าที่จะ Reset", bg=CARD, fg=UI["primary"], font=_step_font
+        ).grid(row=0, column=1, sticky="w", padx=10, pady=(0, 6))
+        selected_title = tk.Label(
+            content, text="③ ค่าที่จะ Reset", bg=CARD, fg=UI["primary"], font=_step_font
+        )
         selected_title.grid(row=0, column=2, sticky="w", padx=(10, 0), pady=(0, 6))
 
         # ---- Search boxes (debounced, one per panel) ----
@@ -13964,8 +14831,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             entry = ttk.Entry(row, textvariable=var)
             entry.pack(side="left", fill="x", expand=True)
             tk.Button(
-                row, text="✕", relief="flat", bd=0, bg="#ffffff", fg="#64748B",
-                activebackground="#ffffff", cursor="hand2",
+                row,
+                text="✕",
+                relief="flat",
+                bd=0,
+                bg="#ffffff",
+                fg="#64748B",
+                activebackground="#ffffff",
+                cursor="hand2",
                 command=lambda: (var.set(""), entry.focus_set()),
             ).pack(side="left", padx=(4, 0))
             entry.bind("<Escape>", lambda _e: var.set(""))
@@ -13974,14 +14847,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         # ---- Panel 1: loaded parameters / columns ----
         _column_outer, column_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3)
+            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
         _column_outer.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
         column_search = make_search(column_panel, "columns", lambda: render_column_list())
         column_scroll = ttk.Scrollbar(column_panel, orient="vertical")
         column_list = tk.Listbox(
-            column_panel, font=UI_FONT, selectbackground="#DBEAFE",
-            selectforeground=UI["text"], selectmode=tk.SINGLE, exportselection=False,
-            bd=0, highlightthickness=0, yscrollcommand=column_scroll.set,
+            column_panel,
+            font=UI_FONT,
+            selectbackground="#DBEAFE",
+            selectforeground=UI["text"],
+            selectmode=tk.SINGLE,
+            exportselection=False,
+            bd=0,
+            highlightthickness=0,
+            yscrollcommand=column_scroll.set,
         )
         column_scroll.config(command=column_list.yview)
         column_scroll.pack(side="right", fill="y")
@@ -13989,7 +14869,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         # ---- Panel 2: values of the column (checkboxes) ----
         _values_outer, values_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3)
+            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
         _values_outer.grid(row=1, column=1, sticky="nsew", padx=10)
         values_search = make_search(values_panel, "values", lambda: render_values())
         values_buttons = ttk.Frame(values_panel)
@@ -14018,15 +14899,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         # ---- Panel 3: values that will be reset ----
         _selected_outer, selected_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3)
+            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
         _selected_outer.grid(row=1, column=2, sticky="nsew", padx=(10, 0))
         selected_search = make_search(selected_panel, "selected", lambda: refresh_selected_list())
         selected_area = tk.Frame(selected_panel, bg="#ffffff")
         selected_area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
         selected_scroll = ttk.Scrollbar(selected_area, orient="vertical")
         selected_list = tk.Listbox(
-            selected_area, font=UI_FONT, selectbackground="#DBEAFE",
-            selectforeground=UI["text"], bd=0, highlightthickness=0, activestyle="none",
+            selected_area,
+            font=UI_FONT,
+            selectbackground="#DBEAFE",
+            selectforeground=UI["text"],
+            bd=0,
+            highlightthickness=0,
+            activestyle="none",
             yscrollcommand=selected_scroll.set,
         )
         selected_scroll.config(command=selected_list.yview)
@@ -14034,12 +14921,22 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         selected_list.pack(side="left", fill="both", expand=True)
 
         # ---- SQL preview ----
-        tk.Label(content, text="SQL หลัง Reset", bg=CARD, fg=UI["muted"],
-                 font=UI_FONT_LABEL).grid(row=2, column=0, columnspan=3, sticky="w", pady=(14, 4))
+        tk.Label(content, text="SQL หลัง Reset", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(14, 4)
+        )
         sql_preview = scrolledtext.ScrolledText(
-            content, height=5, font=UI_FONT_MONO, wrap=tk.WORD, bg=UI["primary_soft"], fg=UI["text"],
-            bd=0, relief="flat", highlightthickness=1, highlightbackground="#BFDBFE",
-            padx=10, pady=8,
+            content,
+            height=5,
+            font=UI_FONT_MONO,
+            wrap=tk.WORD,
+            bg=UI["primary_soft"],
+            fg=UI["text"],
+            bd=0,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#BFDBFE",
+            padx=10,
+            pady=8,
         )
         sql_preview.grid(row=3, column=0, columnspan=3, sticky="nsew")
 
@@ -14072,7 +14969,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 same = [i for i, item in enumerate(detected) if item["column"] == column]
                 return column if len(same) == 1 else f"{column} #{same.index(index) + 1}"
             if self._excel_parameter_values[key][0] == self.AUTO_WHERE_PARAMETER:
-                return key[len("WHERE "):]
+                return key[len("WHERE ") :]
             if self._excel_parameter_values[key][0] == self.IN_COLUMN_PARAMETER:
                 return self._in_list_key_parts(key)[0]
             if key == "__FIRST_IN_LIST__":
@@ -14167,12 +15064,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 var = tk.BooleanVar(value=token in chosen)
                 value_vars[token] = var
                 tk.Checkbutton(
-                    values_inner, text=text, variable=var, anchor="w", bg="#ffffff",
+                    values_inner,
+                    text=text,
+                    variable=var,
+                    anchor="w",
+                    bg="#ffffff",
                     command=lambda t=token, b=var: on_value_toggled(t, b),
                 ).pack(fill="x", anchor="w")
             if query and not value_vars:
-                tk.Label(values_inner, text="No matching values", bg="#ffffff",
-                         fg="#94A3B8").pack(anchor="w", padx=4, pady=4)
+                tk.Label(values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8").pack(
+                    anchor="w", padx=4, pady=4
+                )
             values_canvas.yview_moveto(0)
             refresh_selected_list()
 
@@ -14193,8 +15095,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
                 if query and query not in label.lower():
                     continue
                 ticked = len(selected_of(key))
-                suffix = f"   ({ticked}/{len(column_tokens[key])})" if ticked else \
-                    f"   ({len(column_tokens[key])})"
+                suffix = (
+                    f"   ({ticked}/{len(column_tokens[key])})"
+                    if ticked
+                    else f"   ({len(column_tokens[key])})"
+                )
                 column_list.insert(tk.END, label + suffix)
                 shown_columns.append(key)
                 if key == column_var.get():
@@ -14249,8 +15154,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             self._excel_parameter_values.update(new_values)
             write_sql(rendered_sql)
             if self.debug_mode.get():
-                print("[Excel Parameter Debug] Reset values; remaining="
-                      f"{list(self._excel_parameter_values)}")
+                print(
+                    "[Excel Parameter Debug] Reset values; remaining="
+                    f"{list(self._excel_parameter_values)}"
+                )
             values_left = any(
                 self._split_sql_values(sql_values)
                 for _parameter, sql_values in self._excel_parameter_values.values()
@@ -14276,17 +15183,23 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         if detected_mode:
             # Nothing tracked to restore — values come from IN (...) lists in the SQL
-            tk.Label(_footer_bar,
-                     text="ค่าจาก IN (...) ใน SQL · IN-list ที่เอาออกครบจะกลายเป็น 1=0 · "
-                          "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
-                          "จะ Reset ไม่ได้",
-                     bg=UI["surface"], fg=UI["muted"], font=UI_FONT_SM).pack(side="left")
+            tk.Label(
+                _footer_bar,
+                text="ค่าจาก IN (...) ใน SQL · IN-list ที่เอาออกครบจะกลายเป็น 1=0 · "
+                "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
+                "จะ Reset ไม่ได้",
+                bg=UI["surface"],
+                fg=UI["muted"],
+                font=UI_FONT_SM,
+            ).pack(side="left")
         else:
-            _o, _ = ui_button(_footer_bar, "Reset All Parameters", reset_all, kind="danger",
-                              size="md")
+            _o, _ = ui_button(
+                _footer_bar, "Reset All Parameters", reset_all, kind="danger", size="md"
+            )
             _o.pack(side="left")
-        _o, _ = ui_button(_footer_bar, "↩  Confirm · Reset ค่าที่เลือก", reset_selected,
-                          kind="primary", size="md")
+        _o, _ = ui_button(
+            _footer_bar, "↩  Confirm · Reset ค่าที่เลือก", reset_selected, kind="primary", size="md"
+        )
         _o.pack(side="right")
         _o, _ = ui_button(_footer_bar, "ยกเลิก", dialog.destroy, size="md")
         _o.pack(side="right", padx=(0, 8))
@@ -14405,7 +15318,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             messagebox.showerror("Excel Import Error", str(error), parent=self.root)
             return
 
-
         placeholders = _detect_sql_placeholders(sql_template)
         auto_where_choice = "Auto WHERE (Excel column)"
         # One choice per "<column> IN (...)" list, so values go into the right column
@@ -14442,10 +15354,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         # Header: title + Excel file
         _head = tk.Frame(dialog, bg=CARD)
         _head.pack(side="top", fill="x", padx=20, pady=(16, 4))
-        tk.Label(_head, text="Load Excel → SQL Parameter", bg=CARD, fg=UI["text"],
-                 font=("Segoe UI Semibold", 14)).pack(anchor="w")
-        tk.Label(_head, text=f"📗  {os.path.basename(file_path)}", bg=CARD, fg=UI["muted"],
-                 font=UI_FONT_SM).pack(anchor="w")
+        tk.Label(
+            _head,
+            text="Load Excel → SQL Parameter",
+            bg=CARD,
+            fg=UI["text"],
+            font=("Segoe UI Semibold", 14),
+        ).pack(anchor="w")
+        tk.Label(
+            _head,
+            text=f"📗  {os.path.basename(file_path)}",
+            bg=CARD,
+            fg=UI["muted"],
+            font=UI_FONT_SM,
+        ).pack(anchor="w")
 
         # Footer: Cancel / Confirm (buttons added at the end)
         _footer = tk.Frame(dialog, bg=UI["surface"])
@@ -14466,14 +15388,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         top_frame.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 14))
 
         tk.Label(top_frame, text="Sheet", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).pack(
-            side="left", padx=(0, 6))
+            side="left", padx=(0, 6)
+        )
         sheet_combo = ttk.Combobox(
             top_frame, textvariable=sheet_var, values=sheet_names, state="readonly", width=30
         )
         sheet_combo.pack(side="left", padx=(0, 20))
 
-        tk.Label(top_frame, text="ใส่แทน parameter ใน SQL", bg=CARD, fg=UI["muted"],
-                 font=UI_FONT_LABEL).pack(side="left", padx=(0, 6))
+        tk.Label(
+            top_frame, text="ใส่แทน parameter ใน SQL", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL
+        ).pack(side="left", padx=(0, 6))
         parameter_combo = ttk.Combobox(
             top_frame,
             textvariable=parameter_var,
@@ -14491,8 +15415,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         tk.Label(content, text="②  เลือกค่า", bg=CARD, fg=UI["primary"], font=_step_font).grid(
             row=1, column=1, sticky="w", padx=10, pady=(0, 6)
         )
-        selected_title = tk.Label(content, text="③ Selected values", bg=CARD, fg=UI["primary"],
-                                  font=_step_font)
+        selected_title = tk.Label(
+            content, text="③ Selected values", bg=CARD, fg=UI["primary"], font=_step_font
+        )
         selected_title.grid(row=1, column=2, sticky="w", padx=(10, 0), pady=(0, 6))
 
         # ---- Per-panel search box (filters only the panel it sits in) ----
@@ -14564,7 +15489,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             return var
 
         # ---- Panel 1: Column list ----
-        _column_panel_outer, column_panel = ui_round_frame(content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3)
+        _column_panel_outer, column_panel = ui_round_frame(
+            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
         _column_panel_outer.grid(row=2, column=0, sticky="nsew", padx=(0, 10))
         column_search = make_search(column_panel, "columns", lambda: render_column_list())
         column_scroll = ttk.Scrollbar(column_panel, orient="vertical")
@@ -14584,7 +15511,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         column_list.pack(side="left", fill="both", expand=True, padx=6, pady=6)
 
         # ---- Panel 2: Values of the column (checkboxes) ----
-        _values_panel_outer, values_panel = ui_round_frame(content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3)
+        _values_panel_outer, values_panel = ui_round_frame(
+            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
         _values_panel_outer.grid(row=2, column=1, sticky="nsew", padx=10)
         values_search = make_search(values_panel, "values", lambda: render_values())
 
@@ -14614,7 +15543,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         values_canvas.bind("<Leave>", lambda _e: values_canvas.unbind_all("<MouseWheel>"))
 
         # ---- Panel 3: Selected values ----
-        _selected_panel_outer, selected_panel = ui_round_frame(content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3)
+        _selected_panel_outer, selected_panel = ui_round_frame(
+            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
         _selected_panel_outer.grid(row=2, column=2, sticky="nsew", padx=(10, 0))
         selected_search = make_search(selected_panel, "selected", lambda: refresh_selected_list())
 
@@ -14640,10 +15571,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
 
         # ---- Bottom: SQL ----
         tk.Label(content, text="SQL ที่จะได้", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(14, 4))
+            row=3, column=0, columnspan=3, sticky="w", pady=(14, 4)
+        )
         sql_preview = scrolledtext.ScrolledText(
-            content, height=5, font=UI_FONT_MONO, wrap=tk.WORD, bg=UI["primary_soft"], fg=UI["text"],
-            bd=0, relief="flat", highlightthickness=1, highlightbackground="#BFDBFE", padx=10, pady=8,
+            content,
+            height=5,
+            font=UI_FONT_MONO,
+            wrap=tk.WORD,
+            bg=UI["primary_soft"],
+            fg=UI["text"],
+            bd=0,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#BFDBFE",
+            padx=10,
+            pady=8,
         )
         sql_preview.grid(row=4, column=0, columnspan=3, sticky="nsew")
 
@@ -14668,15 +15610,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
             if is_auto_where():
                 for column in columns_with_selection():
                     sql_values = self._format_excel_sql_values(
-                        selected_of(column), self._sql_identifier_db_type())
+                        selected_of(column), self._sql_identifier_db_type()
+                    )
                     if sql_values:
                         sql_column = self._sql_column_identifier(
-                            column, self._sql_identifier_db_type())
+                            column, self._sql_identifier_db_type()
+                        )
                         pending[f"WHERE {sql_column}"] = (self.AUTO_WHERE_PARAMETER, sql_values)
                 return pending
 
             sql_values = self._format_excel_sql_values(
-                selected_of(column_var.get()), self._sql_identifier_db_type())
+                selected_of(column_var.get()), self._sql_identifier_db_type()
+            )
             if not sql_values:
                 return pending
             parameter = parameter_var.get()
@@ -14902,9 +15847,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin):
         _o.pack(side="left", padx=4)
         _o, _ = ui_button(values_buttons, "☑  Select All", lambda: set_all_values(True), size="sm")
         _o.pack(side="left", padx=4)
-        tk.Label(_footer_bar, text="ติ๊กค่าที่ต้องการ แล้วตรวจ SQL ด้านบนก่อนยืนยัน", bg=UI["surface"],
-                 fg=UI["muted"], font=UI_FONT_SM).pack(side="left")
-        _o, _ = ui_button(_footer_bar, "✓  Confirm · ใส่ค่าใน SQL", apply_parameters, kind="primary", size="md")
+        tk.Label(
+            _footer_bar,
+            text="ติ๊กค่าที่ต้องการ แล้วตรวจ SQL ด้านบนก่อนยืนยัน",
+            bg=UI["surface"],
+            fg=UI["muted"],
+            font=UI_FONT_SM,
+        ).pack(side="left")
+        _o, _ = ui_button(
+            _footer_bar, "✓  Confirm · ใส่ค่าใน SQL", apply_parameters, kind="primary", size="md"
+        )
         _o.pack(side="right")
         _o, _ = ui_button(_footer_bar, "ยกเลิก", dialog.destroy, size="md")
         _o.pack(side="right", padx=(0, 8))

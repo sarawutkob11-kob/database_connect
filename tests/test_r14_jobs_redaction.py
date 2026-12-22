@@ -53,22 +53,23 @@ def run_job(err, *, password="default", owner=None, swap=False):
     job = {"name": "J1", "query": JOB_SQL, "profile": "P1"}
     stub.saved_jobs = [job]
     threads = tre._ThreadCapture()
-    with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-            mock.patch.object(app, "messagebox") as mb:
+    with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+        app, "messagebox"
+    ) as mb:
         stub.run_job(job)
         if swap:
             reconnect(stub)
         threads.run_all()
         tre.run_after_calls(stub)
-    popup_errors = [
-        list(c.args[0]["Error"]) for c in stub.show_table_popup.call_args_list
-    ]
+    popup_errors = [list(c.args[0]["Error"]) for c in stub.show_table_popup.call_args_list]
     return stub, {
         "inserted": list(stub.results_text.inserted),
         "run_log": [str(c) for c in stub._write_run_log.call_args_list],
         "popup": popup_errors,
-        "popup_args": [c.args[1:] + tuple(sorted(c.kwargs.items()))
-                       for c in stub.show_table_popup.call_args_list],
+        "popup_args": [
+            c.args[1:] + tuple(sorted(c.kwargs.items()))
+            for c in stub.show_table_popup.call_args_list
+        ],
         "finish": [c.args for c in stub._finish_job_result_report.call_args_list],
         "messagebox": [str(c) for c in mb.mock_calls],
         "gets": stub.db_password.get_calls,
@@ -76,8 +77,9 @@ def run_job(err, *, password="default", owner=None, swap=False):
 
 
 # ---------------------------------------------------------------- Run all harness
-def run_all(failing="B", err=ERR1, *, modify=False, password="default", owner=None,
-            swap=False, outer=None):
+def run_all(
+    failing="B", err=ERR1, *, modify=False, password="default", owner=None, swap=False, outer=None
+):
     """Run all jobs A, B, C; job `failing` raises RuntimeError(err).
 
     modify: job B is an UPDATE. outer: "after" -> root.after raises (first call),
@@ -131,9 +133,9 @@ def run_all(failing="B", err=ERR1, *, modify=False, password="default", owner=No
         stub.root.after.side_effect = lambda _ms, fn: fn()
 
     threads = tre._ThreadCapture()
-    with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-            mock.patch.object(app, "messagebox") as mb, \
-            mock.patch("time.sleep"):
+    with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+        app, "messagebox"
+    ) as mb, mock.patch("time.sleep"):
         stub.run_selected_job(jobs_override=jobs)
         if swap:
             reconnect(stub)
@@ -143,8 +145,7 @@ def run_all(failing="B", err=ERR1, *, modify=False, password="default", owner=No
     return stub, {
         "inserted": list(stub.results_text.inserted),
         "run_log": [str(c) for c in stub._write_run_log.call_args_list],
-        "summary": None if summary is None else (summary.args[0], summary.args[1],
-                                                 summary.args[3]),
+        "summary": None if summary is None else (summary.args[0], summary.args[1], summary.args[3]),
         "executed": executed,
         "messagebox": [str(c) for c in mb.mock_calls],
         "gets": stub.db_password.get_calls,
@@ -223,8 +224,7 @@ class JobsPasswordSourceTests(R14Case):
     def test_ac13_run_job_reconnect_uses_start_password(self):
         stub, out = run_job(ERR3, swap=True)
         self.assertIs(stub.engine, E2)
-        self.assert_no_leak("all", out["inserted"] + out["run_log"] + out["popup"][0]
-                            + self.prints)
+        self.assert_no_leak("all", out["inserted"] + out["run_log"] + out["popup"][0] + self.prints)
         self.assert_kept("Error line", _err_lines(out["inserted"])[0], ("bad password", "for u"))
         self.assertEqual(out["gets"], 0, "Password field read")
 
@@ -241,8 +241,7 @@ class JobsPasswordSourceTests(R14Case):
         for owner_case in ("none", "other_engine"):
             for label, err, keep in SECRET_ERRORS:
                 with self.subTest(stored=owner_case, error=label):
-                    kw = ({"password": None} if owner_case == "none"
-                          else {"owner": E2})
+                    kw = {"password": None} if owner_case == "none" else {"owner": E2}
                     _s, job_out = run_job(err, **kw)
                     _s, all_out = run_all(err=err, **kw)
                     job_line = _err_lines(job_out["inserted"])[0]
@@ -292,8 +291,7 @@ class JobsPlainErrorUnchangedTests(R14Case):
         for modify in (False, True):
             for label, err in PLAIN_ERRORS:
                 with self.subTest(error=label, modify=modify):
-                    actual, expected = self._twice(
-                        lambda: run_all(err=err, modify=modify)[1])
+                    actual, expected = self._twice(lambda: run_all(err=err, modify=modify)[1])
                     self.assertEqual(actual, expected)
                     self.assertEqual(actual["summary"], [1, 1, 3] if modify else [2, 1, 3])
                     lines = _err_lines(actual["inserted"])

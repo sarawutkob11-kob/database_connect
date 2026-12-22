@@ -27,7 +27,7 @@ PG_FIRST = [
     "CREATE TYPE s.mood AS ENUM ('a')",
     "CREATE TYPE r AS RANGE (subtype = int4)",
     "CREATE TYPE b (input = i, output = o)",
-    'CREATE TYPE "My Type" AS ENUM (\'a\')',
+    "CREATE TYPE \"My Type\" AS ENUM ('a')",
     'CREATE TYPE "S"."My Type" AS (a int)',
     "create type mood as enum ('a')",
     "CREATE TYPE a.b.c AS ENUM ('x')",
@@ -95,17 +95,29 @@ class PgCreateTypeSplitTests(unittest.TestCase):
 
     def test_semicolon_inside_enum_string_not_split(self):
         sql = "CREATE TYPE m AS ENUM ('a;b', 'c'); SELECT 1"
-        self.assertEqual(split_sql_statements(sql), ["CREATE TYPE m AS ENUM ('a;b', 'c')", "SELECT 1"])
+        self.assertEqual(
+            split_sql_statements(sql), ["CREATE TYPE m AS ENUM ('a;b', 'c')", "SELECT 1"]
+        )
 
     def test_if_not_exists_style_modifiers_do_not_crash(self):
         # not valid PG, but must not raise
-        self.assertIsInstance(split_sql_statements("CREATE OR REPLACE TYPE m AS ENUM ('a'); SELECT 1"), list)
+        self.assertIsInstance(
+            split_sql_statements("CREATE OR REPLACE TYPE m AS ENUM ('a'); SELECT 1"), list
+        )
 
     def test_ac5_strip_terminator(self):
-        self.assertEqual(strip_sql_terminator("CREATE TYPE m AS ENUM ('a');"), "CREATE TYPE m AS ENUM ('a')")
-        self.assertEqual(strip_sql_terminator("CREATE TYPE pt AS (x int);"), "CREATE TYPE pt AS (x int)")
-        self.assertEqual(strip_sql_terminator("CREATE TYPE s.m AS ENUM ('a');;"), "CREATE TYPE s.m AS ENUM ('a')")
-        self.assertEqual(strip_sql_terminator("CREATE TYPE m AS ENUM ('a')"), "CREATE TYPE m AS ENUM ('a')")
+        self.assertEqual(
+            strip_sql_terminator("CREATE TYPE m AS ENUM ('a');"), "CREATE TYPE m AS ENUM ('a')"
+        )
+        self.assertEqual(
+            strip_sql_terminator("CREATE TYPE pt AS (x int);"), "CREATE TYPE pt AS (x int)"
+        )
+        self.assertEqual(
+            strip_sql_terminator("CREATE TYPE s.m AS ENUM ('a');;"), "CREATE TYPE s.m AS ENUM ('a')"
+        )
+        self.assertEqual(
+            strip_sql_terminator("CREATE TYPE m AS ENUM ('a')"), "CREATE TYPE m AS ENUM ('a')"
+        )
 
 
 class PrepareRunSqlTests(unittest.TestCase):
@@ -181,7 +193,10 @@ class OracleUnchangedTests(unittest.TestCase):
         stub._current_table_data_tables = mock.Mock(return_value={})
         for sql in ORACLE_ONE_BLOCK:
             with self.subTest(sql=sql), mock.patch.object(app, "messagebox") as mb:
-                self.assertEqual(app.DatabaseConnectorGUI._prepare_run_sql(stub, [{"name": "J", "query": sql}]), [sql])
+                self.assertEqual(
+                    app.DatabaseConnectorGUI._prepare_run_sql(stub, [{"name": "J", "query": sql}]),
+                    [sql],
+                )
                 mb.showerror.assert_not_called()
 
 

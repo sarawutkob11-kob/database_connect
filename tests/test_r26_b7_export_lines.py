@@ -53,19 +53,23 @@ class ExportLinesMixin:
     def setUp(self):
         super().setUp()
         patch = mock.patch.object(
-            app.DatabaseConnectorGUI, "_block_if_job_profile_mismatch",
-            return_value=False, create=True,
+            app.DatabaseConnectorGUI,
+            "_block_if_job_profile_mismatch",
+            return_value=False,
+            create=True,
         )
         patch.start()
         self.addCleanup(patch.stop)
 
     def _data_job(self, query):
-        return {"name": "Data", "query": query,
-                "_export_dataframe": app.pd.DataFrame({"a": ["v"]})}
+        return {"name": "Data", "query": query, "_export_dataframe": app.pd.DataFrame({"a": ["v"]})}
 
     def _empty_job(self, query):
-        return {"name": "Empty", "query": query,
-                "_export_dataframe": app.pd.DataFrame(columns=["a"])}
+        return {
+            "name": "Empty",
+            "query": query,
+            "_export_dataframe": app.pd.DataFrame(columns=["a"]),
+        }
 
     def _sql_cells(self, ws, first_row):
         out = []
@@ -81,7 +85,6 @@ class ExportLinesMixin:
                 for c in row:
                     if isinstance(c.value, str):
                         self.assertIsNone(CONTROL.search(c.value), (ws.title, c.coordinate))
-
 
 
 class ExportLinesTests(ExportLinesMixin, _ExportCase):

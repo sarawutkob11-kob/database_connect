@@ -76,9 +76,9 @@ class _ConnectBase(_LeakAsserts):
             ce_kw = dict(side_effect=error)
         if where == "connection_string":
             stub.get_connection_string = mock.Mock(side_effect=error)
-        with mock.patch.object(app, "create_engine", **ce_kw), \
-                mock.patch.object(app, "messagebox") as mb, \
-                mock.patch("builtins.print", side_effect=self._print):
+        with mock.patch.object(app, "create_engine", **ce_kw), mock.patch.object(
+            app, "messagebox"
+        ) as mb, mock.patch("builtins.print", side_effect=self._print):
             stub.connect_database()
         return engine, mb
 
@@ -133,8 +133,10 @@ class ConnectDatabaseRedactionTests(_ConnectBase):
 
     # R13-AC-4
     def test_ac4_short_password_masked_by_pattern_only(self):
-        err = ("[ODBC] DRIVER={D};SERVER=h,1;UID={u};PWD={pw1};Encrypt=yes "
-               "Login failed for user 'u'. see pw1x table")
+        err = (
+            "[ODBC] DRIVER={D};SERVER=h,1;UID={u};PWD={pw1};Encrypt=yes "
+            "Login failed for user 'u'. see pw1x table"
+        )
         stub = make_stub(dict(UAT_SCREEN, db_password="pw1"))
         self.connect_failing(stub, RuntimeError(err))
         errors = [t for t in stub.results_text.inserted if t.startswith(CONNECT_PREFIX)]
@@ -172,10 +174,9 @@ class ConnectionErrorDialogTests(_ConnectBase):
             labels.append(str(kw.get("text", "")))
             return mock.MagicMock(name="label")
 
-        with mock.patch.object(app, "ui_dialog", side_effect=fake_dialog), \
-                mock.patch.object(app, "ui_round_frame",
-                                  return_value=(mock.MagicMock(), mock.MagicMock())), \
-                mock.patch.object(app.tk, "Label", side_effect=fake_label):
+        with mock.patch.object(app, "ui_dialog", side_effect=fake_dialog), mock.patch.object(
+            app, "ui_round_frame", return_value=(mock.MagicMock(), mock.MagicMock())
+        ), mock.patch.object(app.tk, "Label", side_effect=fake_label):
             self.connect_failing(stub, RuntimeError(err))
         self.assertTrue(calls, "ui_dialog was not called")
         return calls, labels, stub.results_text.inserted
@@ -184,8 +185,16 @@ class ConnectionErrorDialogTests(_ConnectBase):
         for label, err, keep in SECRET_ERRORS:
             with self.subTest(error=label):
                 calls, labels, inserted = self.run_dialog(err)
-                texts = [str(calls["message"]), str(calls["subtitle"]),
-                         str(calls["heading"]), str(calls["title"])] + labels + inserted
+                texts = (
+                    [
+                        str(calls["message"]),
+                        str(calls["subtitle"]),
+                        str(calls["heading"]),
+                        str(calls["title"]),
+                    ]
+                    + labels
+                    + inserted
+                )
                 self.assert_no_leak(texts)
                 red_box = labels[0]  # the first Label is the red box with the error
                 self.assert_kept(red_box, keep)
@@ -218,8 +227,9 @@ class RunConnectionTestTests(_LeakAsserts):
 
     ARGS = ("PostgreSQL", "u", PW, "h", "5432", "db")
 
-    def run_test(self, error: BaseException = None, where: str = "connect",
-                 args: Tuple[str, ...] = ARGS):
+    def run_test(
+        self, error: BaseException = None, where: str = "connect", args: Tuple[str, ...] = ARGS
+    ):
         stub = make_stub(SCREEN)
         engine = mock.MagicMock(name="probe_engine")
         ce_kw: Dict[str, Any] = dict(return_value=engine)
@@ -227,8 +237,9 @@ class RunConnectionTestTests(_LeakAsserts):
             engine.connect.side_effect = error
         elif error is not None:
             ce_kw = dict(side_effect=error)
-        with mock.patch.object(app, "create_engine", **ce_kw) as ce, \
-                mock.patch("builtins.print") as pr:
+        with mock.patch.object(app, "create_engine", **ce_kw) as ce, mock.patch(
+            "builtins.print"
+        ) as pr:
             ok, msg = GUI._run_connection_test(stub, *args)
         for call in pr.call_args_list:
             self.assert_no_leak([str(call)])

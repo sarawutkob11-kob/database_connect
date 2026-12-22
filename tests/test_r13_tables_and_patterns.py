@@ -20,10 +20,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import database_connect_gui as app  # noqa: E402
 from test_r11_connection_target_snapshot import (  # noqa: E402
-    UAT_SCREEN, _Thread, make_stub,
+    UAT_SCREEN,
+    _Thread,
+    make_stub,
 )
 from test_r13_connect_redaction import (  # noqa: E402
-    ERR1, ERR2, ERR3, LEAKS, PW, SECRET_ERRORS,
+    ERR1,
+    ERR2,
+    ERR3,
+    LEAKS,
+    PW,
+    SECRET_ERRORS,
 )
 
 GUI = app.DatabaseConnectorGUI
@@ -31,7 +38,12 @@ ConnectionInfo = app.ConnectionInfo
 RunTarget = app.RunTarget
 
 PG_ALL_INFO = ConnectionInfo(
-    profile="P1", db_type="PostgreSQL", user="app", host="uat-db", port="5432", database="",
+    profile="P1",
+    db_type="PostgreSQL",
+    user="app",
+    host="uat-db",
+    port="5432",
+    database="",
 )
 OTHER_PW = "Other-pass-99"
 
@@ -57,18 +69,17 @@ class _TablesBase(unittest.TestCase):
             threads.append(thread)
             return thread
 
-        with mock.patch.object(app.threading, "Thread", side_effect=make_thread), \
-                mock.patch.object(app, "messagebox"), \
-                mock.patch("builtins.print", side_effect=self._print):
+        with mock.patch.object(app.threading, "Thread", side_effect=make_thread), mock.patch.object(
+            app, "messagebox"
+        ), mock.patch("builtins.print", side_effect=self._print):
             stub.list_tables()
         self.assertEqual(len(threads), 1)
         return threads[0]
 
     def run_worker(self, thread: _Thread, inspect_kw: dict, create_engine: Any = None) -> None:
-        with mock.patch.object(app, "inspect", **inspect_kw), \
-                mock.patch.object(app, "create_engine",
-                                  return_value=create_engine or mock.MagicMock()), \
-                mock.patch("builtins.print", side_effect=self._print):
+        with mock.patch.object(app, "inspect", **inspect_kw), mock.patch.object(
+            app, "create_engine", return_value=create_engine or mock.MagicMock()
+        ), mock.patch("builtins.print", side_effect=self._print):
             thread.run()
 
     def run_after_callbacks(self, stub: Any):
@@ -103,8 +114,10 @@ class WorkerPasswordFromFieldTests(_TablesBase):
                 if label == "verbatim":
                     errors = [t for t in stub.results_text.inserted if t.startswith("❌ Error: ")]
                     self.assertEqual(errors, ["❌ Error: bad password *** for u\n\n"])
-                    self.assertEqual(mb.showerror.call_args.args[1],
-                                     "Failed to list tables:\nbad password *** for u")
+                    self.assertEqual(
+                        mb.showerror.call_args.args[1],
+                        "Failed to list tables:\nbad password *** for u",
+                    )
                 self.assertEqual(stub.inspect_btn.state, "normal")
 
 
@@ -149,8 +162,7 @@ class StoredPasswordChangedTests(_TablesBase):
                 with mock.patch.object(app, "messagebox") as mb:
                     GUI.on_list_tables_error(stub, RuntimeError(err), dialog)
                 dialog.destroy.assert_called_once_with()
-                self.assert_no_leak(stub.results_text.inserted
-                                    + [str(c) for c in mb.mock_calls])
+                self.assert_no_leak(stub.results_text.inserted + [str(c) for c in mb.mock_calls])
                 self.assertEqual(stub.inspect_btn.state, "normal")
 
     def test_ac8_worker_password_only_no_stored(self):
@@ -276,16 +288,15 @@ class PatternTests(unittest.TestCase):
 
     # R13-AC-12
     def test_ac12_known_limits_pinned(self):
-        self.assertEqual(app.redact_secrets("postgresql://u:p@ss@h/db"),
-                         "postgresql://u:***@ss@h/db")
-        self.assertEqual(app.redact_secrets("testing table test_x", "test"),
-                         "***ing table ***_x")
+        self.assertEqual(
+            app.redact_secrets("postgresql://u:p@ss@h/db"), "postgresql://u:***@ss@h/db"
+        )
+        self.assertEqual(app.redact_secrets("testing table test_x", "test"), "***ing table ***_x")
         out = app.redact_secrets("postgresql://u:p@ss@h/db", "p@ss")
         self.assertNotIn("p@ss", out)
 
     def test_known_secret_and_encoded_form(self):
-        self.assertEqual(app.redact_secrets(f"a {PW} b {quote_plus(PW)} c", PW),
-                         "a *** b *** c")
+        self.assertEqual(app.redact_secrets(f"a {PW} b {quote_plus(PW)} c", PW), "a *** b *** c")
         self.assertEqual(app.redact_secrets(ERR3, PW), "bad password *** for u")
 
 

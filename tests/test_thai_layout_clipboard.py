@@ -4,6 +4,7 @@ On a Thai layout the keysym of the V key is a Thai letter, so Tk's standard
 <Control-Key-v> (<<Paste>>) binding does not fire. The app installs one
 class-level handler keyed on the Windows keycode.
 """
+
 import os
 import sys
 import unittest

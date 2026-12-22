@@ -87,8 +87,11 @@ class JobsScrollbarTestBase(unittest.TestCase):
         self.root.update_idletasks()
         bounds = self.canvas.bbox("all")
         self.assertIsNotNone(bounds)
-        self.assertGreater(bounds[3] - bounds[1], self.canvas.winfo_height() + 1,
-                           "setup: content should overflow the canvas")
+        self.assertGreater(
+            bounds[3] - bounds[1],
+            self.canvas.winfo_height() + 1,
+            "setup: content should overflow the canvas",
+        )
 
     def _make_fit(self, clear=True):
         """Simulate a profile without jobs (clear) and fake a tall canvas."""
@@ -108,8 +111,11 @@ class JobsScrollbarTestBase(unittest.TestCase):
         slaves = self.frame.pack_slaves()
         self.assertEqual(slaves.count(self.sb), 1, f"scrollbar must appear once: {slaves}")
         self.assertEqual(slaves.count(self.canvas), 1)
-        self.assertLess(slaves.index(self.sb), slaves.index(self.canvas),
-                        f"scrollbar must be packed before canvas: {slaves}")
+        self.assertLess(
+            slaves.index(self.sb),
+            slaves.index(self.canvas),
+            f"scrollbar must be packed before canvas: {slaves}",
+        )
         bounds = self.canvas.bbox("all")
         self.assertEqual(
             tuple(int(float(v)) for v in str(self.canvas.cget("scrollregion")).split()),
@@ -245,8 +251,9 @@ class TestRepeatedOverflow(JobsScrollbarTestBase):
     def test_repeated_calls_do_not_repack(self):
         self._make_overflow()
         self._update()
-        with mock.patch.object(self.sb, "pack", wraps=self.sb.pack) as pk, \
-                mock.patch.object(self.sb, "pack_forget", wraps=self.sb.pack_forget) as pf:
+        with mock.patch.object(self.sb, "pack", wraps=self.sb.pack) as pk, mock.patch.object(
+            self.sb, "pack_forget", wraps=self.sb.pack_forget
+        ) as pf:
             for _ in range(4):
                 self._update()
         pk.assert_not_called()

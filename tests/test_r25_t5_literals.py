@@ -36,10 +36,10 @@ class MysqlBackslashTests(unittest.TestCase):
     def test_table_variables(self):
         tables = {"T": {"column_data": {"C": ["x\\y"]}}}
         sql = "SELECT 1 WHERE c IN ({TABLE_T_C})"
-        self.assertEqual(render_table_variables(sql, tables, "MySQL").sql,
-                         "SELECT 1 WHERE c IN ('x\\\\y')")
-        self.assertEqual(render_table_variables(sql, tables).sql,
-                         "SELECT 1 WHERE c IN ('x\\y')")
+        self.assertEqual(
+            render_table_variables(sql, tables, "MySQL").sql, "SELECT 1 WHERE c IN ('x\\\\y')"
+        )
+        self.assertEqual(render_table_variables(sql, tables).sql, "SELECT 1 WHERE c IN ('x\\y')")
 
 
 class InListTargetTests(unittest.TestCase):
@@ -86,13 +86,17 @@ class InListTargetTests(unittest.TestCase):
 
 
 class PickChoiceTests(unittest.TestCase):
-    CH = {"acc NOT IN (...)": ("acc", True), "acc IN (...)": ("acc", False),
-          "x IN (...)": ("x", False)}
+    CH = {
+        "acc NOT IN (...)": ("acc", True),
+        "acc IN (...)": ("acc", False),
+        "x IN (...)": ("x", False),
+    }
 
     def test_keeps_current_matching_choice(self):
         self.assertEqual(pick_in_list_choice(self.CH, "acc IN (...)", "acc"), "acc IN (...)")
-        self.assertEqual(pick_in_list_choice(self.CH, "acc NOT IN (...)", "ACC"),
-                         "acc NOT IN (...)")
+        self.assertEqual(
+            pick_in_list_choice(self.CH, "acc NOT IN (...)", "ACC"), "acc NOT IN (...)"
+        )
 
     def test_prefers_in_over_not_in_when_switching(self):
         self.assertEqual(pick_in_list_choice(self.CH, "x IN (...)", "acc"), "acc IN (...)")

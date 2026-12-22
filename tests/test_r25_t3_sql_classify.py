@@ -17,21 +17,36 @@ from database_connect_gui import (  # noqa: E402
 )
 
 SPLIT_CASES = [
-    ("CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f(); DELETE FROM t;",
-     ["CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", "DELETE FROM t"]),
-    ("BEGIN ISOLATION LEVEL SERIALIZABLE; DELETE FROM t; COMMIT;",
-     ["BEGIN ISOLATION LEVEL SERIALIZABLE", "DELETE FROM t", "COMMIT"]),
+    (
+        "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f(); DELETE FROM t;",
+        [
+            "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()",
+            "DELETE FROM t",
+        ],
+    ),
+    (
+        "BEGIN ISOLATION LEVEL SERIALIZABLE; DELETE FROM t; COMMIT;",
+        ["BEGIN ISOLATION LEVEL SERIALIZABLE", "DELETE FROM t", "COMMIT"],
+    ),
     ("BEGIN READ ONLY; DELETE FROM t;", ["BEGIN READ ONLY", "DELETE FROM t"]),
     ("BEGIN NOT DEFERRABLE; DELETE FROM t;", ["BEGIN NOT DEFERRABLE", "DELETE FROM t"]),
     ("BEGIN DEFERRABLE; DELETE FROM t;", ["BEGIN DEFERRABLE", "DELETE FROM t"]),
-    ("DECLARE c CURSOR FOR SELECT 1; DELETE FROM t;",
-     ["DECLARE c CURSOR FOR SELECT 1", "DELETE FROM t"]),
-    ("CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql RETURN a + 1; DELETE FROM t;",
-     ["CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql RETURN a + 1", "DELETE FROM t"]),
-    ("CREATE TYPE dbo.T AS TABLE (id int); DELETE FROM t;",
-     ["CREATE TYPE dbo.T AS TABLE (id int)", "DELETE FROM t"]),
-    ("CREATE TYPE ssn FROM varchar(11); DELETE FROM t;",
-     ["CREATE TYPE ssn FROM varchar(11)", "DELETE FROM t"]),
+    (
+        "DECLARE c CURSOR FOR SELECT 1; DELETE FROM t;",
+        ["DECLARE c CURSOR FOR SELECT 1", "DELETE FROM t"],
+    ),
+    (
+        "CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql RETURN a + 1; DELETE FROM t;",
+        ["CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql RETURN a + 1", "DELETE FROM t"],
+    ),
+    (
+        "CREATE TYPE dbo.T AS TABLE (id int); DELETE FROM t;",
+        ["CREATE TYPE dbo.T AS TABLE (id int)", "DELETE FROM t"],
+    ),
+    (
+        "CREATE TYPE ssn FROM varchar(11); DELETE FROM t;",
+        ["CREATE TYPE ssn FROM varchar(11)", "DELETE FROM t"],
+    ),
 ]
 
 ONE_BLOCK = [
@@ -93,14 +108,14 @@ class MultiStatementGuardTests(unittest.TestCase):
         )
         self.assertEqual(
             strip_sql_terminator(
-                "CREATE TRIGGER t AFTER INSERT ON x FOR EACH ROW EXECUTE FUNCTION f();"),
+                "CREATE TRIGGER t AFTER INSERT ON x FOR EACH ROW EXECUTE FUNCTION f();"
+            ),
             "CREATE TRIGGER t AFTER INSERT ON x FOR EACH ROW EXECUTE FUNCTION f()",
         )
 
     def test_pg_dollar_function_still_one_statement(self):
         sql = "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;"
-        self.assertEqual(split_sql_statements(sql + " DELETE FROM t;"),
-                         [sql[:-1], "DELETE FROM t"])
+        self.assertEqual(split_sql_statements(sql + " DELETE FROM t;"), [sql[:-1], "DELETE FROM t"])
 
 
 class WritableCteTests(unittest.TestCase):
@@ -157,8 +172,7 @@ class ExplainAnalyzeOptionTests(unittest.TestCase):
         self.assertIs(assess_sql("EXPLAIN PLAN FOR SELECT 1 FROM dual").risk, SqlRisk.UNKNOWN)
 
     def test_analyze_outside_option_list_is_not_flagged(self):
-        self.assertIs(
-            assess_sql("EXPLAIN (VERBOSE) SELECT analyze FROM t").risk, SqlRisk.READ_ONLY)
+        self.assertIs(assess_sql("EXPLAIN (VERBOSE) SELECT analyze FROM t").risk, SqlRisk.READ_ONLY)
 
 
 if __name__ == "__main__":

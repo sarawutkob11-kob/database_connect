@@ -148,8 +148,9 @@ class RunAllNotRunLineTests(unittest.TestCase):
         stub.read_sql_dataframe = mock.Mock(side_effect=run)
         stub._execute_modification = mock.Mock(side_effect=run)
         threads = _ThreadCapture()
-        with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             stub.run_selected_job(jobs_override=jobs)
             self.assertEqual(len(threads.targets), 1)
             threads.targets[0]()
@@ -181,8 +182,12 @@ class RunAllNotRunLineTests(unittest.TestCase):
 
     # ---- R15-AC-19
     def test_ac19_delete_fails_second_of_four(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "DELETE FROM t"),
-                          ("J3", "SELECT 3 AS a"), ("J4", "SELECT 4 AS a"))
+        jobs = self._jobs(
+            ("J1", "SELECT 1 AS a"),
+            ("J2", "DELETE FROM t"),
+            ("J3", "SELECT 3 AS a"),
+            ("J4", "SELECT 4 AS a"),
+        )
         stub, executed = self._run(jobs, fail={"J2"})
         lines = self._not_run_lines(stub)
         self.assertEqual(lines, [DML_STOP_TEXT.format(n=2)])
@@ -199,8 +204,12 @@ class RunAllNotRunLineTests(unittest.TestCase):
         self.assertNotIn("⏹", text)
 
     def test_ac19_line_is_after_error_status_and_before_summary(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "UPDATE t SET a = 1"),
-                          ("J3", "SELECT 3 AS a"), ("J4", "SELECT 4 AS a"))
+        jobs = self._jobs(
+            ("J1", "SELECT 1 AS a"),
+            ("J2", "UPDATE t SET a = 1"),
+            ("J3", "SELECT 3 AS a"),
+            ("J4", "SELECT 4 AS a"),
+        )
         order: List[str] = []
         stub2 = make_run_stub()
         stub2.update_job_status = mock.Mock(
@@ -217,8 +226,9 @@ class RunAllNotRunLineTests(unittest.TestCase):
         stub2.read_sql_dataframe = mock.Mock(side_effect=run)
         stub2._execute_modification = mock.Mock(side_effect=run)
         threads = _ThreadCapture()
-        with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+            app, "messagebox"
+        ):
             stub2.run_selected_job(jobs_override=jobs)
             threads.targets[0]()
             for fn in stub2.after_calls:
@@ -230,16 +240,19 @@ class RunAllNotRunLineTests(unittest.TestCase):
         self.assertEqual(order.count(line), 1)
 
     def test_one_job_not_run_when_dml_fails_third_of_four(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "SELECT 2 AS a"),
-                          ("J3", "INSERT INTO t VALUES (1)"), ("J4", "SELECT 4 AS a"))
+        jobs = self._jobs(
+            ("J1", "SELECT 1 AS a"),
+            ("J2", "SELECT 2 AS a"),
+            ("J3", "INSERT INTO t VALUES (1)"),
+            ("J4", "SELECT 4 AS a"),
+        )
         stub, executed = self._run(jobs, fail={"J3"})
         self.assertEqual(self._not_run_lines(stub), [DML_STOP_TEXT.format(n=1)])
         self.assertEqual(executed, ["J1", "J2", "J3"])
         self.assertEqual(self._counts(stub)[:3], (3, 2, 1))
 
     def test_dml_fails_first_of_three(self):
-        jobs = self._jobs(("J1", "DELETE FROM t"), ("J2", "SELECT 2 AS a"),
-                          ("J3", "SELECT 3 AS a"))
+        jobs = self._jobs(("J1", "DELETE FROM t"), ("J2", "SELECT 2 AS a"), ("J3", "SELECT 3 AS a"))
         stub, executed = self._run(jobs, fail={"J1"})
         self.assertEqual(self._not_run_lines(stub), [DML_STOP_TEXT.format(n=2)])
         self.assertEqual(executed, ["J1"])
@@ -247,8 +260,7 @@ class RunAllNotRunLineTests(unittest.TestCase):
 
     # ---- R15-AC-20
     def test_ac20a_dml_fails_as_last_job_no_not_run(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "SELECT 2 AS a"),
-                          ("J3", "DELETE FROM t"))
+        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "SELECT 2 AS a"), ("J3", "DELETE FROM t"))
         stub, executed = self._run(jobs, fail={"J3"})
         self.assertEqual(self._not_run_lines(stub), [])
         self.assertNotIn("not run", "".join(stub.results_text.inserted))
@@ -262,24 +274,36 @@ class RunAllNotRunLineTests(unittest.TestCase):
         self.assertEqual(self._counts(stub)[:3], (1, 0, 1))
 
     def test_ac20b_all_jobs_pass_no_not_run(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "DELETE FROM t"),
-                          ("J3", "SELECT 3 AS a"), ("J4", "SELECT 4 AS a"))
+        jobs = self._jobs(
+            ("J1", "SELECT 1 AS a"),
+            ("J2", "DELETE FROM t"),
+            ("J3", "SELECT 3 AS a"),
+            ("J4", "SELECT 4 AS a"),
+        )
         stub, executed = self._run(jobs)
         self.assertNotIn("not run", "".join(stub.results_text.inserted))
         self.assertEqual(executed, ["J1", "J2", "J3", "J4"])
         self.assertEqual(self._counts(stub)[:3], (4, 4, 0))
 
     def test_ac20c_select_fails_and_run_continues_no_not_run(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "SELECT 2 AS a"),
-                          ("J3", "SELECT 3 AS a"), ("J4", "SELECT 4 AS a"))
+        jobs = self._jobs(
+            ("J1", "SELECT 1 AS a"),
+            ("J2", "SELECT 2 AS a"),
+            ("J3", "SELECT 3 AS a"),
+            ("J4", "SELECT 4 AS a"),
+        )
         stub, executed = self._run(jobs, fail={"J2"})
         self.assertNotIn("not run", "".join(stub.results_text.inserted))
         self.assertEqual(executed, ["J1", "J2", "J3", "J4"])
         self.assertEqual(self._counts(stub)[:3], (4, 3, 1))
 
     def test_ac20d_stop_before_second_of_four_only_old_line(self):
-        jobs = self._jobs(("J1", "SELECT 1 AS a"), ("J2", "DELETE FROM t"),
-                          ("J3", "SELECT 3 AS a"), ("J4", "SELECT 4 AS a"))
+        jobs = self._jobs(
+            ("J1", "SELECT 1 AS a"),
+            ("J2", "DELETE FROM t"),
+            ("J3", "SELECT 3 AS a"),
+            ("J4", "SELECT 4 AS a"),
+        )
         stub, executed = self._run(jobs, stop_after=1)
         self.assertEqual(self._not_run_lines(stub), [USER_STOP_TEXT.format(n=3)])
         text = "".join(stub.results_text.inserted)
@@ -287,8 +311,9 @@ class RunAllNotRunLineTests(unittest.TestCase):
         self.assertNotIn("data-modification job failed", text)
         self.assertEqual(executed, ["J1"])
         self.assertEqual(self._counts(stub)[:3], (1, 1, 0))
-        self.assertLess(stub.results_text.inserted.index(USER_STOP_TEXT.format(n=3)),
-                        self._total_index(stub))
+        self.assertLess(
+            stub.results_text.inserted.index(USER_STOP_TEXT.format(n=3)), self._total_index(stub)
+        )
 
 
 # --------------------------------------------------------------- BH-13 polls
@@ -346,9 +371,9 @@ class RefreshStopButtonsMainRootTests(unittest.TestCase):
 
     def test_is_busy_raises_reschedules_on_main_root(self):
         stub = self._stub(busy=False)
-        with mock.patch.object(GUI, "_is_busy", side_effect=ValueError("boom")), \
-                mock.patch.object(GUI, "_apply_run_lock") as lock, \
-                mock.patch("builtins.print"):
+        with mock.patch.object(GUI, "_is_busy", side_effect=ValueError("boom")), mock.patch.object(
+            GUI, "_apply_run_lock"
+        ) as lock, mock.patch("builtins.print"):
             stub._refresh_stop_buttons()
         lock.assert_not_called()
         stub._main_root.after.assert_called_once_with(300, stub._refresh_stop_buttons)
@@ -356,8 +381,9 @@ class RefreshStopButtonsMainRootTests(unittest.TestCase):
 
     def test_apply_run_lock_raises_reschedules_on_main_root(self):
         stub = self._stub(busy=True)
-        with mock.patch.object(GUI, "_apply_run_lock", side_effect=RuntimeError("x")), \
-                mock.patch("builtins.print"):
+        with mock.patch.object(GUI, "_apply_run_lock", side_effect=RuntimeError("x")), mock.patch(
+            "builtins.print"
+        ):
             stub._refresh_stop_buttons()
         stub._main_root.after.assert_called_once_with(300, stub._refresh_stop_buttons)
         stub.root.after.assert_not_called()
@@ -377,8 +403,9 @@ class RefreshStopButtonsMainRootTests(unittest.TestCase):
             stub._refresh_stop_buttons()
         stub.root.after.assert_called_once_with(300, stub._refresh_stop_buttons)
         stub2 = self._stub(busy=False, with_main=False)
-        with mock.patch.object(GUI, "_is_busy", side_effect=ValueError("b")), \
-                mock.patch("builtins.print"):
+        with mock.patch.object(GUI, "_is_busy", side_effect=ValueError("b")), mock.patch(
+            "builtins.print"
+        ):
             stub2._refresh_stop_buttons()
         stub2.root.after.assert_called_once_with(300, stub2._refresh_stop_buttons)
 
@@ -387,8 +414,11 @@ def _build_refresh_target_summary(stub, target_main, target_sub):
     """The real closure from GUI.__init__ (same approach as
     tests/test_r11_connection_target_snapshot.py)."""
     tree = ast.parse(textwrap.dedent(pyinspect.getsource(GUI.__init__)))
-    found = [n for n in ast.walk(tree)
-             if isinstance(n, ast.FunctionDef) and n.name == "_refresh_target_summary"]
+    found = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "_refresh_target_summary"
+    ]
     assert len(found) == 1
     factory = ast.parse(
         "def _factory(self, target_main, target_sub):\n    return _refresh_target_summary\n"
@@ -452,7 +482,9 @@ class RealTkPollSurvivesDialogTests(unittest.TestCase):
         self.bg_errors: List[str] = []
         # Collect background errors (e.g. "invalid command name") instead of
         # letting Tk open its error dialog.
-        self.main.tk.createcommand("bgerror", lambda *a: self.bg_errors.append(" ".join(map(str, a))))
+        self.main.tk.createcommand(
+            "bgerror", lambda *a: self.bg_errors.append(" ".join(map(str, a)))
+        )
         self.dialog = tk.Toplevel(self.main)
         self.dialog.withdraw()
         self.addCleanup(self._destroy_main)
@@ -481,8 +513,7 @@ class RealTkPollSurvivesDialogTests(unittest.TestCase):
                 GUI._refresh_stop_buttons(stub)
 
         stub._refresh_stop_buttons = counting
-        with mock.patch.object(GUI, "_apply_run_lock") as lock, \
-                mock.patch("builtins.print") as prn:
+        with mock.patch.object(GUI, "_apply_run_lock") as lock, mock.patch("builtins.print") as prn:
             counting()  # first poll while self.root is the dialog
             self.dialog.destroy()
             stub.root = self.main  # Edit Job restores backup_root

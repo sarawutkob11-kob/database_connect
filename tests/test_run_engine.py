@@ -199,8 +199,9 @@ class RunJobEngineTests(unittest.TestCase):
         job = {"name": "J1", "query": query, "profile": "P1"}
         stub.saved_jobs = [job]
         threads = _ThreadCapture()
-        with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             stub.run_job(job)
         mb.showerror.assert_not_called()
         self.assertEqual(len(threads.targets), 1)
@@ -254,9 +255,9 @@ class RunJobEngineTests(unittest.TestCase):
     def test_target_captured_once(self):
         stub = make_stub(self.a)
         real = GUI._capture_run_target
-        with mock.patch.object(GUI, "_capture_run_target", autospec=True,
-                               side_effect=real) as cap, \
-                mock.patch.object(app.threading, "Thread"):
+        with mock.patch.object(
+            GUI, "_capture_run_target", autospec=True, side_effect=real
+        ) as cap, mock.patch.object(app.threading, "Thread"):
             stub.run_job({"name": "J", "query": "SELECT 1", "profile": "P1"})
         self.assertEqual(cap.call_count, 1)
 
@@ -308,8 +309,9 @@ class QueryBackgroundEngineTests(unittest.TestCase):
                     self.assertEqual(list(df["a"]), ["from_A"])
                     self.assertIs(dlg, dialog)
                     if debug:
-                        printed_text = " ".join(str(c.args[0]) for c in printed.call_args_list
-                                                if c.args)
+                        printed_text = " ".join(
+                            str(c.args[0]) for c in printed.call_args_list if c.args
+                        )
                         self.assertIn("Engine: sqlite", printed_text)
 
     def test_modify_goes_to_start_engine(self):

@@ -32,8 +32,11 @@ class NoInlineTableVarBuild(unittest.TestCase):
         for fn in ast.walk(tree):
             if isinstance(fn, ast.FunctionDef) and fn.name == "table_variable_name":
                 continue
-        helper = [n for n in ast.walk(tree)
-                  if isinstance(n, ast.FunctionDef) and n.name == "table_variable_name"][0]
+        helper = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "table_variable_name"
+        ][0]
         skip = {id(x) for x in ast.walk(helper)}
         for n in ast.walk(tree):
             if isinstance(n, ast.JoinedStr) and id(n) not in skip:

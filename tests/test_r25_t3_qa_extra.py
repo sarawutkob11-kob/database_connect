@@ -8,7 +8,12 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
-from database_connect_gui import SqlRisk, assess_sql, split_sql_statements, strip_sql_terminator  # noqa: E402
+from database_connect_gui import (
+    SqlRisk,
+    assess_sql,
+    split_sql_statements,
+    strip_sql_terminator,
+)  # noqa: E402
 
 MULTI = [
     "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f(); DELETE FROM t;",
@@ -34,7 +39,10 @@ class GuardTests(unittest.TestCase):
         original = app.messagebox.showerror
         app.messagebox.showerror = lambda *a, **k: errors.append(a)
         try:
-            return app.DatabaseConnectorGUI._prepare_run_sql(stub, [{"name": "J", "query": query}]), errors
+            return (
+                app.DatabaseConnectorGUI._prepare_run_sql(stub, [{"name": "J", "query": query}]),
+                errors,
+            )
         finally:
             app.messagebox.showerror = original
 
@@ -65,13 +73,17 @@ class GuardTests(unittest.TestCase):
 class OracleSqlServerRegression(unittest.TestCase):
     def test_declare_block_slash_statement(self):
         sql = "DECLARE\n v NUMBER;\nBEGIN\n v:=1;\nEND;\n/\nDELETE FROM t;"
-        self.assertEqual(split_sql_statements(sql),
-                         ["DECLARE\n v NUMBER;\nBEGIN\n v:=1;\nEND;", "DELETE FROM t"])
+        self.assertEqual(
+            split_sql_statements(sql), ["DECLARE\n v NUMBER;\nBEGIN\n v:=1;\nEND;", "DELETE FROM t"]
+        )
 
     def test_strip_terminator_keeps_end_semicolon(self):
-        for sql in ("BEGIN NULL; END;", "CREATE OR REPLACE EDITIONABLE PROCEDURE p IS BEGIN NULL; END;",
-                    "CREATE OR REPLACE TYPE t AS OBJECT (a NUMBER);",
-                    "CREATE OR REPLACE TYPE BODY t IS MEMBER FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; END;"):
+        for sql in (
+            "BEGIN NULL; END;",
+            "CREATE OR REPLACE EDITIONABLE PROCEDURE p IS BEGIN NULL; END;",
+            "CREATE OR REPLACE TYPE t AS OBJECT (a NUMBER);",
+            "CREATE OR REPLACE TYPE BODY t IS MEMBER FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; END;",
+        ):
             with self.subTest(sql=sql):
                 self.assertEqual(strip_sql_terminator(sql), sql)
                 self.assertEqual(strip_sql_terminator(sql + "\n/"), sql)
@@ -84,7 +96,8 @@ class OracleSqlServerRegression(unittest.TestCase):
         # CREATE PROC (abbreviation) was never a PL/SQL object: split at first ';' (unchanged)
         self.assertEqual(
             split_sql_statements("CREATE PROC p AS SELECT 1; DELETE FROM t; SELECT 2"),
-            ["CREATE PROC p AS SELECT 1", "DELETE FROM t", "SELECT 2"])
+            ["CREATE PROC p AS SELECT 1", "DELETE FROM t", "SELECT 2"],
+        )
 
     def test_tsql_create_procedure_as_stays_one_block(self):
         sql = "CREATE PROCEDURE p AS\nSELECT 1;\nDELETE FROM t;"
@@ -93,8 +106,12 @@ class OracleSqlServerRegression(unittest.TestCase):
 
 class WritableCteEdge(unittest.TestCase):
     def test_every_dml_in_cte(self):
-        for dml in ("INSERT INTO t VALUES (1)", "UPDATE t SET a=1", "DELETE FROM t",
-                    "MERGE INTO t USING s ON (1=1) WHEN MATCHED THEN DELETE"):
+        for dml in (
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET a=1",
+            "DELETE FROM t",
+            "MERGE INTO t USING s ON (1=1) WHEN MATCHED THEN DELETE",
+        ):
             for main in ("SELECT * FROM d", "SELECT 1"):
                 sql = f"WITH d AS ({dml} RETURNING *) {main}"
                 with self.subTest(sql=sql):
@@ -114,7 +131,10 @@ class WritableCteEdge(unittest.TestCase):
                 self.assertIs(assess_sql(sql).risk, SqlRisk.READ_ONLY)
 
     def test_explain_option_dml_is_unknown_and_needs_confirmation(self):
-        for sql in ("EXPLAIN (ANALYZE) DELETE FROM t", "EXPLAIN (FORMAT JSON, ANALYZE) UPDATE t SET a=1"):
+        for sql in (
+            "EXPLAIN (ANALYZE) DELETE FROM t",
+            "EXPLAIN (FORMAT JSON, ANALYZE) UPDATE t SET a=1",
+        ):
             a = assess_sql(sql)
             self.assertIs(a.risk, SqlRisk.UNKNOWN, sql)
         self.assertIs(assess_sql("EXPLAIN (ANALYZE) DELETE FROM t; SELECT 1").risk, SqlRisk.UNKNOWN)

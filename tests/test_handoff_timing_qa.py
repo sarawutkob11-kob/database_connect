@@ -29,8 +29,15 @@ GRACE = 0.3
 
 
 def body(rid):
-    return json.dumps({"version": 1, "request_id": rid, "profile_name": "P",
-                       "group_name": "G", "script_name": "S"}).encode()
+    return json.dumps(
+        {
+            "version": 1,
+            "request_id": rid,
+            "profile_name": "P",
+            "group_name": "G",
+            "script_name": "S",
+        }
+    ).encode()
 
 
 class FakeMainThread:

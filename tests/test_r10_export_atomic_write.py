@@ -117,9 +117,7 @@ def same_path(candidate, target):
         candidate = os.fsdecode(os.fspath(candidate))
     except TypeError:
         return False
-    return os.path.normcase(os.path.abspath(candidate)) == os.path.normcase(
-        os.path.abspath(target)
-    )
+    return os.path.normcase(os.path.abspath(candidate)) == os.path.normcase(os.path.abspath(target))
 
 
 class _UnprintableName:
@@ -164,8 +162,13 @@ def _windows_lock_api():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # private instance
     create = kernel32.CreateFileW
     create.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
     ]
     create.restype = wintypes.HANDLE
     close = kernel32.CloseHandle
@@ -190,8 +193,9 @@ class _R10Case(unittest.TestCase):
         self.output = ""
         self.thread_cls = None
         # same number of retries, no waiting
-        delays = mock.patch.object(app, "EXPORT_REPLACE_RETRY_DELAYS",
-                                   (0.0,) * len(app.EXPORT_REPLACE_RETRY_DELAYS))
+        delays = mock.patch.object(
+            app, "EXPORT_REPLACE_RETRY_DELAYS", (0.0,) * len(app.EXPORT_REPLACE_RETRY_DELAYS)
+        )
         delays.start()
         self.addCleanup(delays.stop)
 
@@ -222,9 +226,7 @@ class _R10Case(unittest.TestCase):
 
     def _replace(self, src, dst, *args, **kwargs):
         self.replace_calls.append((src, dst))
-        self.target_bytes_at_replace.append(
-            read_bytes(dst) if os.path.exists(dst) else None
-        )
+        self.target_bytes_at_replace.append(read_bytes(dst) if os.path.exists(dst) else None)
         if self.replace_error is not None:
             raise self.replace_error
         return REAL_REPLACE(src, dst, *args, **kwargs)
@@ -293,7 +295,9 @@ class _R10Case(unittest.TestCase):
         title, message = mb.showerror.call_args[0][:2]
         self.assertEqual(title, "Export Error")
         for fragment in fragments:
-            self.assertTrue(fragment in message, f"dialog lacks {ascii(fragment)}: {ascii(message)}")
+            self.assertTrue(
+                fragment in message, f"dialog lacks {ascii(fragment)}: {ascii(message)}"
+            )
             self.assert_output_has(fragment)
         for fragment in absent:
             self.assertFalse(fragment in message, f"dialog has {ascii(fragment)}: {ascii(message)}")
@@ -375,18 +379,22 @@ class OldFileUntouchedDuringExportTests(_R10Case):
         self.assertEqual(target_writes, [], "target opened to create / truncate / write")
         self.assertEqual(writer_spy.call_count, 1)
         first_arg = writer_spy.call_args[0][0]
-        self.assertFalse(same_path(first_arg, self.export_path),
-                         "ExcelWriter received the target path")
+        self.assertFalse(
+            same_path(first_arg, self.export_path), "ExcelWriter received the target path"
+        )
         self.assertEqual(writer_spy.call_args[1].get("engine"), "openpyxl")
 
         self.assertEqual(len(self.replace_calls), 1)
         src, dst = self.replace_calls[0]
         self.assertTrue(same_path(dst, self.export_path))
-        self.assertEqual(os.path.normcase(os.path.dirname(os.path.abspath(src))),
-                         os.path.normcase(os.path.abspath(self.folder)))
+        self.assertEqual(
+            os.path.normcase(os.path.dirname(os.path.abspath(src))),
+            os.path.normcase(os.path.abspath(self.folder)),
+        )
         self.assertRegex(os.path.basename(src), TEMP_RE)  # R10-Q-1, no "~$" prefix
-        self.assertTrue(self.target_bytes_at_replace[0] == self.old_bytes,
-                        "target changed before os.replace")
+        self.assertTrue(
+            self.target_bytes_at_replace[0] == self.old_bytes, "target changed before os.replace"
+        )
         self.assertEqual(sheet_names(self.export_path), STANDARD_SHEETS)
         self.assert_no_temp_left()
         self.assert_success_dialog()
@@ -402,8 +410,11 @@ class OldFileUntouchedDuringExportTests(_R10Case):
         cases = (
             ("success", standard_jobs(), True),
             ("fatal_before_sheet", [broken_job()], False),
-            ("fatal_after_sheet",
-             [{"name": "Good", "query": "SELECT v FROM t1"}, broken_job()], False),
+            (
+                "fatal_after_sheet",
+                [{"name": "Good", "query": "SELECT v FROM t1"}, broken_job()],
+                False,
+            ),
         )
         for label, jobs, succeeds in cases:
             with self.subTest(case=label):
@@ -429,7 +440,7 @@ class OldFileUntouchedDuringExportTests(_R10Case):
 
     def test_ac4_killed_process_leaves_the_old_file_intact(self):
         old_bytes = self.make_old_file()
-        child_script = r'''
+        child_script = r"""
 import sys, time
 repo, export_path = sys.argv[1], sys.argv[2]
 sys.path.insert(0, repo)
@@ -473,7 +484,7 @@ with mock.patch.object(app.filedialog, "asksaveasfilename", return_value=export_
         mock.patch.object(app, "messagebox"):
     stub.export_jobs_to_excel(jobs_override=jobs)
 print("FINISHED", flush=True)
-'''
+"""
         log_dir = tempfile.TemporaryDirectory()
         self.addCleanup(log_dir.cleanup)
         stderr_path = os.path.join(log_dir.name, "child_stderr.txt")
@@ -522,12 +533,13 @@ print("FINISHED", flush=True)
                 child.wait(timeout=30)
             child.stdout.close()
 
-        self.assertTrue(during == old_bytes,
-                        f"while exporting the target was {len(during)} bytes")
+        self.assertTrue(during == old_bytes, f"while exporting the target was {len(during)} bytes")
         self.assertTrue(os.path.exists(self.export_path), "the old file is gone")
         after = read_bytes(self.export_path)
-        self.assertTrue(after == old_bytes,
-                        f"after kill the target was {len(after)} bytes, expected {len(old_bytes)}")
+        self.assertTrue(
+            after == old_bytes,
+            f"after kill the target was {len(after)} bytes, expected {len(old_bytes)}",
+        )
         self.assertEqual(sheet_names(self.export_path), ["Old"])
         # a leftover temp file is allowed here (R10-Q-6)
 
@@ -538,9 +550,7 @@ class SuccessfulExportTests(_R10Case):
         self.make_old_file()
         self.run_export(standard_jobs())
         self.assert_success_dialog()
-        self.assertEqual(
-            self.counts(), {"ok": 2, "warnings": 0, "failed": 1, "skipped": 1}
-        )
+        self.assertEqual(self.counts(), {"ok": 2, "warnings": 0, "failed": 1, "skipped": 1})
         self.assert_no_temp_left()
         over_old = workbook_cells(self.export_path)
 
@@ -594,9 +604,7 @@ class SuccessfulExportTests(_R10Case):
 
     def test_ac8_per_job_failures_are_not_fatal(self):
         self.make_old_file()
-        too_many = app.pd.DataFrame(
-            {"v": np.zeros(app.EXCEL_MAX_DATA_ROWS + 1, dtype=np.int8)}
-        )
+        too_many = app.pd.DataFrame({"v": np.zeros(app.EXCEL_MAX_DATA_ROWS + 1, dtype=np.int8)})
 
         def query(sql):
             if "huge_table" in sql:
@@ -617,8 +625,7 @@ class SuccessfulExportTests(_R10Case):
         self.assertEqual(sheet_names(self.export_path), [job["name"] for job in jobs])
         workbook = load_workbook(self.export_path)
         try:
-            for name, error_part in (("Read error", "table is broken"),
-                                     ("Row limit", "1,048,575")):
+            for name, error_part in (("Read error", "table is broken"), ("Row limit", "1,048,575")):
                 ws = workbook[name]
                 self.assertEqual([c.value for c in ws[1]], ["Status", "Error", "Query"])
                 self.assertEqual(ws["A2"].value, "Failed")
@@ -648,7 +655,8 @@ class FatalExportTests(_R10Case):
         self.assert_no_temp_left()
         self.assertEqual(self.replace_calls, [])
         self.assert_one_error(
-            "ValueError", "bad job name",
+            "ValueError",
+            "bad job name",
             absent=("IndexError", "At least one sheet must be visible"),
         )
         self.assert_output_has("Error: ValueError: ")
@@ -666,8 +674,7 @@ class FatalExportTests(_R10Case):
         self.assertEqual(self.read_sql_calls, [])
 
     def test_ac9_ac10_fatal_without_an_old_file_creates_nothing(self):
-        for label, jobs in (("after", self.FATAL_AFTER_SHEET),
-                            ("before", self.FATAL_BEFORE_SHEET)):
+        for label, jobs in (("after", self.FATAL_AFTER_SHEET), ("before", self.FATAL_BEFORE_SHEET)):
             with self.subTest(case=label):
                 self.new_subfolder(label)
                 self.before_names = self.listing()
@@ -694,9 +701,14 @@ class FatalExportTests(_R10Case):
         written = []
         self.run_export(
             [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
-            extra_patches=[mock.patch.object(
-                _OpenpyxlWorkbook, "save", autospec=True,
-                side_effect=self._failing_save(written))],
+            extra_patches=[
+                mock.patch.object(
+                    _OpenpyxlWorkbook,
+                    "save",
+                    autospec=True,
+                    side_effect=self._failing_save(written),
+                )
+            ],
         )
         self.assertEqual(written, [True], "save was not reached")
         self.assert_target_unchanged()
@@ -708,9 +720,11 @@ class FatalExportTests(_R10Case):
         self.before_names = self.listing()
         self.run_export(
             [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
-            extra_patches=[mock.patch.object(
-                _OpenpyxlWorkbook, "save", autospec=True,
-                side_effect=self._failing_save([]))],
+            extra_patches=[
+                mock.patch.object(
+                    _OpenpyxlWorkbook, "save", autospec=True, side_effect=self._failing_save([])
+                )
+            ],
         )
         self.assertFalse(os.path.exists(self.export_path))
         self.assert_no_temp_left()
@@ -720,10 +734,16 @@ class FatalExportTests(_R10Case):
         denied = PermissionError(13, "Access is denied")
         cases = (
             ("fatal_job", FatalExportTests.FATAL_AFTER_SHEET, [], "ValueError"),
-            ("disk_full", [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
-             [mock.patch.object(_OpenpyxlWorkbook, "save", autospec=True,
-                                side_effect=self._failing_save([]))],
-             "disk full"),
+            (
+                "disk_full",
+                [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
+                [
+                    mock.patch.object(
+                        _OpenpyxlWorkbook, "save", autospec=True, side_effect=self._failing_save([])
+                    )
+                ],
+                "disk full",
+            ),
         )
         for label, jobs, patches, cause in cases:
             with self.subTest(case=label):
@@ -732,7 +752,8 @@ class FatalExportTests(_R10Case):
                 remove_spy = mock.Mock(side_effect=denied)
                 self.run_export(
                     jobs,
-                    extra_patches=list(patches) + [
+                    extra_patches=list(patches)
+                    + [
                         mock.patch.object(app.os, "remove", remove_spy),
                         mock.patch.object(app.os, "unlink", remove_spy),
                     ],
@@ -756,14 +777,27 @@ class FatalExportTests(_R10Case):
 
     def test_ac13_base_exception_cleans_up_and_still_propagates(self):
         for label, error, jobs in (
-            ("systemexit_after_sheet", SystemExit(3), [
-                {"name": "Good", "query": "SELECT id, name FROM data_table"},
-                {"name": "Dies", "query": "SELECT v FROM dying_table"}]),
-            ("systemexit_first_job", SystemExit(3), [
-                {"name": "Dies", "query": "SELECT v FROM dying_table"}]),
-            ("keyboard_interrupt", KeyboardInterrupt(), [
-                {"name": "Good", "query": "SELECT id, name FROM data_table"},
-                {"name": "Dies", "query": "SELECT v FROM dying_table"}]),
+            (
+                "systemexit_after_sheet",
+                SystemExit(3),
+                [
+                    {"name": "Good", "query": "SELECT id, name FROM data_table"},
+                    {"name": "Dies", "query": "SELECT v FROM dying_table"},
+                ],
+            ),
+            (
+                "systemexit_first_job",
+                SystemExit(3),
+                [{"name": "Dies", "query": "SELECT v FROM dying_table"}],
+            ),
+            (
+                "keyboard_interrupt",
+                KeyboardInterrupt(),
+                [
+                    {"name": "Good", "query": "SELECT id, name FROM data_table"},
+                    {"name": "Dies", "query": "SELECT v FROM dying_table"},
+                ],
+            ),
         ):
             with self.subTest(case=label):
                 self.new_subfolder(label)
@@ -862,8 +896,12 @@ class LockedTargetTests(_R10Case):
             return app.pd.DataFrame({"v": [1, 2]})
 
         self.on_query = query
-        self.run_export([{"name": "Job A", "query": "SELECT v FROM first_table"},
-                         {"name": "Job B", "query": "SELECT v FROM last_table"}])
+        self.run_export(
+            [
+                {"name": "Job A", "query": "SELECT v FROM first_table"},
+                {"name": "Job B", "query": "SELECT v FROM last_table"},
+            ]
+        )
         self.assertEqual(len(releases), 1)
         releases[0]()
 
@@ -874,8 +912,12 @@ class LockedTargetTests(_R10Case):
         self.replace_error = PermissionError("locked")
         self.on_query = lambda _sql: app.pd.DataFrame({"v": [1, 2]})
 
-        self.run_export([{"name": "Job A", "query": "SELECT v FROM first_table"},
-                         {"name": "Job B", "query": "SELECT v FROM last_table"}])
+        self.run_export(
+            [
+                {"name": "Job A", "query": "SELECT v FROM first_table"},
+                {"name": "Job B", "query": "SELECT v FROM last_table"},
+            ]
+        )
 
         self.assert_kept_temp("PermissionError", "locked")
 
@@ -891,8 +933,10 @@ class LockedTargetTests(_R10Case):
                 raise failures.pop()
             return real_replace(src, dst, *args, **kwargs)
 
-        self.run_export([{"name": "Good", "query": "SELECT id, name FROM data_table"}],
-                        extra_patches=[mock.patch.object(app.os, "replace", side_effect=replace)])
+        self.run_export(
+            [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
+            extra_patches=[mock.patch.object(app.os, "replace", side_effect=replace)],
+        )
 
         self.assertEqual(len(self.replace_calls), 3)
         self.assertEqual(len({src for src, _dst in self.replace_calls}), 1)
@@ -901,11 +945,9 @@ class LockedTargetTests(_R10Case):
         self.assert_no_temp_left()
 
     def test_retry_waits_the_configured_delays(self):
-        with mock.patch.object(app, "EXPORT_REPLACE_RETRY_DELAYS", (0.2, 0.5)), \
-                mock.patch.object(app.os, "replace",
-                                  side_effect=[PermissionError("a"), PermissionError("b"), None]) \
-                as replace, \
-                mock.patch("time.sleep") as sleep:
+        with mock.patch.object(app, "EXPORT_REPLACE_RETRY_DELAYS", (0.2, 0.5)), mock.patch.object(
+            app.os, "replace", side_effect=[PermissionError("a"), PermissionError("b"), None]
+        ) as replace, mock.patch("time.sleep") as sleep:
             app._replace_export_with_retry("src.tmp.xlsx", "dst.xlsx")
         self.assertEqual(replace.call_count, 3)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.2, 0.5])
@@ -915,8 +957,12 @@ class LockedTargetTests(_R10Case):
         self.replace_error = OSError(28, "No space left on device")
         self.on_query = lambda _sql: app.pd.DataFrame({"v": [1, 2]})
 
-        self.run_export([{"name": "Job A", "query": "SELECT v FROM first_table"},
-                         {"name": "Job B", "query": "SELECT v FROM last_table"}])
+        self.run_export(
+            [
+                {"name": "Job A", "query": "SELECT v FROM first_table"},
+                {"name": "Job B", "query": "SELECT v FROM last_table"},
+            ]
+        )
 
         self.assertEqual(len(self.replace_calls), 1)
         self.assert_target_unchanged()
@@ -936,8 +982,7 @@ class StopTests(_R10Case):
             return app.pd.DataFrame({"v": [1]})
 
         self.on_query = query
-        self.run_export([{"name": f"Job {n}", "query": f"SELECT v FROM t{n}"}
-                         for n in (1, 2, 3)])
+        self.run_export([{"name": f"Job {n}", "query": f"SELECT v FROM t{n}"} for n in (1, 2, 3)])
 
         self.assertEqual(self.read_sql_calls, ["SELECT v FROM t1"])
         self.assertEqual(sheet_names(self.export_path), ["Job 1"])
@@ -963,16 +1008,25 @@ class StopTests(_R10Case):
 # ------------------------------------------------- no export started (R10-AC-18)
 class NoExportStartedTests(_R10Case):
     def test_ac18_paths_that_never_start_the_worker_touch_nothing(self):
-        cases = ("no_jobs", "dialog_cancelled", "reuse_cancelled", "busy_first",
-                 "busy_after_dialogs", "profile_mismatch", "not_connected")
+        cases = (
+            "no_jobs",
+            "dialog_cancelled",
+            "reuse_cancelled",
+            "busy_first",
+            "busy_after_dialogs",
+            "profile_mismatch",
+            "not_connected",
+        )
         for case in cases:
             with self.subTest(case=case):
                 self.new_subfolder(case)
                 self.make_old_file()
                 with REAL_OPEN(os.path.join(self.folder, "other.txt"), "wb") as handle:
                     handle.write(b"other")
-                files_before = {name: read_bytes(os.path.join(self.folder, name))
-                                for name in os.listdir(self.folder)}
+                files_before = {
+                    name: read_bytes(os.path.join(self.folder, name))
+                    for name in os.listdir(self.folder)
+                }
 
                 stub = self.make_stub()
                 jobs = [] if case == "no_jobs" else standard_jobs()
@@ -987,26 +1041,32 @@ class NoExportStartedTests(_R10Case):
                     stub.engine = None
                 mismatch = mock.Mock(return_value=case == "profile_mismatch")
                 thread_cls = mock.Mock()
-                with mock.patch.object(app.filedialog, "asksaveasfilename",
-                                       return_value=save_path) as ask, \
-                        mock.patch.object(app.threading, "Thread", thread_cls), \
-                        mock.patch.object(app.DatabaseConnectorGUI,
-                                          "_block_if_profile_mismatch", mismatch), \
-                        mock.patch.object(app.os, "replace",
-                                          side_effect=self._replace), \
-                        mock.patch.object(app, "messagebox") as mb:
+                with mock.patch.object(
+                    app.filedialog, "asksaveasfilename", return_value=save_path
+                ) as ask, mock.patch.object(app.threading, "Thread", thread_cls), mock.patch.object(
+                    app.DatabaseConnectorGUI, "_block_if_profile_mismatch", mismatch
+                ), mock.patch.object(
+                    app.os, "replace", side_effect=self._replace
+                ), mock.patch.object(
+                    app, "messagebox"
+                ) as mb:
                     stub.export_jobs_to_excel(jobs_override=jobs)
 
                 thread_cls.assert_not_called()
                 stub._start_stoppable_run.assert_not_called()
                 self.assertEqual(self.replace_calls, [])
                 self.assertEqual(stub.results_text.inserted, [])
-                files_after = {name: read_bytes(os.path.join(self.folder, name))
-                               for name in os.listdir(self.folder)}
+                files_after = {
+                    name: read_bytes(os.path.join(self.folder, name))
+                    for name in os.listdir(self.folder)
+                }
                 self.assertTrue(files_after == files_before, "folder content changed")
 
-                expects_dialog = case in ("busy_after_dialogs", "dialog_cancelled",
-                                          "reuse_cancelled")
+                expects_dialog = case in (
+                    "busy_after_dialogs",
+                    "dialog_cancelled",
+                    "reuse_cancelled",
+                )
                 self.assertEqual(ask.call_count, 1 if expects_dialog else 0)
                 if case == "no_jobs":
                     mb.showwarning.assert_called_once_with("Export Excel", "No jobs to export")
@@ -1033,8 +1093,9 @@ class _ExistingTargetMixin:
 
     def run_export(self, jobs):
         workbook = super().run_export(jobs)
-        self.assertEqual(set(os.listdir(self.target_folder)), self.names_before,
-                         "temp file left behind")
+        self.assertEqual(
+            set(os.listdir(self.target_folder)), self.names_before, "temp file left behind"
+        )
         self.assertNotIn("Old", workbook.sheetnames)
         self.assertFalse(read_bytes(self.export_path) == self.old_bytes)
         return workbook
@@ -1090,9 +1151,10 @@ class TempHandleAndCreationTests(_R10Case):
             closed_at_replace.append(all(h.closed for h in handles))
             return real_replace(src, dst, *args, **kwargs)
 
-        self.run_export([{"name": "Good", "query": "SELECT id, name FROM data_table"}],
-                        extra_patches=[spy, mock.patch.object(app.os, "replace",
-                                                              side_effect=replace)])
+        self.run_export(
+            [{"name": "Good", "query": "SELECT id, name FROM data_table"}],
+            extra_patches=[spy, mock.patch.object(app.os, "replace", side_effect=replace)],
+        )
         self.assertEqual(len(handles), 1)
         self.assertEqual(closed_at_replace, [True])
         self.assert_success_dialog()
@@ -1107,9 +1169,10 @@ class TempHandleAndCreationTests(_R10Case):
             closed_at_remove.append(all(h.closed for h in handles))
             return real_remove(path, *args, **kwargs)
 
-        self.run_export(FatalExportTests.FATAL_AFTER_SHEET,
-                        extra_patches=[spy, mock.patch.object(app.os, "remove",
-                                                              side_effect=remove)])
+        self.run_export(
+            FatalExportTests.FATAL_AFTER_SHEET,
+            extra_patches=[spy, mock.patch.object(app.os, "remove", side_effect=remove)],
+        )
         self.assertEqual(len(handles), 1)
         self.assertEqual(closed_at_remove, [True])
         self.assert_target_unchanged()
@@ -1121,16 +1184,20 @@ class TempHandleAndCreationTests(_R10Case):
         failure = FileNotFoundError(2, "No such file or directory", temp_like)
         self.on_query = mock.Mock(side_effect=AssertionError("query must not run"))
 
-        self.run_export(standard_jobs(), extra_patches=[
-            mock.patch.object(app.tempfile, "mkstemp", side_effect=failure)])
+        self.run_export(
+            standard_jobs(),
+            extra_patches=[mock.patch.object(app.tempfile, "mkstemp", side_effect=failure)],
+        )
 
         self.assertEqual(self.read_sql_calls, [])
         self.assertEqual(self.replace_calls, [])
         self.assert_target_unchanged()
         self.assert_no_temp_left()
         self.assert_one_error(
-            "FileNotFoundError", "Cannot create a temporary file next to",
-            self.export_path, "No such file or directory",
+            "FileNotFoundError",
+            "Cannot create a temporary file next to",
+            self.export_path,
+            "No such file or directory",
             absent=(".tmp.xlsx",),
         )
 

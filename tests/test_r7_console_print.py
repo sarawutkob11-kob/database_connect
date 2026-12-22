@@ -73,10 +73,9 @@ class SaveProfilesBrokenStdoutTests(unittest.TestCase):
             stub = make_stub()
             stub.config_file = config_file
             stub.get_last_used_profile = mock.Mock(return_value="P1")
-            with mock.patch.object(sys, "stdout", stdout), \
-                    mock.patch.object(app, "write_json_atomic",
-                                      side_effect=OSError("disk locked")), \
-                    mock.patch.object(app, "messagebox") as messagebox:
+            with mock.patch.object(sys, "stdout", stdout), mock.patch.object(
+                app, "write_json_atomic", side_effect=OSError("disk locked")
+            ), mock.patch.object(app, "messagebox") as messagebox:
                 result = stub.save_profiles()
             with open(config_file, "rb") as handle:
                 on_disk = handle.read()
@@ -108,9 +107,9 @@ class SaveProfilesUtf8StdoutTests(unittest.TestCase):
         stub = make_stub()
         stub.config_file = "unused_profiles.json"
         stub.get_last_used_profile = mock.Mock(return_value=None)
-        with mock.patch.object(sys, "stdout", stdout), \
-                mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")), \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(sys, "stdout", stdout), mock.patch.object(
+            app, "write_json_atomic", side_effect=OSError("locked")
+        ), mock.patch.object(app, "messagebox") as messagebox:
             result = stub.save_profiles()
         self.assertIs(result, False)
         expected = "❌ Cannot save profile!\n\nError: locked\n\nPath: unused_profiles.json"
@@ -123,8 +122,9 @@ class SaveProfilesUtf8StdoutTests(unittest.TestCase):
             stub = make_stub()
             stub.config_file = os.path.join(folder, "db_profiles.json")
             stub.get_last_used_profile = mock.Mock(return_value="P1")
-            with mock.patch.object(sys, "stdout", stdout), \
-                    mock.patch.object(app, "messagebox") as messagebox:
+            with mock.patch.object(sys, "stdout", stdout), mock.patch.object(
+                app, "messagebox"
+            ) as messagebox:
                 result = stub.save_profiles()
             self.assertTrue(os.path.exists(stub.config_file))
         self.assertIs(result, True)
@@ -137,10 +137,9 @@ class OtherSaveFailurePathsTests(unittest.TestCase):
 
     def _assert_failed_once(self, call, title, message_part):
         stdout = cp874_stdout()
-        with mock.patch.object(sys, "stdout", stdout), \
-                mock.patch.object(app, "write_json_atomic",
-                                  side_effect=OSError("locked")) as write_json, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(sys, "stdout", stdout), mock.patch.object(
+            app, "write_json_atomic", side_effect=OSError("locked")
+        ) as write_json, mock.patch.object(app, "messagebox") as messagebox:
             result = call()
         self.assertIs(result, False)
         messagebox.showerror.assert_called_once()
@@ -157,7 +156,8 @@ class OtherSaveFailurePathsTests(unittest.TestCase):
         stub.jobs_file = "unused_jobs.json"
         stub.saved_jobs = []
         write_json = self._assert_failed_once(
-            stub.save_jobs, "Error", "saved_jobs.json could not be read")
+            stub.save_jobs, "Error", "saved_jobs.json could not be read"
+        )
         write_json.assert_not_called()
 
     def test_save_jobs_write_raises(self):
@@ -165,7 +165,8 @@ class OtherSaveFailurePathsTests(unittest.TestCase):
         stub.jobs_file = "unused_jobs.json"
         stub.saved_jobs = [{"name": "j", "query": "SELECT 1"}]
         write_json = self._assert_failed_once(
-            stub.save_jobs, "Error", "Failed to save jobs:\nlocked")
+            stub.save_jobs, "Error", "Failed to save jobs:\nlocked"
+        )
         write_json.assert_called_once()
 
     def _script_group_stub(self):
@@ -179,13 +180,15 @@ class OtherSaveFailurePathsTests(unittest.TestCase):
         stub = self._script_group_stub()
         stub._script_groups_save_blocked = True
         write_json = self._assert_failed_once(
-            stub.save_script_groups, "Script Groups", "script_groups.json could not be read")
+            stub.save_script_groups, "Script Groups", "script_groups.json could not be read"
+        )
         write_json.assert_not_called()
 
     def test_save_script_groups_write_raises(self):
         stub = self._script_group_stub()
         write_json = self._assert_failed_once(
-            stub.save_script_groups, "Script Groups", "Cannot save script_groups.json:\nlocked")
+            stub.save_script_groups, "Script Groups", "Cannot save script_groups.json:\nlocked"
+        )
         write_json.assert_called_once()
 
     def test_save_profiles_blocked(self):
@@ -193,7 +196,8 @@ class OtherSaveFailurePathsTests(unittest.TestCase):
         stub._profiles_save_blocked = True
         stub.config_file = "unused_profiles.json"
         write_json = self._assert_failed_once(
-            stub.save_profiles, "Save Error", "db_profiles.json could not be read")
+            stub.save_profiles, "Save Error", "db_profiles.json could not be read"
+        )
         write_json.assert_not_called()
 
 
@@ -214,9 +218,9 @@ class CallerRollbackUnderBrokenStdoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             stub = self._stub(folder)
             before = copy.deepcopy(stub.saved_profiles)
-            with mock.patch.object(sys, "stdout", cp874_stdout()), \
-                    mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")), \
-                    mock.patch.object(app, "messagebox") as messagebox:
+            with mock.patch.object(sys, "stdout", cp874_stdout()), mock.patch.object(
+                app, "write_json_atomic", side_effect=OSError("locked")
+            ), mock.patch.object(app, "messagebox") as messagebox:
                 messagebox.askyesno.return_value = True
                 stub.delete_profile()
             with open(stub.config_file, "rb") as handle:
@@ -235,10 +239,13 @@ class CallerRollbackUnderBrokenStdoutTests(unittest.TestCase):
                 "P1": {"db_type": "PostgreSQL", "db_host": "imported-host"},
                 "P3": {"db_type": "Oracle", "db_host": "new-host"},
             }
-            with fake_dialog_widgets() as widgets, \
-                    mock.patch.object(sys, "stdout", cp874_stdout()), \
-                    mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")), \
-                    mock.patch.object(app, "messagebox") as messagebox:
+            with fake_dialog_widgets() as widgets, mock.patch.object(
+                sys, "stdout", cp874_stdout()
+            ), mock.patch.object(
+                app, "write_json_atomic", side_effect=OSError("locked")
+            ), mock.patch.object(
+                app, "messagebox"
+            ) as messagebox:
                 messagebox.askyesno.return_value = True
                 stub._show_import_preview_dialog(imported, "profiles.json", "today", 2)
                 widgets["variables"][0].set(merge_mode)

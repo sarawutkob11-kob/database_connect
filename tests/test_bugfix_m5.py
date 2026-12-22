@@ -103,9 +103,7 @@ class SavePresetOverwriteTests(unittest.TestCase):
         self.name_entry = self.widgets["entries"][0]
         self.name_entry.value = "foo"
         self.save_callback = next(
-            button.command
-            for button in self.widgets["buttons"]
-            if button.text == "\U0001f4be Save"
+            button.command for button in self.widgets["buttons"] if button.text == "\U0001f4be Save"
         )
 
     def test_declining_case_insensitive_collision_preserves_file_without_success(self):

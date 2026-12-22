@@ -49,6 +49,7 @@ JOB_LEGACY = {"name": "legacy-job", "query": "SELECT 4"}
 GROUP_P = {"name": "p-group", "profile": "P", "scripts": []}
 GROUP_Q = {"name": "q-group", "profile": "Q", "scripts": []}
 
+
 def _copy(item):
     return dict(item) if isinstance(item, dict) else item
 
@@ -70,17 +71,19 @@ def make_stub(profile: str = "P", jobs=None, groups=None, results=None):
         "Q": {"db_type": "Oracle", "db_host": "q-host"},
         "EMPTY": {"db_type": "Oracle", "db_host": "e-host"},
     }
-    stub.saved_jobs = [_copy(j) for j in (jobs if jobs is not None
-                                         else [JOB_P1, JOB_Q, JOB_P2, JOB_LEGACY])]
-    stub.script_groups = [_copy(g) for g in (groups if groups is not None
-                                            else [GROUP_P, GROUP_Q])]
+    stub.saved_jobs = [
+        _copy(j) for j in (jobs if jobs is not None else [JOB_P1, JOB_Q, JOB_P2, JOB_LEGACY])
+    ]
+    stub.script_groups = [_copy(g) for g in (groups if groups is not None else [GROUP_P, GROUP_Q])]
     stub.results_text = _Text()
     stub.update_profile_list = mock.Mock()
     stub._refresh_script_groups_window = mock.Mock()
     stub.load_script_groups = mock.Mock(
-        side_effect=AssertionError("must not read script_groups.json"))
+        side_effect=AssertionError("must not read script_groups.json")
+    )
     stub._script_groups_path = mock.Mock(
-        side_effect=AssertionError("must not touch APP_DIR script_groups.json"))
+        side_effect=AssertionError("must not touch APP_DIR script_groups.json")
+    )
     stub.jobs_file = os.path.join(tempfile.gettempdir(), "__never_used__.json")
 
     calls: list = []
@@ -90,6 +93,7 @@ def make_stub(profile: str = "P", jobs=None, groups=None, results=None):
         def _save():
             calls.append(name)
             return results.get(name, True)
+
         return mock.Mock(side_effect=_save)
 
     for name in ORDER_FIELDS:
@@ -238,8 +242,7 @@ class DeleteProfileWithoutItemsTests(unittest.TestCase):
             mb.askyesno.return_value = True
             stub.delete_profile()
         mb.askyesnocancel.assert_not_called()
-        mb.askyesno.assert_called_once_with(
-            "Confirm Delete", "ต้องการลบ Profile 'EMPTY' หรือไม่?")
+        mb.askyesno.assert_called_once_with("Confirm Delete", "ต้องการลบ Profile 'EMPTY' หรือไม่?")
         self.assertNotIn("EMPTY", stub.saved_profiles)
         self.assertEqual(stub.saved_jobs, jobs_before)
         self.assertEqual(stub.script_groups, groups_before)
@@ -257,8 +260,7 @@ class DeleteProfileWithoutItemsTests(unittest.TestCase):
         self.assertEqual(stub._save_calls, [])
 
     def test_legacy_job_without_profile_key_is_not_counted(self):
-        stub = make_stub(profile="EMPTY",
-                         jobs=[JOB_LEGACY, {"name": "x", "profile": None}])
+        stub = make_stub(profile="EMPTY", jobs=[JOB_LEGACY, {"name": "x", "profile": None}])
         with mock.patch.object(app, "messagebox") as mb:
             mb.askyesno.return_value = True
             stub.delete_profile()
@@ -315,8 +317,7 @@ class DeleteProfileRollbackTests(unittest.TestCase):
         self.assertEqual(stub.saved_jobs, state["jobs"])
         self.assertEqual(stub.script_groups, state["groups"])
         # same dict objects back in the same order
-        self.assertEqual([id(j) for j in stub.saved_jobs],
-                         [id(j) for j in state["jobs_obj"]])
+        self.assertEqual([id(j) for j in stub.saved_jobs], [id(j) for j in state["jobs_obj"]])
         self._assert_same_objects(stub, state)
         self.assertEqual(stub._save_calls, ["save_profiles", "save_jobs"])
         stub._refresh_script_groups_window.assert_not_called()

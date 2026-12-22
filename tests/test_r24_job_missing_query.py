@@ -135,8 +135,7 @@ class RunAllJobMissingQueryTests(w20._ConnectedCase):
         self.messagebox.showerror.assert_not_called()
         self.gui.read_sql_dataframe.assert_called_once()
         self.assertEqual(self.gui.read_sql_dataframe.call_args.args[0], "SELECT 1")
-        self.assertEqual(
-            [c.args[0] for c in self.gui._execute_modification.call_args_list], [""])
+        self.assertEqual([c.args[0] for c in self.gui._execute_modification.call_args_list], [""])
         self.assert_jobs_unchanged()
 
     def test_ac17_export_consistent_with_run_all(self):

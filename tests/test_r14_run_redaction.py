@@ -162,8 +162,9 @@ class R14Case(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- Run harness
-def run_query(stub, *, swap=False, dialog_open=True, enhanced_real=True,
-              caller="execute_query", extra=None):
+def run_query(
+    stub, *, swap=False, dialog_open=True, enhanced_real=True, caller="execute_query", extra=None
+):
     """Run a query on the stub; the worker runs after the (optional) reconnect.
 
     caller: execute_query | bg_no_args | bg_engine (older callers of
@@ -175,9 +176,9 @@ def run_query(stub, *, swap=False, dialog_open=True, enhanced_real=True,
     if enhanced_real:
         del stub.on_query_error_enhanced  # the real handler
     threads = tre._ThreadCapture()
-    with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-            mock.patch.object(app, "messagebox") as mb, \
-            mock.patch.object(app.tk, "Button"):
+    with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+        app, "messagebox"
+    ) as mb, mock.patch.object(app.tk, "Button"):
         if caller == "execute_query":
             stub.execute_query()
         elif caller == "bg_no_args":
@@ -270,12 +271,13 @@ def build_debug_tab(stub) -> _DebugText:
     stub.results_notebook = mock.MagicMock()
     stub.results_notebook.select.return_value = "other-tab"
     stub._main_mousewheel = mock.Mock()
-    with mock.patch.object(app.tk, "Frame", mock.MagicMock()), \
-            mock.patch.object(app.tk, "Checkbutton", mock.MagicMock()), \
-            mock.patch.object(app, "ui_round_check", mock.Mock()), \
-            mock.patch.object(app, "ui_button",
-                              mock.Mock(return_value=(mock.MagicMock(), mock.MagicMock()))), \
-            mock.patch.object(app.scrolledtext, "ScrolledText", side_effect=scrolled):
+    with mock.patch.object(app.tk, "Frame", mock.MagicMock()), mock.patch.object(
+        app.tk, "Checkbutton", mock.MagicMock()
+    ), mock.patch.object(app, "ui_round_check", mock.Mock()), mock.patch.object(
+        app, "ui_button", mock.Mock(return_value=(mock.MagicMock(), mock.MagicMock()))
+    ), mock.patch.object(
+        app.scrolledtext, "ScrolledText", side_effect=scrolled
+    ):
         GUI._build_error_debug_tab(stub, mock.MagicMock(name="tab"))
     return made[0]
 
@@ -317,8 +319,10 @@ class RunWorkerTests(R14Case):
                     self.assertEqual(d["type"], "RuntimeError")
                     self.assertEqual(d["query"], SQL)
                     self.assertTrue(d["traceback"].startswith("Traceback (most recent call last)"))
-                    self.assertTrue(d["traceback"].rstrip("\n").endswith(
-                        "RuntimeError: " + d["message"]), "traceback lost its last line")
+                    self.assertTrue(
+                        d["traceback"].rstrip("\n").endswith("RuntimeError: " + d["message"]),
+                        "traceback lost its last line",
+                    )
 
     def test_ac2_debug_prints_masked(self):
         for label, err, _keep in SECRET_ERRORS:
@@ -440,8 +444,9 @@ class RunOnQueryErrorTests(R14Case):
                 lines = [t for t in stub.results_text.inserted if t.startswith("Error: ")]
                 self.assertEqual(len(lines), 1)
                 self.assert_kept("Error line", lines[0], keep)
-                self.assertTrue(mb.showerror.call_args.args[1].startswith(
-                    "Failed to execute query:\n\n"))
+                self.assertTrue(
+                    mb.showerror.call_args.args[1].startswith("Failed to execute query:\n\n")
+                )
                 self.assertEqual(stub.execute_btn.state, "normal")
 
 
@@ -449,8 +454,14 @@ class RunOnQueryErrorTests(R14Case):
 class RunPasswordSourceTests(R14Case):
     def _all_outputs(self, out):
         d = out["details"]
-        return [d["message"], d["traceback"], *out["inserted"], *out["run_log"],
-                *[a for c in out["showerror"] for a in c], *self.prints]
+        return [
+            d["message"],
+            d["traceback"],
+            *out["inserted"],
+            *out["run_log"],
+            *[a for c in out["showerror"] for a in c],
+            *self.prints,
+        ]
 
     def test_ac13_reconnect_while_running_uses_start_password(self):
         for caller in ("execute_query", "bg_no_args", "bg_engine"):
@@ -472,8 +483,9 @@ class RunPasswordSourceTests(R14Case):
         run_query(stub, swap=True, enhanced_real=False)
         dialog = open_details_dialog(stub, stub.last_error_details)
         tab = build_debug_tab(stub)
-        self.assert_no_leak("dialog", dialog["labels"] + dialog["text_inserts"]
-                            + dialog["clipboard"])
+        self.assert_no_leak(
+            "dialog", dialog["labels"] + dialog["text_inserts"] + dialog["clipboard"]
+        )
         self.assert_no_leak("debug tab", tab.inserted)
 
     def test_ac14_engine_not_from_connect_pattern_only(self):
@@ -564,15 +576,19 @@ class RunPlainErrorUnchangedTests(R14Case):
                         self.assertEqual(actual, expected)
                         d = actual["details"]
                         self.assertEqual(d["message"], err)
-                        self.assertTrue(d["traceback"].rstrip("\n").endswith("RuntimeError: " + err))
+                        self.assertTrue(
+                            d["traceback"].rstrip("\n").endswith("RuntimeError: " + err)
+                        )
                         if dialog_open:
                             self.assertIn(f"Error Message: {err}\n\n", actual["inserted"])
                             self.assertIn(f"Message: {err}", actual["dialog"]["labels"])
                             self.assertIn(f"RuntimeError: {err}\n\n", actual["tab"])
                         else:
                             self.assertIn(f"Error: {err}\n\n", actual["inserted"])
-                            self.assertEqual(actual["showerror"],
-                                             [["Query Error", f"Failed to execute query:\n\n{err}"]])
+                            self.assertEqual(
+                                actual["showerror"],
+                                [["Query Error", f"Failed to execute query:\n\n{err}"]],
+                            )
                         if debug:
                             self.assertIn(f"Error Message: {err}", actual["prints"])
 
@@ -582,10 +598,13 @@ class RunPlainErrorUnchangedTests(R14Case):
                 stub = make_r14_stub()
                 with mock.patch.object(app, "messagebox") as mb:
                     GUI.on_query_error(stub, RuntimeError(err), mock.MagicMock())
-                self.assertEqual(stub.results_text.inserted,
-                                 ["❌ QUERY ERROR\n", "=" * 150 + "\n\n", f"Error: {err}\n\n"])
+                self.assertEqual(
+                    stub.results_text.inserted,
+                    ["❌ QUERY ERROR\n", "=" * 150 + "\n\n", f"Error: {err}\n\n"],
+                )
                 mb.showerror.assert_called_once_with(
-                    "Query Error", f"Failed to execute query:\n\n{err}")
+                    "Query Error", f"Failed to execute query:\n\n{err}"
+                )
 
     def test_ac16_stop_print_unchanged(self):
         for label, err in PLAIN_ERRORS:
@@ -598,8 +617,9 @@ class RunPlainErrorUnchangedTests(R14Case):
 # ---------------------------------------------------------------- AC-17 (static)
 class StaticRulesTests(unittest.TestCase):
     def test_redact_lines_at_most_95(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "database_connect_gui.py")
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database_connect_gui.py"
+        )
         with open(path, encoding="utf-8") as handle:
             lines = [ln.rstrip("\r\n") for ln in handle if "redact_secrets(" in ln]
         self.assertGreaterEqual(len(lines), 12)  # R13 + R14 call sites

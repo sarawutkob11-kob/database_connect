@@ -81,8 +81,9 @@ def make_stub(selected="P1", connected="P1", engine=None, busy=False):
 def run_script(stub, group=None, index=1, profile="P1"):
     """Press Run Script for `group[index]`; returns the patched messagebox."""
     group = make_group() if group is None else group
-    with mock.patch.object(app.threading, "Thread", _SyncThread), \
-            mock.patch.object(app, "messagebox") as messagebox:
+    with mock.patch.object(app.threading, "Thread", _SyncThread), mock.patch.object(
+        app, "messagebox"
+    ) as messagebox:
         stub.run_group_script(group, index, profile)
     return messagebox
 
@@ -272,8 +273,9 @@ class SavedJobsLabelTests(unittest.TestCase):
 
     def test_saved_job_defaults_log_sql(self):
         stub = make_stub()
-        with mock.patch.object(app.threading, "Thread", _SyncThread), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app.threading, "Thread", _SyncThread), mock.patch.object(
+            app, "messagebox"
+        ):
             stub.run_job({"name": "j", "query": SEL_SQL, "profile": "P1"})
         self.assertTrue(stub.update_job_status.call_args_list[-1].kwargs["log_sql"])
         self.assertIsNone(stub.update_job_status.call_args_list[-1].kwargs["error_log"])
@@ -284,9 +286,7 @@ class ErrorLogSummaryTests(unittest.TestCase):
     """D2-sub: exception type + error code only."""
 
     def test_code_from_message(self):
-        self.assertEqual(
-            app._error_log_summary(RuntimeError(ORA_TEXT)), "RuntimeError ORA-00942"
-        )
+        self.assertEqual(app._error_log_summary(RuntimeError(ORA_TEXT)), "RuntimeError ORA-00942")
 
     def test_no_code(self):
         summary = app._error_log_summary(ValueError("no such table: SELECT * FROM FAKE_T"))
@@ -348,8 +348,11 @@ class ErrorLogSummaryTests(unittest.TestCase):
             self.assertEqual(app._error_log_summary(ValueError("x")), "ValueError code=-")
 
     def test_never_returns_other_text(self):
-        for exc in (RuntimeError(ORA_TEXT), KeyError("SELECT secret FROM FAKE_T"),
-                    Exception(f"password={PW} SELECT 1")):
+        for exc in (
+            RuntimeError(ORA_TEXT),
+            KeyError("SELECT secret FROM FAKE_T"),
+            Exception(f"password={PW} SELECT 1"),
+        ):
             with self.subTest(repr(exc)):
                 summary = app._error_log_summary(exc)
                 for leak in ("SELECT", "FAKE_T", PW, "table or view"):
@@ -451,8 +454,9 @@ class RunLogTests(unittest.TestCase):
     def test_saved_job_still_logs_sql_and_full_error(self):  # regression (Saved Jobs)
         stub = self.make_logging_stub()
         job = {"name": "j", "query": SEL_SQL, "profile": "P1"}
-        with mock.patch.object(app.threading, "Thread", _SyncThread), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app.threading, "Thread", _SyncThread), mock.patch.object(
+            app, "messagebox"
+        ):
             stub.run_job(job)
             stub.read_sql_dataframe.side_effect = RuntimeError(ORA_TEXT)
             stub.run_job(job)

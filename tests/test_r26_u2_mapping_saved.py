@@ -81,7 +81,8 @@ class SaveTableMappingsTests(unittest.TestCase):
                 self.assertIs(run_save(make_saver(tmp)), False)
 
     test_write_failure_returns_false_without_raising = unittest.expectedFailure(
-        test_write_failure_returns_false_without_raising)
+        test_write_failure_returns_false_without_raising
+    )
 
     def test_write_failure_does_not_raise(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -90,9 +91,14 @@ class SaveTableMappingsTests(unittest.TestCase):
 
 
 def compile_insert_and_save(env):
-    tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_enhanced_table_data_selection_dialog)))
-    func = next(n for n in ast.walk(tree)
-                if isinstance(n, ast.FunctionDef) and n.name == "insert_and_save_mapping")
+    tree = ast.parse(
+        textwrap.dedent(inspect.getsource(GUI.show_enhanced_table_data_selection_dialog))
+    )
+    func = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "insert_and_save_mapping"
+    )
     names = sorted(env)
     factory = ast.parse(f"def _factory({', '.join(names)}):\n    return insert_and_save_mapping\n")
     factory.body[0].body.insert(0, func)
@@ -154,7 +160,8 @@ class InsertAndSaveMappingTests(unittest.TestCase):
         self.assertIn("{TABLE_TBL_COL} ", stub.sql_context.text)
 
     test_failed_save_hides_saved_line_but_keeps_rest = unittest.expectedFailure(
-        test_failed_save_hides_saved_line_but_keeps_rest)
+        test_failed_save_hides_saved_line_but_keeps_rest
+    )
 
     def test_end_to_end_unreadable_mappings_file_no_saved_line(self):
         # T26/T27: remove expectedFailure after fix
@@ -170,7 +177,8 @@ class InsertAndSaveMappingTests(unittest.TestCase):
                 self.assertEqual(f.read(), "{broken")
 
     test_end_to_end_unreadable_mappings_file_no_saved_line = unittest.expectedFailure(
-        test_end_to_end_unreadable_mappings_file_no_saved_line)
+        test_end_to_end_unreadable_mappings_file_no_saved_line
+    )
 
     def test_end_to_end_success_shows_saved_line_and_writes(self):
         with tempfile.TemporaryDirectory() as tmp:

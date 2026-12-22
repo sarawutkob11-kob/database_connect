@@ -46,7 +46,14 @@ class TestBuildExport(unittest.TestCase):
             grp(
                 "G1",
                 scripts=[
-                    {"name": "a", "query": "SELECT 1", "target": "T", "_tmp": 1, "run_index": 3, "_x": "y"},
+                    {
+                        "name": "a",
+                        "query": "SELECT 1",
+                        "target": "T",
+                        "_tmp": 1,
+                        "run_index": 3,
+                        "_x": "y",
+                    },
                     {"name": "b", "query": "SELECT 2"},
                 ],
                 imported="2025-06-06 00:00:00",
@@ -164,7 +171,9 @@ class TestParseImport(unittest.TestCase):
         ]
 
     def test_dict_and_list_equivalent(self):
-        from_dict = app.parse_script_groups_import({"type": "script_groups", "groups": self.valid_groups()})
+        from_dict = app.parse_script_groups_import(
+            {"type": "script_groups", "groups": self.valid_groups()}
+        )
         from_list = app.parse_script_groups_import(self.valid_groups())
         self.assertEqual(from_dict, from_list)
         self.assertEqual([g["name"] for g in from_dict], ["G1", "G2"])
@@ -174,15 +183,15 @@ class TestParseImport(unittest.TestCase):
             "not a dict",
             42,
             None,
-            {"scripts": [{"query": "SELECT 1"}]},          # no name
-            {"name": "", "scripts": []},                    # empty name
-            {"name": "   ", "scripts": []},                 # blank name
-            {"name": 5, "scripts": []},                     # non-str name
+            {"scripts": [{"query": "SELECT 1"}]},  # no name
+            {"name": "", "scripts": []},  # empty name
+            {"name": "   ", "scripts": []},  # blank name
+            {"name": 5, "scripts": []},  # non-str name
             {"name": "BadScripts", "scripts": "SELECT 1"},  # scripts not list
             {"name": "BadScripts2", "scripts": {"query": "x"}},
             {"name": "BadScripts3", "scripts": None},
             {"name": "Keep", "scripts": [{"query": "SELECT 1"}]},
-            {"name": "NoScriptsKey"},                        # missing key is kept
+            {"name": "NoScriptsKey"},  # missing key is kept
         ]
         out = app.parse_script_groups_import(data)
         self.assertEqual([g["name"] for g in out], ["Keep", "NoScriptsKey"])
@@ -200,8 +209,16 @@ class TestParseImport(unittest.TestCase):
         self.assertEqual(app.parse_script_groups_import([{"name": ""}, "x"]), [])
 
     def test_no_groups_list_raises(self):
-        for data in ({}, {"groups": None}, {"groups": "x"}, {"groups": {"name": "G"}},
-                     "text", 3, None, {"version": 1}):
+        for data in (
+            {},
+            {"groups": None},
+            {"groups": "x"},
+            {"groups": {"name": "G"}},
+            "text",
+            3,
+            None,
+            {"version": 1},
+        ):
             with self.subTest(data=data):
                 with self.assertRaises(ValueError) as cm:
                     app.parse_script_groups_import(data)
@@ -212,10 +229,14 @@ class TestParseImport(unittest.TestCase):
             [{"name": "MyGroup", "scripts": [{"name": "s"}]}],
             [{"name": "MyGroup", "scripts": [{"query": ""}]}],
             [{"name": "MyGroup", "scripts": [{"query": None}]}],
-            [{"name": "MyGroup", "scripts": ["SELECT 1"]}],          # non-dict script
+            [{"name": "MyGroup", "scripts": ["SELECT 1"]}],  # non-dict script
             [{"name": "MyGroup", "scripts": [{"query": "SELECT 1"}, None]}],
-            {"groups": [{"name": "OK", "scripts": [{"query": "x"}]},
-                        {"name": "MyGroup", "scripts": [{}]}]},
+            {
+                "groups": [
+                    {"name": "OK", "scripts": [{"query": "x"}]},
+                    {"name": "MyGroup", "scripts": [{}]},
+                ]
+            },
         ]
         for data in cases:
             with self.subTest(data=data):
@@ -226,8 +247,9 @@ class TestParseImport(unittest.TestCase):
 
     def test_dropped_group_bad_script_not_checked(self):
         # a filtered-out group (scripts not list) must not trigger the SQL error
-        out = app.parse_script_groups_import([{"name": "", "scripts": [{}]},
-                                              {"name": "G", "scripts": [{"query": "x"}]}])
+        out = app.parse_script_groups_import(
+            [{"name": "", "scripts": [{}]}, {"name": "G", "scripts": [{"query": "x"}]}]
+        )
         self.assertEqual([g["name"] for g in out], ["G"])
 
 
@@ -284,7 +306,9 @@ class TestMerge(unittest.TestCase):
         self.assertEqual(len(self.sg), 3)
 
     def test_created_empty_string_falls_back_to_now(self):
-        app.merge_imported_script_groups(self.sg, [{"name": "X", "created": ""}], "P1", True, now=NOW)
+        app.merge_imported_script_groups(
+            self.sg, [{"name": "X", "created": ""}], "P1", True, now=NOW
+        )
         self.assertEqual(self.sg[-1]["created"], NOW)
 
     def test_now_omitted_created_equals_imported(self):
@@ -321,8 +345,10 @@ class TestMerge(unittest.TestCase):
 
     # R3-AC-6
     def test_same_name_twice_replace_true(self):
-        incoming = [{"name": "G1", "scripts": [{"query": "A"}]},
-                    {"name": "G1", "scripts": [{"query": "B"}]}]
+        incoming = [
+            {"name": "G1", "scripts": [{"query": "A"}]},
+            {"name": "G1", "scripts": [{"query": "B"}]},
+        ]
         last = app.merge_imported_script_groups(self.sg, incoming, "P1", True, now=NOW)
         self.assertEqual(last, "G1 (2)")
         self.assertNotIn(self.p1_g1, self.sg)
@@ -378,11 +404,14 @@ class TestMerge(unittest.TestCase):
         self.assertEqual(incoming, self.incoming)
 
     def test_parse_then_merge_pipeline(self):
-        data = {"type": "script_groups", "groups": [
-            {"name": "g1", "scripts": [{"query": "X"}]},
-            {"name": "", "scripts": []},
-            {"name": "G9", "scripts": "bad"},
-        ]}
+        data = {
+            "type": "script_groups",
+            "groups": [
+                {"name": "g1", "scripts": [{"query": "X"}]},
+                {"name": "", "scripts": []},
+                {"name": "G9", "scripts": "bad"},
+            ],
+        }
         incoming = app.parse_script_groups_import(data)
         self.assertEqual(app.script_group_name_clashes(self.sg, incoming, "P1"), ["g1"])
         last = app.merge_imported_script_groups(self.sg, incoming, "P1", False, now=NOW)
@@ -405,8 +434,13 @@ def make_flow_stub():
 
 def two_groups():
     return [
-        grp("G1", scripts=[{"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 2, "target": "T"},
-                           {"name": "b", "query": "SELECT 2"}]),
+        grp(
+            "G1",
+            scripts=[
+                {"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 2, "target": "T"},
+                {"name": "b", "query": "SELECT 2"},
+            ],
+        ),
         grp("G2", scripts=[{"name": "c", "query": "SELECT 3", "run_index": 0}]),
     ]
 
@@ -431,9 +465,13 @@ class ExportFlowBase(unittest.TestCase):
             return json.load(fh)
 
     def assert_all_parents(self):
-        calls = (self.mb.showinfo.call_args_list + self.mb.askyesnocancel.call_args_list
-                 + self.mb.showerror.call_args_list + self.mb.showwarning.call_args_list
-                 + self.fd.asksaveasfilename.call_args_list)
+        calls = (
+            self.mb.showinfo.call_args_list
+            + self.mb.askyesnocancel.call_args_list
+            + self.mb.showerror.call_args_list
+            + self.mb.showwarning.call_args_list
+            + self.fd.asksaveasfilename.call_args_list
+        )
         self.assertTrue(calls)
         for c in calls:
             self.assertIs(c.kwargs.get("parent"), self.parent, c)
@@ -444,7 +482,8 @@ class TestExportFlow(ExportFlowBase):
         result = self.stub.export_script_groups(self.parent, [], "P1")
         self.assertIsNone(result)
         self.mb.showinfo.assert_called_once_with(
-            "Export Groups", "This profile has no groups to export", parent=self.parent)
+            "Export Groups", "This profile has no groups to export", parent=self.parent
+        )
         self.fd.asksaveasfilename.assert_not_called()
         self.mb.askyesnocancel.assert_not_called()
         self.stub.results_text.insert.assert_not_called()
@@ -490,7 +529,9 @@ class TestExportFlow(ExportFlowBase):
             for s in g["scripts"]:
                 self.assertNotIn("run_index", s)
                 self.assertFalse(any(k.startswith("_") for k in s))
-        self.assertEqual(data["groups"][0]["scripts"][0], {"name": "a", "query": "SELECT 1", "target": "T"})
+        self.assertEqual(
+            data["groups"][0]["scripts"][0], {"name": "a", "query": "SELECT 1", "target": "T"}
+        )
         self.assertEqual(data["groups"][1]["scripts"], [{"name": "c", "query": "SELECT 3"}])
         self.assertEqual(groups, before)  # in-memory groups untouched
 
@@ -505,13 +546,15 @@ class TestExportFlow(ExportFlowBase):
         result = self.stub.export_script_groups(self.parent, two_groups(), "P1")
         self.assertEqual(result, self.out)
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📤 Exported 2 group(s), 3 script(s) → {self.out}\n")
+            app.tk.END, f"📤 Exported 2 group(s), 3 script(s) → {self.out}\n"
+        )
         self.stub.results_text.see.assert_called_once_with(app.tk.END)
 
     def test_success_info_message(self):
         self.stub.export_script_groups(self.parent, two_groups(), "P1")
         self.mb.showinfo.assert_called_once_with(
-            "Export Groups", f"Exported 2 group(s), 3 script(s)\n\n{self.out}", parent=self.parent)
+            "Export Groups", f"Exported 2 group(s), 3 script(s)\n\n{self.out}", parent=self.parent
+        )
         self.mb.showerror.assert_not_called()
 
     def test_save_cancel_no_write_no_log(self):
@@ -543,14 +586,16 @@ class TestExportFlow(ExportFlowBase):
             result = self.stub.export_script_groups(self.parent, two_groups(), "P1")
         self.assertIsNone(result)
         self.mb.showerror.assert_called_once_with(
-            "Export Groups", "Cannot write file:\nboom", parent=self.parent)
+            "Export Groups", "Cannot write file:\nboom", parent=self.parent
+        )
         self.stub.results_text.insert.assert_not_called()
 
     def test_group_without_scripts_counts_zero(self):
         result = self.stub.export_script_groups(self.parent, [{"name": "E", "profile": "P1"}], "P1")
         self.assertEqual(result, self.out)
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📤 Exported 1 group(s), 0 script(s) → {self.out}\n")
+            app.tk.END, f"📤 Exported 1 group(s), 0 script(s) → {self.out}\n"
+        )
 
 
 class TestExportScopeQuestion(ExportFlowBase):
@@ -587,7 +632,8 @@ class TestExportScopeQuestion(ExportFlowBase):
         initial = self.fd.asksaveasfilename.call_args.kwargs["initialfile"]
         self.assertRegex(initial, FNAME_RE_TMPL.format(label="G2"))
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📤 Exported 1 group(s), 1 script(s) → {self.out}\n")
+            app.tk.END, f"📤 Exported 1 group(s), 1 script(s) → {self.out}\n"
+        )
         self.assert_all_parents()
 
     def test_no_with_unsafe_group_name(self):
@@ -620,7 +666,9 @@ class TestExportScopeQuestion(ExportFlowBase):
         groups = two_groups()
         self.mb.askyesnocancel.return_value = False
         self.fd.asksaveasfilename.return_value = ""
-        self.assertIsNone(self.stub.export_script_groups(self.parent, groups, "P1", selected=groups[0]))
+        self.assertIsNone(
+            self.stub.export_script_groups(self.parent, groups, "P1", selected=groups[0])
+        )
         self.stub.results_text.insert.assert_not_called()
 
 
@@ -660,9 +708,12 @@ class TestDialogDelegates(unittest.TestCase):
 
     def test_source(self):
         import inspect
+
         src = inspect.getsource(app.DatabaseConnectorGUI.show_script_groups_dialog)
         self.assertIn(
-            'self.export_script_groups(dialog, state["groups"], state["profile"], current_group())', src)
+            'self.export_script_groups(dialog, state["groups"], state["profile"], current_group())',
+            src,
+        )
         self.assertIn("self._ensure_script_groups_loaded()", src)
         self.assertNotIn("Export ALL", src)
         self.assertNotIn("Cannot write file", src)
@@ -717,10 +768,14 @@ class ImportFlowBase(unittest.TestCase):
         self.stub.results_text.insert.assert_not_called()
 
     def assert_all_parents(self):
-        calls = (self.mb.showinfo.call_args_list + self.mb.askyesnocancel.call_args_list
-                 + self.mb.askyesno.call_args_list
-                 + self.mb.showerror.call_args_list + self.mb.showwarning.call_args_list
-                 + self.fd.askopenfilename.call_args_list)
+        calls = (
+            self.mb.showinfo.call_args_list
+            + self.mb.askyesnocancel.call_args_list
+            + self.mb.askyesno.call_args_list
+            + self.mb.showerror.call_args_list
+            + self.mb.showwarning.call_args_list
+            + self.fd.askopenfilename.call_args_list
+        )
         self.assertTrue(calls)
         for c in calls:
             self.assertIs(c.kwargs.get("parent"), self.parent, c)
@@ -732,7 +787,8 @@ class TestImportCancelAndErrors(ImportFlowBase):
         self.stub.profile_combo.get.return_value = ""
         self.assertIsNone(self.stub.import_script_groups(self.parent))
         self.mb.showwarning.assert_called_once_with(
-            "Import Groups", "Please select a profile first", parent=self.parent)
+            "Import Groups", "Please select a profile first", parent=self.parent
+        )
         self.fd.askopenfilename.assert_not_called()
         self.assert_nothing_done()
 
@@ -750,8 +806,10 @@ class TestImportCancelAndErrors(ImportFlowBase):
         self.fd.askopenfilename.return_value = ""
         self.assertIsNone(self.stub.import_script_groups(self.parent))
         self.fd.askopenfilename.assert_called_once_with(
-            parent=self.parent, title="Import Script Groups",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")])
+            parent=self.parent,
+            title="Import Script Groups",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+        )
         self.mb.showerror.assert_not_called()
         self.mb.showinfo.assert_not_called()
         self.mb.askyesno.assert_not_called()
@@ -798,7 +856,8 @@ class TestImportCancelAndErrors(ImportFlowBase):
         self.write_src({"groups": []})
         self.assertIsNone(self.stub.import_script_groups(self.parent))
         self.mb.showinfo.assert_called_once_with(
-            "Import Groups", "No groups found in this file", parent=self.parent)
+            "Import Groups", "No groups found in this file", parent=self.parent
+        )
         self.mb.showerror.assert_not_called()
         self.mb.askyesno.assert_not_called()
         self.assert_nothing_done()
@@ -807,7 +866,8 @@ class TestImportCancelAndErrors(ImportFlowBase):
         self.write_src([{"name": ""}, "x", {"name": "S", "scripts": "bad"}])
         self.assertIsNone(self.stub.import_script_groups(self.parent))
         self.mb.showinfo.assert_called_once_with(
-            "Import Groups", "No groups found in this file", parent=self.parent)
+            "Import Groups", "No groups found in this file", parent=self.parent
+        )
         self.assert_nothing_done()
 
 
@@ -816,10 +876,19 @@ class TestImportClash(ImportFlowBase):
 
     def setUp(self):
         super().setUp()
-        self.write_src({"type": "script_groups", "groups": [
-            {"name": "g1", "created": "2024-01-01 00:00:00", "scripts": [{"query": "NEW1"}]},
-            {"name": "G2", "scripts": [{"query": "NEW2"}]},
-        ]})
+        self.write_src(
+            {
+                "type": "script_groups",
+                "groups": [
+                    {
+                        "name": "g1",
+                        "created": "2024-01-01 00:00:00",
+                        "scripts": [{"query": "NEW1"}],
+                    },
+                    {"name": "G2", "scripts": [{"query": "NEW2"}]},
+                ],
+            }
+        )
 
     def test_yes_replaces(self):
         self.mb.askyesnocancel.return_value = True
@@ -835,7 +904,8 @@ class TestImportClash(ImportFlowBase):
         self.assertRegex(g1["imported"], STAMP_RE)
         self.stub.save_script_groups.assert_called_once_with()
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n")
+            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n"
+        )
         self.stub.results_text.see.assert_called_once_with(app.tk.END)
         self.mb.askyesno.assert_not_called()
         self.assert_all_parents()
@@ -849,7 +919,8 @@ class TestImportClash(ImportFlowBase):
         self.assertEqual(names_of(self.stub.script_groups, "P2"), ["G1"])
         self.stub.save_script_groups.assert_called_once_with()
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n")
+            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n"
+        )
 
     def test_cancel_nothing(self):
         self.mb.askyesnocancel.return_value = None
@@ -891,12 +962,14 @@ class TestImportNoClash(ImportFlowBase):
         self.mb.askyesno.assert_called_once_with(
             "Import Groups",
             "Import 1 group(s) into profile 'P1'?\n\n• New  (2 scripts)",
-            parent=self.parent)
+            parent=self.parent,
+        )
         self.mb.askyesnocancel.assert_not_called()
         self.assertEqual(names_of(self.stub.script_groups, "P1"), ["G1", "New"])
         self.stub.save_script_groups.assert_called_once_with()
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📥 Imported 1 group(s) from {self.src}\n")
+            app.tk.END, f"📥 Imported 1 group(s) from {self.src}\n"
+        )
         self.assert_all_parents()
 
     def test_confirm_no_nothing(self):
@@ -971,14 +1044,20 @@ class TestImportEnsureLoaded(unittest.TestCase):
                 json.dump({"version": 1, "groups": [grp("Old", "P1"), grp("Other", "P2")]}, fh)
             src = os.path.join(tmp, "in.json")
             with open(src, "w", encoding="utf-8") as fh:
-                json.dump({"type": "script_groups", "groups": [
-                    {"name": "New", "scripts": [{"query": "SELECT 9"}]}]}, fh)
+                json.dump(
+                    {
+                        "type": "script_groups",
+                        "groups": [{"name": "New", "scripts": [{"query": "SELECT 9"}]}],
+                    },
+                    fh,
+                )
             stub = make_flow_stub()
             stub.profile_combo = mock.Mock(get=mock.Mock(return_value="P1"))
             stub._script_groups_path = lambda: store
             self.assertFalse(hasattr(stub, "script_groups"))
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app, "filedialog") as fd:
+            with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                app, "filedialog"
+            ) as fd:
                 fd.askopenfilename.return_value = src
                 mb.askyesno.return_value = True
                 last = stub.import_script_groups(object())
@@ -990,7 +1069,8 @@ class TestImportEnsureLoaded(unittest.TestCase):
             self.assertEqual(names, [("Old", "P1"), ("Other", "P2"), ("New", "P1")])
             self.assertTrue(os.path.exists(os.path.join(tmp, "script_groups_backup.json")))
             stub.results_text.insert.assert_called_once_with(
-                app.tk.END, f"📥 Imported 1 group(s) from {src}\n")
+                app.tk.END, f"📥 Imported 1 group(s) from {src}\n"
+            )
 
 
 class TestRefreshWindow(unittest.TestCase):
@@ -1008,8 +1088,9 @@ class TestRefreshWindow(unittest.TestCase):
             cb = mock.Mock()
             stub._script_groups_refresh = cb
             stub._script_groups_window = mock.Mock(winfo_exists=lambda: True)
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app, "filedialog") as fd:
+            with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                app, "filedialog"
+            ) as fd:
                 fd.askopenfilename.return_value = src
                 mb.askyesno.return_value = True
                 self.assertEqual(stub.import_script_groups(object()), "B")
@@ -1076,8 +1157,9 @@ class TestRefreshWindow(unittest.TestCase):
             stub.profile_combo = mock.Mock(get=mock.Mock(return_value="P1"))
             stub.save_script_groups = mock.Mock()
             stub.script_groups = []
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app, "filedialog") as fd:
+            with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                app, "filedialog"
+            ) as fd:
                 fd.askopenfilename.return_value = src
                 mb.askyesno.return_value = True
                 self.assertEqual(stub.import_script_groups(object()), "A")
@@ -1089,11 +1171,14 @@ class TestDialogImportDelegates(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import inspect
+
         cls.src = inspect.getsource(app.DatabaseConnectorGUI.show_script_groups_dialog)
         cls.module_src = inspect.getsource(app)
 
     def test_import_closure_delegates(self):
-        self.assertRegex(self.src, r"def import_groups\(\):\n\s+self\.import_script_groups\(dialog\)\n")
+        self.assertRegex(
+            self.src, r"def import_groups\(\):\n\s+self\.import_script_groups\(dialog\)\n"
+        )
         self.assertNotIn("Not a valid Script Groups file", self.src)
         self.assertNotIn("askopenfilename", self.src)
         self.assertEqual(self.module_src.count("Not a valid Script Groups file"), 1)
@@ -1130,9 +1215,14 @@ class SidebarBase(unittest.TestCase):
         self.stub.profile_combo = mock.Mock()
         self.stub.profile_combo.get.return_value = "P1"
         self.stub.save_script_groups = mock.Mock()
-        self.g1 = grp("G1", "P1", scripts=[
-            {"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 3, "target": "T"},
-            {"name": "b", "query": "SELECT 2"}])
+        self.g1 = grp(
+            "G1",
+            "P1",
+            scripts=[
+                {"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 3, "target": "T"},
+                {"name": "b", "query": "SELECT 2"},
+            ],
+        )
         self.g2 = grp("G2", "P1", scripts=[{"name": "c", "query": "SELECT 3"}])
         self.g3 = grp("G3", "P2", scripts=[{"name": "d", "query": "SELECT 4"}])
         self.stub.script_groups = [self.g1, self.g3, self.g2]
@@ -1161,11 +1251,15 @@ class SidebarBase(unittest.TestCase):
             return json.load(fh)
 
     def all_dialog_calls(self):
-        return (self.mb.showinfo.call_args_list + self.mb.showwarning.call_args_list
-                + self.mb.showerror.call_args_list + self.mb.askyesno.call_args_list
-                + self.mb.askyesnocancel.call_args_list
-                + self.fd.asksaveasfilename.call_args_list
-                + self.fd.askopenfilename.call_args_list)
+        return (
+            self.mb.showinfo.call_args_list
+            + self.mb.showwarning.call_args_list
+            + self.mb.showerror.call_args_list
+            + self.mb.askyesno.call_args_list
+            + self.mb.askyesnocancel.call_args_list
+            + self.fd.asksaveasfilename.call_args_list
+            + self.fd.askopenfilename.call_args_list
+        )
 
     def assert_parent_is_root(self):
         calls = self.all_dialog_calls()
@@ -1181,6 +1275,7 @@ class SidebarBase(unittest.TestCase):
 class TestSidebarHandlersShape(unittest.TestCase):
     def test_methods_exist_and_take_no_args(self):
         import inspect
+
         for name in ("sidebar_export_script_groups", "sidebar_import_script_groups"):
             fn = getattr(app.DatabaseConnectorGUI, name)
             params = list(inspect.signature(fn).parameters)
@@ -1191,8 +1286,9 @@ class TestSidebarHandlersShape(unittest.TestCase):
         stub.profile_combo = mock.Mock(get=mock.Mock(return_value="P1"))
         a, b, c = grp("A", "P1"), grp("B", "P2"), grp("C", "P1")
         stub.script_groups = [a, b, c]
-        with mock.patch.object(app.DatabaseConnectorGUI, "export_script_groups",
-                               autospec=True, return_value="RESULT") as m:
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "export_script_groups", autospec=True, return_value="RESULT"
+        ) as m:
             self.assertEqual(stub.sidebar_export_script_groups(), "RESULT")
         m.assert_called_once()
         args, kwargs = m.call_args
@@ -1206,15 +1302,17 @@ class TestSidebarHandlersShape(unittest.TestCase):
 
     def test_import_delegates_with_root_and_returns_result(self):
         stub = make_flow_stub()
-        with mock.patch.object(app.DatabaseConnectorGUI, "import_script_groups",
-                               autospec=True, return_value="LAST") as m:
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "import_script_groups", autospec=True, return_value="LAST"
+        ) as m:
             self.assertEqual(stub.sidebar_import_script_groups(), "LAST")
         m.assert_called_once_with(stub, stub.root)
 
     def test_import_delegated_none_returned(self):
         stub = make_flow_stub()
-        with mock.patch.object(app.DatabaseConnectorGUI, "import_script_groups",
-                               autospec=True, return_value=None):
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "import_script_groups", autospec=True, return_value=None
+        ):
             self.assertIsNone(stub.sidebar_import_script_groups())
 
 
@@ -1232,8 +1330,9 @@ class TestSidebarExport(SidebarBase):
         self.assertEqual([g["name"] for g in data["groups"]], ["G1", "G2"])
         for g in data["groups"]:
             self.assertEqual(set(g), {"name", "created", "scripts"})
-        self.assertEqual(data["groups"][0]["scripts"][0],
-                         {"name": "a", "query": "SELECT 1", "target": "T"})
+        self.assertEqual(
+            data["groups"][0]["scripts"][0], {"name": "a", "query": "SELECT 1", "target": "T"}
+        )
         self.assert_groups_unchanged()
 
     def test_default_filename(self):
@@ -1244,9 +1343,9 @@ class TestSidebarExport(SidebarBase):
         self.assertEqual(kwargs["defaultextension"], ".json")
 
     def test_default_filename_unsafe_profile(self):
-        g = grp("X", 'a/b:c')
+        g = grp("X", "a/b:c")
         self.stub.script_groups = [g]
-        self.stub.profile_combo.get.return_value = 'a/b:c'
+        self.stub.profile_combo.get.return_value = "a/b:c"
         self.stub.sidebar_export_script_groups()
         initial = self.fd.asksaveasfilename.call_args.kwargs["initialfile"]
         self.assertRegex(initial, FNAME_RE_TMPL.format(label="a_b_c"))
@@ -1254,7 +1353,8 @@ class TestSidebarExport(SidebarBase):
     def test_log_line(self):
         self.stub.sidebar_export_script_groups()
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📤 Exported 2 group(s), 3 script(s) → {self.out}\n")
+            app.tk.END, f"📤 Exported 2 group(s), 3 script(s) → {self.out}\n"
+        )
         self.stub.results_text.see.assert_called_with(app.tk.END)
 
     def test_every_dialog_parent_is_root(self):
@@ -1278,7 +1378,8 @@ class TestSidebarExport(SidebarBase):
         self.stub.profile_combo.get.return_value = "P9"
         self.assertIsNone(self.stub.sidebar_export_script_groups())
         self.mb.showinfo.assert_called_once_with(
-            "Export Groups", "This profile has no groups to export", parent=self.root)
+            "Export Groups", "This profile has no groups to export", parent=self.root
+        )
         self.fd.asksaveasfilename.assert_not_called()
         self.mb.askyesnocancel.assert_not_called()
         self.stub.results_text.insert.assert_not_called()
@@ -1288,7 +1389,8 @@ class TestSidebarExport(SidebarBase):
         self.stub.script_groups = []
         self.assertIsNone(self.stub.sidebar_export_script_groups())
         self.mb.showinfo.assert_called_once_with(
-            "Export Groups", "This profile has no groups to export", parent=self.root)
+            "Export Groups", "This profile has no groups to export", parent=self.root
+        )
         self.fd.asksaveasfilename.assert_not_called()
 
     def test_empty_profile_info(self):
@@ -1296,7 +1398,8 @@ class TestSidebarExport(SidebarBase):
         self.stub.profile_combo.get.return_value = ""
         self.assertIsNone(self.stub.sidebar_export_script_groups())
         self.mb.showinfo.assert_called_once_with(
-            "Export Groups", "This profile has no groups to export", parent=self.root)
+            "Export Groups", "This profile has no groups to export", parent=self.root
+        )
         self.fd.asksaveasfilename.assert_not_called()
 
     # R3-AC-10 (export)
@@ -1313,10 +1416,20 @@ class TestSidebarExport(SidebarBase):
 
 class TestSidebarImport(SidebarBase):
     def clash_file(self):
-        self.write_src({"type": "script_groups", "version": 1, "groups": [
-            {"name": "g1", "created": "2024-01-01 00:00:00",
-             "scripts": [{"name": "n", "query": "SELECT NEW"}]},
-            {"name": "G9", "scripts": [{"query": "SELECT 9"}]}]})
+        self.write_src(
+            {
+                "type": "script_groups",
+                "version": 1,
+                "groups": [
+                    {
+                        "name": "g1",
+                        "created": "2024-01-01 00:00:00",
+                        "scripts": [{"name": "n", "query": "SELECT NEW"}],
+                    },
+                    {"name": "G9", "scripts": [{"query": "SELECT 9"}]},
+                ],
+            }
+        )
 
     # R3-AC-10 (import)
     def test_cancel_open_dialog(self):
@@ -1333,7 +1446,8 @@ class TestSidebarImport(SidebarBase):
         self.stub.profile_combo.get.return_value = ""
         self.assertIsNone(self.stub.sidebar_import_script_groups())
         self.mb.showwarning.assert_called_once_with(
-            "Import Groups", "Please select a profile first", parent=self.root)
+            "Import Groups", "Please select a profile first", parent=self.root
+        )
         self.fd.askopenfilename.assert_not_called()
         self.assert_groups_unchanged()
         self.stub.save_script_groups.assert_not_called()
@@ -1355,7 +1469,8 @@ class TestSidebarImport(SidebarBase):
         self.assertEqual(self.g3, self.sg_before[1])
         self.stub.save_script_groups.assert_called_once_with()
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n")
+            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n"
+        )
         self.mb.askyesno.assert_not_called()
         self.assert_parent_is_root()
 
@@ -1368,7 +1483,8 @@ class TestSidebarImport(SidebarBase):
         self.assertIn(self.g1, self.stub.script_groups)
         self.stub.save_script_groups.assert_called_once_with()
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n")
+            app.tk.END, f"📥 Imported 2 group(s) from {self.src}\n"
+        )
         self.assert_parent_is_root()
 
     def test_clash_cancel_nothing(self):
@@ -1443,7 +1559,8 @@ class TestSidebarImport(SidebarBase):
         self.write_src({"groups": []})
         self.assertIsNone(self.stub.sidebar_import_script_groups())
         self.mb.showinfo.assert_called_once_with(
-            "Import Groups", "No groups found in this file", parent=self.root)
+            "Import Groups", "No groups found in this file", parent=self.root
+        )
         self.assert_groups_unchanged()
         self.stub.save_script_groups.assert_not_called()
 
@@ -1456,9 +1573,16 @@ class TestSidebarEnsureLoaded(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = os.path.join(self.tmp.name, "script_groups.json")
         with open(self.store, "w", encoding="utf-8") as fh:
-            json.dump({"version": 1, "groups": [
-                grp("Old", "P1", scripts=[{"name": "o", "query": "SELECT OLD"}]),
-                grp("Other", "P2")]}, fh)
+            json.dump(
+                {
+                    "version": 1,
+                    "groups": [
+                        grp("Old", "P1", scripts=[{"name": "o", "query": "SELECT OLD"}]),
+                        grp("Other", "P2"),
+                    ],
+                },
+                fh,
+            )
         with open(self.store, "rb") as fh:
             self.store_bytes = fh.read()
         self.stub = make_flow_stub()
@@ -1487,8 +1611,9 @@ class TestSidebarEnsureLoaded(unittest.TestCase):
 
     def test_sidebar_export_loads_once(self):
         self.fd.asksaveasfilename.return_value = ""
-        with mock.patch.object(app.DatabaseConnectorGUI, "load_script_groups",
-                               autospec=True, return_value=[]) as load:
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "load_script_groups", autospec=True, return_value=[]
+        ) as load:
             self.stub.sidebar_export_script_groups()
             self.stub.sidebar_export_script_groups()
         self.assertEqual(load.call_count, 1)
@@ -1497,25 +1622,34 @@ class TestSidebarEnsureLoaded(unittest.TestCase):
         os.remove(self.store)
         self.assertIsNone(self.stub.sidebar_export_script_groups())
         self.mb.showinfo.assert_called_once_with(
-            "Export Groups", "This profile has no groups to export", parent=self.stub.root)
+            "Export Groups", "This profile has no groups to export", parent=self.stub.root
+        )
         self.assertEqual(self.stub.script_groups, [])
 
     def test_sidebar_import_preserves_existing(self):
         src = os.path.join(self.tmp.name, "in.json")
         with open(src, "w", encoding="utf-8") as fh:
-            json.dump({"type": "script_groups", "groups": [
-                {"name": "New", "scripts": [{"query": "SELECT 9"}]}]}, fh)
+            json.dump(
+                {
+                    "type": "script_groups",
+                    "groups": [{"name": "New", "scripts": [{"query": "SELECT 9"}]}],
+                },
+                fh,
+            )
         self.fd.askopenfilename.return_value = src
         self.mb.askyesno.return_value = True
         self.assertEqual(self.stub.sidebar_import_script_groups(), "New")
         self.mb.showerror.assert_not_called()
         with open(self.store, encoding="utf-8") as fh:
             saved = json.load(fh)
-        self.assertEqual([(g["name"], g["profile"]) for g in saved["groups"]],
-                         [("Old", "P1"), ("Other", "P2"), ("New", "P1")])
+        self.assertEqual(
+            [(g["name"], g["profile"]) for g in saved["groups"]],
+            [("Old", "P1"), ("Other", "P2"), ("New", "P1")],
+        )
         self.assertEqual(saved["groups"][0]["scripts"], [{"name": "o", "query": "SELECT OLD"}])
         self.stub.results_text.insert.assert_called_once_with(
-            app.tk.END, f"📥 Imported 1 group(s) from {src}\n")
+            app.tk.END, f"📥 Imported 1 group(s) from {src}\n"
+        )
 
     def test_sidebar_import_no_profile_still_loads(self):
         self.stub.profile_combo.get.return_value = ""
@@ -1595,6 +1729,7 @@ class TestSidebarRowSource(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import inspect
+
         cls.src = inspect.getsource(app.DatabaseConnectorGUI.__init__)
 
     def test_row_frame_in_presets(self):
@@ -1605,11 +1740,13 @@ class TestSidebarRowSource(unittest.TestCase):
         self.assertRegex(
             self.src,
             r'_ghost\(\s*groups_io,\s*"⇧  Import Groups",\s*self\.sidebar_import_script_groups,'
-            r'\s*bg=UI\["surface"\]\s*\)\.pack\(side="left"\)')
+            r'\s*bg=UI\["surface"\]\s*\)\.pack\(side="left"\)',
+        )
         self.assertRegex(
             self.src,
             r'_ghost\(\s*groups_io,\s*"⇩  Export Groups",\s*self\.sidebar_export_script_groups,'
-            r'\s*bg=UI\["surface"\]\s*\)\.pack\(side="left"\)')
+            r'\s*bg=UI\["surface"\]\s*\)\.pack\(side="left"\)',
+        )
 
     def test_order_below_save_load_before_presets_pack(self):
         s = self.src
@@ -1628,10 +1765,12 @@ class TestSidebarRowSource(unittest.TestCase):
         self.assertLess(exp, presets_pack)
 
     def test_save_load_row_untouched(self):
-        self.assertIn('_ghost(presets_inner, "💾  Save", self.save_preset_dialog, bg=UI["surface"])',
-                      self.src)
-        self.assertIn('_ghost(presets_inner, "📂  Load", self.load_preset_dialog, bg=UI["surface"])',
-                      self.src)
+        self.assertIn(
+            '_ghost(presets_inner, "💾  Save", self.save_preset_dialog, bg=UI["surface"])', self.src
+        )
+        self.assertIn(
+            '_ghost(presets_inner, "📂  Load", self.load_preset_dialog, bg=UI["surface"])', self.src
+        )
         # the new buttons are not in the Save/Load row
         self.assertNotRegex(self.src, r"_ghost\(\s*presets_inner,\s*\"[⇧⇩]")
 
@@ -1653,13 +1792,19 @@ class TestSidebarRowBuild(unittest.TestCase):
             self.skipTest(f"Tk not available: {e}")
         try:
             root.withdraw()
-            with tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch.object(app, "APP_DIR", tmp), \
-                    mock.patch.object(app, "messagebox"), \
-                    mock.patch.object(app.DatabaseConnectorGUI, "sidebar_import_script_groups",
-                                      autospec=True, return_value=None) as imp, \
-                    mock.patch.object(app.DatabaseConnectorGUI, "sidebar_export_script_groups",
-                                      autospec=True, return_value=None) as exp:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                app, "APP_DIR", tmp
+            ), mock.patch.object(app, "messagebox"), mock.patch.object(
+                app.DatabaseConnectorGUI,
+                "sidebar_import_script_groups",
+                autospec=True,
+                return_value=None,
+            ) as imp, mock.patch.object(
+                app.DatabaseConnectorGUI,
+                "sidebar_export_script_groups",
+                autospec=True,
+                return_value=None,
+            ) as exp:
                 gui = app.DatabaseConnectorGUI(root)
                 root.update_idletasks()
                 found = {}
@@ -1671,7 +1816,11 @@ class TestSidebarRowBuild(unittest.TestCase):
                         except Exception:
                             text = None
                         if isinstance(text, str) and text in (
-                                "💾  Save", "📂  Load", "⇧  Import Groups", "⇩  Export Groups"):
+                            "💾  Save",
+                            "📂  Load",
+                            "⇧  Import Groups",
+                            "⇩  Export Groups",
+                        ):
                             found.setdefault(text, []).append(c)
                         walk(c)
 
@@ -1684,8 +1833,11 @@ class TestSidebarRowBuild(unittest.TestCase):
                 self.assertEqual(len(imp_btns), 1)
                 self.assertEqual(len(exp_btns), 1)
                 imp_btn, exp_btn = imp_btns[0], exp_btns[0]
-                save_btn = next(b for b in found["💾  Save"]
-                                if any(b.master is l.master for l in found["📂  Load"]))
+                save_btn = next(
+                    b
+                    for b in found["💾  Save"]
+                    if any(b.master is l.master for l in found["📂  Load"])
+                )
                 row = imp_btn.master
                 self.assertIs(exp_btn.master, row)
                 self.assertIsNot(row, save_btn.master)
@@ -1697,8 +1849,10 @@ class TestSidebarRowBuild(unittest.TestCase):
                 row_slaves = row.pack_slaves()
                 self.assertLess(row_slaves.index(imp_btn), row_slaves.index(exp_btn))
                 self.assertEqual(imp_btn.winfo_class(), save_btn.winfo_class())
-                self.assertEqual(str(imp_btn.cget("style")).split(".")[1:],
-                                 str(save_btn.cget("style")).split(".")[1:])
+                self.assertEqual(
+                    str(imp_btn.cget("style")).split(".")[1:],
+                    str(save_btn.cget("style")).split(".")[1:],
+                )
                 imp_btn.invoke()
                 imp.assert_called_once_with(gui)
                 exp.assert_not_called()
@@ -1722,9 +1876,9 @@ class TestScriptGroupsDialogCallbackLifecycle(unittest.TestCase):
             self.skipTest(f"Tk not available: {e}")
         try:
             root.withdraw()
-            with tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch.object(app, "APP_DIR", tmp), \
-                    mock.patch.object(app, "messagebox"):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                app, "APP_DIR", tmp
+            ), mock.patch.object(app, "messagebox"):
                 gui = app.DatabaseConnectorGUI(root)
                 root.update_idletasks()
 

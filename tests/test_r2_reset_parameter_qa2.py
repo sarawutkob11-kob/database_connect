@@ -59,7 +59,6 @@ def affected(test: unittest.TestCase, sql: str) -> Optional[int]:
         return None
 
 
-
 def columns(sql: str) -> list:
     return [item["column"] for item in GUI._detect_sql_in_lists(sql)]
 
@@ -86,9 +85,11 @@ class InvariantMixin:
                     continue  # SQL error: nothing touched
                 executed += 1
                 self.assertLessEqual(
-                    after, before,
+                    after,
+                    before,
                     f"\nlist {item['column']!r} drop {sorted(chosen)!r}\n"
-                    f"  {sql!r}\n-> {out!r}\n  touches {after} rows, original {before}")
+                    f"  {sql!r}\n-> {out!r}\n  touches {after} rows, original {before}",
+                )
         return executed
 
 
@@ -201,8 +202,10 @@ class FlaggedDetectionTests(InvariantMixin, unittest.TestCase):
 # ======================================================================
 class CommentStringSkipTests(unittest.TestCase):
     def test_in_inside_comment_or_string_not_detected(self):
-        sql = ("SELECT * FROM acct WHERE status = 'x IN (1)' -- flag IN ('N')\n"
-               " AND /* grp IN ('G1') */ acc_no IN ('1001') AND n <> 'n IN (2)'")
+        sql = (
+            "SELECT * FROM acct WHERE status = 'x IN (1)' -- flag IN ('N')\n"
+            " AND /* grp IN ('G1') */ acc_no IN ('1001') AND n <> 'n IN (2)'"
+        )
         self.assertEqual(columns(sql), ["acc_no"])
 
     def test_list_ending_in_comment_or_string_paren(self):
@@ -210,7 +213,7 @@ class CommentStringSkipTests(unittest.TestCase):
         lists = GUI._detect_sql_in_lists(sql)
         self.assertEqual(len(lists), 1)
         self.assertEqual(lists[0]["tokens"][:2], ["'1001'", "')'"])
-        self.assertTrue(sql[lists[0]["span"][0]:lists[0]["span"][1]].endswith("*/)"))
+        self.assertTrue(sql[lists[0]["span"][0] : lists[0]["span"][1]].endswith("*/)"))
 
     def test_nested_unclosed_select_skipped(self):
         for sql in (
@@ -232,8 +235,10 @@ class CommentStringSkipTests(unittest.TestCase):
         self.assertEqual(set(item), {"column", "span", "vals_span", "tokens"})
         self.assertEqual(item["column"], "a.acc_no")
         self.assertEqual(item["tokens"], ["'1001'", "'1002'"])  # de-duplicated, order kept
-        self.assertEqual(sql[item["span"][0]:item["span"][1]], "a.acc_no IN ('1001', '1001', '1002')")
-        self.assertEqual(sql[item["vals_span"][0]:item["vals_span"][1]], "'1001', '1001', '1002'")
+        self.assertEqual(
+            sql[item["span"][0] : item["span"][1]], "a.acc_no IN ('1001', '1001', '1002')"
+        )
+        self.assertEqual(sql[item["vals_span"][0] : item["vals_span"][1]], "'1001', '1001', '1002'")
 
 
 # ======================================================================
@@ -328,15 +333,18 @@ class WideningBugTests(InvariantMixin, unittest.TestCase):
     def test_comment_before_subquery_select_never_widens(self):
         """`IN (-- note<newline> SELECT ...)` is not skipped as a subquery; its
         ORDER BY comma splits it into "values" and dropping one widens."""
-        sql = ("DELETE FROM acct WHERE acc_no IN (-- scope\n"
-               " SELECT acc_no FROM acct WHERE status = 'B' ORDER BY flag, acc_no)")
+        sql = (
+            "DELETE FROM acct WHERE acc_no IN (-- scope\n"
+            " SELECT acc_no FROM acct WHERE status = 'B' ORDER BY flag, acc_no)"
+        )
         self.assert_never_widens(sql)
 
     def test_comment_with_comma_in_values_never_widens(self):
         """A comma inside a comment splits the comment into value tokens;
         dropping a fragment un-comments the rest of it."""
-        sql = ("DELETE FROM acct WHERE acc_no IN ('1001', -- x, 1) OR (1=1 OR acc_no = --\n"
-               " '1003')")
+        sql = (
+            "DELETE FROM acct WHERE acc_no IN ('1001', -- x, 1) OR (1=1 OR acc_no = --\n" " '1003')"
+        )
         self.assert_never_widens(sql)
 
 

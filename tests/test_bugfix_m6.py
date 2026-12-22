@@ -109,13 +109,20 @@ class ImportProfileRefreshTests(unittest.TestCase):
 
         with ExitStack() as stack:
             for name in (
-                "Frame", "Canvas", "Label", "LabelFrame", "Scrollbar", "Listbox",
+                "Frame",
+                "Canvas",
+                "Label",
+                "LabelFrame",
+                "Scrollbar",
+                "Listbox",
                 "Radiobutton",
             ):
                 stack.enter_context(mock.patch.object(app.tk, name, side_effect=widget_factory))
             stack.enter_context(mock.patch.object(app.tk, "Toplevel", side_effect=widget_factory))
             stack.enter_context(mock.patch.object(app.tk, "Button", side_effect=button_factory))
-            stack.enter_context(mock.patch.object(app.tk, "BooleanVar", side_effect=variable_factory))
+            stack.enter_context(
+                mock.patch.object(app.tk, "BooleanVar", side_effect=variable_factory)
+            )
             stack.enter_context(mock.patch.object(app.ttk, "Scrollbar", side_effect=widget_factory))
             stack.enter_context(mock.patch.object(app, "messagebox"))
 

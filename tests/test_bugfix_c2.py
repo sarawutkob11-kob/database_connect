@@ -50,13 +50,9 @@ class ExcelStringLimitTests(unittest.TestCase):
 
         job_name = "Long result"
         column_name = "payload"
-        file_descriptor, export_path = tempfile.mkstemp(
-            prefix="test_bugfix_c2_", suffix=".xlsx"
-        )
+        file_descriptor, export_path = tempfile.mkstemp(prefix="test_bugfix_c2_", suffix=".xlsx")
         os.close(file_descriptor)
-        dataframe = app.pd.DataFrame(
-            {column_name: ["a" * 32767, "b" * 32768]}
-        )
+        dataframe = app.pd.DataFrame({column_name: ["a" * 32767, "b" * 32768]})
         stub = app.DatabaseConnectorGUI.__new__(app.DatabaseConnectorGUI)
         stub._block_if_busy = mock.Mock(return_value=False)
         stub._block_if_profile_mismatch = mock.Mock(return_value=False)
@@ -80,9 +76,9 @@ class ExcelStringLimitTests(unittest.TestCase):
         try:
             with mock.patch.object(
                 app.filedialog, "asksaveasfilename", return_value=export_path
-            ), mock.patch.object(
-                app.threading, "Thread", _ImmediateThread
-            ), mock.patch.object(app, "messagebox"):
+            ), mock.patch.object(app.threading, "Thread", _ImmediateThread), mock.patch.object(
+                app, "messagebox"
+            ):
                 stub.export_jobs_to_excel(jobs_override=[job])
 
             workbook = load_workbook(export_path, read_only=True, data_only=True)

@@ -141,9 +141,7 @@ class SaveBlockedTests(unittest.TestCase):
             old_time = 1_600_000_000
             os.utime(path, (old_time, old_time))
             os.utime(backup, (old_time, old_time))
-            before = {
-                p: (read(p), os.stat(p).st_mtime_ns) for p in (path, backup)
-            }
+            before = {p: (read(p), os.stat(p).st_mtime_ns) for p in (path, backup)}
             listing = sorted(os.listdir(tmp))
 
             stub._script_groups_save_blocked = True
@@ -225,9 +223,7 @@ class C2ScenarioTests(unittest.TestCase):
                 data = json.load(fh)
             self.assertEqual([g["name"] for g in data["groups"]], ["G2", "G3"])
             # T4: backup is never overwritten with the app's own data
-            self.assertFalse(
-                os.path.exists(os.path.join(tmp, "script_groups_backup.json"))
-            )
+            self.assertFalse(os.path.exists(os.path.join(tmp, "script_groups_backup.json")))
 
     def test_existing_good_backup_survives_two_saves(self):
         with tempfile.TemporaryDirectory() as tmp:

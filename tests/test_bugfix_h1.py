@@ -69,8 +69,9 @@ class ListTablesWorkerTests(unittest.TestCase):
             threads.append(thread)
             return thread
 
-        with mock.patch.object(app.threading, "Thread", side_effect=create_thread), \
-                mock.patch.object(GUI, "_block_if_profile_mismatch", return_value=False):
+        with mock.patch.object(
+            app.threading, "Thread", side_effect=create_thread
+        ), mock.patch.object(GUI, "_block_if_profile_mismatch", return_value=False):
             stub.list_tables()
         self.assertEqual(len(threads), 1)
         return threads[0]
@@ -96,17 +97,21 @@ class ListTablesWorkerTests(unittest.TestCase):
             events,
             ["db_type", "db_name", "db_user", "db_password", "db_host", "db_port", "start"],
         )
-        self.assertEqual(thread.args, ((
-            "user_snapshot", "password_snapshot", "host_snapshot", "1433"
-        ),))
+        self.assertEqual(
+            thread.args, (("user_snapshot", "password_snapshot", "host_snapshot", "1433"),)
+        )
 
         for variable in (stub.db_user, stub.db_password, stub.db_host, stub.db_port):
             variable.value = "changed_after_start"
             variable.forbid_get = True
 
-        with mock.patch.object(app, "create_engine", return_value=temp_engine) as create_engine, \
-                mock.patch.object(app, "inspect", return_value=inspector), \
-                mock.patch("builtins.print"), mock.patch("traceback.print_exc"):
+        with mock.patch.object(
+            app, "create_engine", return_value=temp_engine
+        ) as create_engine, mock.patch.object(app, "inspect", return_value=inspector), mock.patch(
+            "builtins.print"
+        ), mock.patch(
+            "traceback.print_exc"
+        ):
             thread.run()
 
         stub.get_connection_string.assert_called_once_with(
@@ -124,9 +129,9 @@ class ListTablesWorkerTests(unittest.TestCase):
         inspector.get_schema_names.side_effect = RuntimeError("schema discovery failed")
 
         thread = self._start_worker(stub, events)
-        with mock.patch.object(app, "create_engine", return_value=temp_engine), \
-                mock.patch.object(app, "inspect", return_value=inspector), \
-                mock.patch("builtins.print"), mock.patch("traceback.print_exc"):
+        with mock.patch.object(app, "create_engine", return_value=temp_engine), mock.patch.object(
+            app, "inspect", return_value=inspector
+        ), mock.patch("builtins.print"), mock.patch("traceback.print_exc"):
             thread.run()
 
         temp_engine.dispose.assert_called_once_with()
@@ -142,9 +147,9 @@ class ListTablesWorkerTests(unittest.TestCase):
         inspector.get_schema_names.return_value = ["customer schema"]
 
         thread = self._start_worker(stub, events)
-        with mock.patch.object(app, "create_engine", return_value=temp_engine), \
-                mock.patch.object(app, "inspect", return_value=inspector), \
-                mock.patch("builtins.print"), mock.patch("traceback.print_exc"):
+        with mock.patch.object(app, "create_engine", return_value=temp_engine), mock.patch.object(
+            app, "inspect", return_value=inspector
+        ), mock.patch("builtins.print"), mock.patch("traceback.print_exc"):
             thread.run()
 
         query, parameters = temp_connection.execute.call_args.args

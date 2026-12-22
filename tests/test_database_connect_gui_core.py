@@ -69,20 +69,35 @@ class SqlClassificationTests(unittest.TestCase):
         self.assertRisk("(SELECT 1) UNION (SELECT 2)", SqlRisk.READ_ONLY)
 
     def test_dml(self):
-        for cmd in ("INSERT INTO t VALUES (1)", "UPDATE t SET a=1", "DELETE FROM t",
-                    "MERGE INTO t USING s ON (1=1) WHEN MATCHED THEN UPDATE SET a=1"):
+        for cmd in (
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET a=1",
+            "DELETE FROM t",
+            "MERGE INTO t USING s ON (1=1) WHEN MATCHED THEN UPDATE SET a=1",
+        ):
             self.assertRisk(cmd, SqlRisk.DATA_CHANGE)
 
     def test_ddl(self):
-        for cmd in ("CREATE TABLE t (id INT)", "ALTER TABLE t ADD c INT", "DROP TABLE t",
-                    "TRUNCATE TABLE t", "COMMENT ON TABLE t IS 'x'",
-                    "CREATE OR REPLACE VIEW v AS SELECT 1 FROM dual"):
+        for cmd in (
+            "CREATE TABLE t (id INT)",
+            "ALTER TABLE t ADD c INT",
+            "DROP TABLE t",
+            "TRUNCATE TABLE t",
+            "COMMENT ON TABLE t IS 'x'",
+            "CREATE OR REPLACE VIEW v AS SELECT 1 FROM dual",
+        ):
             self.assertRisk(cmd, SqlRisk.SCHEMA_CHANGE)
 
     def test_admin(self):
-        for cmd in ("ALTER SYSTEM SET x=1", "DROP DATABASE d", "CREATE USER u IDENTIFIED BY p",
-                    "DROP USER u", "GRANT SELECT ON t TO u", "REVOKE SELECT ON t FROM u",
-                    "SHUTDOWN"):
+        for cmd in (
+            "ALTER SYSTEM SET x=1",
+            "DROP DATABASE d",
+            "CREATE USER u IDENTIFIED BY p",
+            "DROP USER u",
+            "GRANT SELECT ON t TO u",
+            "REVOKE SELECT ON t FROM u",
+            "SHUTDOWN",
+        ):
             self.assertRisk(cmd, SqlRisk.ADMIN)
 
     def test_procedure_calls_are_unknown(self):
@@ -91,13 +106,14 @@ class SqlClassificationTests(unittest.TestCase):
 
     def test_create_procedure_body_is_one_statement(self):
         sql = (
-            "CREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  UPDATE t SET a = 1;\n"
-            "  COMMIT;\nEND;\n/"
+            "CREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  UPDATE t SET a = 1;\n" "  COMMIT;\nEND;\n/"
         )
         self.assertRisk(sql, SqlRisk.SCHEMA_CHANGE)
 
     def test_create_table_with_type_column_still_splits(self):
-        self.assertRisk("CREATE TABLE t (type VARCHAR2(10)); DROP TABLE x", SqlRisk.SCHEMA_CHANGE, count=2)
+        self.assertRisk(
+            "CREATE TABLE t (type VARCHAR2(10)); DROP TABLE x", SqlRisk.SCHEMA_CHANGE, count=2
+        )
 
     def test_begin_transaction_is_not_a_block(self):
         # BEGIN is UNKNOWN, which ranks riskier than the DELETE
@@ -139,8 +155,13 @@ class IsSelectQueryCompatTests(unittest.TestCase):
         return app.DatabaseConnectorGUI.is_select_query(None, sql)
 
     def test_previous_true_cases_still_true(self):
-        for sql in ("SELECT 1", "  select * from t", "WITH a AS (SELECT 1) SELECT * FROM a",
-                    "(SELECT 1)", "-- c\nSELECT 1"):
+        for sql in (
+            "SELECT 1",
+            "  select * from t",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "(SELECT 1)",
+            "-- c\nSELECT 1",
+        ):
             self.assertTrue(self.is_select(sql), sql)
 
     def test_previous_false_cases_still_false(self):
@@ -159,7 +180,9 @@ class TableVariableTests(unittest.TestCase):
     }
 
     def test_variable_name_matches_insert_dialog(self):
-        self.assertEqual(app.table_variable_name("Accounts", "ACCOUNT NO"), "{TABLE_ACCOUNTS_ACCOUNT_NO}")
+        self.assertEqual(
+            app.table_variable_name("Accounts", "ACCOUNT NO"), "{TABLE_ACCOUNTS_ACCOUNT_NO}"
+        )
 
     def test_replaces_all_occurrences_and_escapes_once(self):
         sql = "SELECT * FROM t WHERE a IN ({TABLE_ACCOUNTS_ACCOUNT_NO}) OR b IN ({TABLE_ACCOUNTS_ACCOUNT_NO})"
@@ -175,7 +198,9 @@ class TableVariableTests(unittest.TestCase):
         self.assertEqual(result.sql, "x IN (1, 2.5)")
 
     def test_none_becomes_null(self):
-        result = app.render_table_variables("{TABLE_T_C}", {"t": {"column_data": {"c": ["a", None]}}})
+        result = app.render_table_variables(
+            "{TABLE_T_C}", {"t": {"column_data": {"c": ["a", None]}}}
+        )
         self.assertEqual(result.sql, "'a', NULL")
 
     def test_underscore_names_resolved_by_metadata(self):
@@ -281,7 +306,9 @@ class PrepareRunSqlTests(unittest.TestCase):
 
     def test_multi_statement_blocked(self):
         stub = self.make_stub({})
-        prepared, errors = self.run_prepare(stub, [{"name": "J", "query": "SELECT 1; DELETE FROM t"}])
+        prepared, errors = self.run_prepare(
+            stub, [{"name": "J", "query": "SELECT 1; DELETE FROM t"}]
+        )
         self.assertIsNone(prepared)
         self.assertIn("more than one", errors[0][1])
 
@@ -295,7 +322,10 @@ class PrepareRunSqlTests(unittest.TestCase):
 
 class QueryTemplateValidationTests(unittest.TestCase):
     def test_valid_file(self):
-        data = {"Lookup": {"query": "SELECT 1", "created": "2026-01-01"}, "Reset": {"query": "UPDATE t SET a=1"}}
+        data = {
+            "Lookup": {"query": "SELECT 1", "created": "2026-01-01"},
+            "Reset": {"query": "UPDATE t SET a=1"},
+        }
         templates, error = app.validate_query_templates(data)
         self.assertIsNone(error)
         self.assertEqual(templates, data)
@@ -319,35 +349,56 @@ class QueryTemplateValidationTests(unittest.TestCase):
 
     def test_label_shows_category_without_changing_name(self):
         self.assertEqual(app.query_template_label("Customer", "SELECT 1"), "[READ ONLY] Customer")
-        self.assertEqual(app.query_template_label("Reset", "UPDATE t SET a=1"), "[DATA CHANGE] Reset")
-        self.assertEqual(app.query_template_label("Stg", "CREATE TABLE s (a INT)"), "[SCHEMA CHANGE] Stg")
-        self.assertEqual(app.query_template_label("Two", "SELECT 1; SELECT 2"), "[MULTI-STATEMENT] Two")
+        self.assertEqual(
+            app.query_template_label("Reset", "UPDATE t SET a=1"), "[DATA CHANGE] Reset"
+        )
+        self.assertEqual(
+            app.query_template_label("Stg", "CREATE TABLE s (a INT)"), "[SCHEMA CHANGE] Stg"
+        )
+        self.assertEqual(
+            app.query_template_label("Two", "SELECT 1; SELECT 2"), "[MULTI-STATEMENT] Two"
+        )
 
 
 class SqlServerDriverTests(unittest.TestCase):
     def test_driver_18_preferred(self):
         installed = ["SQL Server", "ODBC Driver 17 for SQL Server", "ODBC Driver 18 for SQL Server"]
-        self.assertEqual(app.select_sqlserver_odbc_driver(installed), "ODBC Driver 18 for SQL Server")
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(installed), "ODBC Driver 18 for SQL Server"
+        )
 
     def test_driver_17_when_18_absent(self):
         installed = ["SQL Server", "ODBC Driver 17 for SQL Server"]
-        self.assertEqual(app.select_sqlserver_odbc_driver(installed), "ODBC Driver 17 for SQL Server")
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(installed), "ODBC Driver 17 for SQL Server"
+        )
 
     def test_legacy_only_when_modern_absent(self):
-        self.assertEqual(app.select_sqlserver_odbc_driver(["SQL Server Native Client 11.0", "SQL Server"]),
-                         "SQL Server Native Client 11.0")
-        self.assertEqual(app.select_sqlserver_odbc_driver(["Microsoft Access Driver", "SQL Server"]), "SQL Server")
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(["SQL Server Native Client 11.0", "SQL Server"]),
+            "SQL Server Native Client 11.0",
+        )
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(["Microsoft Access Driver", "SQL Server"]),
+            "SQL Server",
+        )
 
     def test_case_insensitive_keeps_installed_spelling(self):
-        self.assertEqual(app.select_sqlserver_odbc_driver(["odbc driver 17 for sql server"]),
-                         "odbc driver 17 for sql server")
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(["odbc driver 17 for sql server"]),
+            "odbc driver 17 for sql server",
+        )
 
     def test_preferred_driver_from_settings(self):
         installed = ["SQL Server", "ODBC Driver 18 for SQL Server"]
-        self.assertEqual(app.select_sqlserver_odbc_driver(installed, preferred="sql server"), "SQL Server")
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(installed, preferred="sql server"), "SQL Server"
+        )
         # preferred but not installed → normal priority
-        self.assertEqual(app.select_sqlserver_odbc_driver(installed, preferred="Nope"),
-                         "ODBC Driver 18 for SQL Server")
+        self.assertEqual(
+            app.select_sqlserver_odbc_driver(installed, preferred="Nope"),
+            "ODBC Driver 18 for SQL Server",
+        )
 
     def test_no_driver_lists_installed(self):
         with self.assertRaises(RuntimeError) as ctx:
@@ -356,10 +407,14 @@ class SqlServerDriverTests(unittest.TestCase):
 
     def test_connect_string_legacy_driver(self):
         s = app.build_sqlserver_odbc_connect("SQL Server", "db1", "1433", "", "sa", "pw")
-        self.assertEqual(s, "DRIVER={SQL Server};SERVER=db1,1433;DATABASE={master};UID={sa};PWD={pw}")
+        self.assertEqual(
+            s, "DRIVER={SQL Server};SERVER=db1,1433;DATABASE={master};UID={sa};PWD={pw}"
+        )
 
     def test_connect_string_modern_driver_encrypts(self):
-        s = app.build_sqlserver_odbc_connect("ODBC Driver 18 for SQL Server", "h", "1433", "app", "u", "p")
+        s = app.build_sqlserver_odbc_connect(
+            "ODBC Driver 18 for SQL Server", "h", "1433", "app", "u", "p"
+        )
         self.assertTrue(s.endswith(";Encrypt=yes;TrustServerCertificate=yes"))
         self.assertIn("DATABASE={app}", s)
 
@@ -367,11 +422,13 @@ class SqlServerDriverTests(unittest.TestCase):
         s = app.build_sqlserver_odbc_connect("SQL Server", "h", "1433", "d", "u", "a;b}c{=d")
         self.assertIn("PWD={a;b}}c{=d}", s)
         from urllib.parse import parse_qs, quote_plus
+
         url = "mssql+pyodbc:///?odbc_connect=" + quote_plus(s)
         self.assertEqual(parse_qs(url.split("?", 1)[1])["odbc_connect"][0], s)
 
     def test_get_connection_string_uses_detected_driver(self):
         import types
+
         fake = types.ModuleType("pyodbc")
         fake.drivers = lambda: ["SQL Server", "ODBC Driver 17 for SQL Server"]
         stub = type("Stub", (), {"_load_app_settings": lambda self: {}})()
@@ -387,6 +444,7 @@ class SqlServerDriverTests(unittest.TestCase):
             else:
                 sys.modules["pyodbc"] = original
         from urllib.parse import parse_qs
+
         conn = parse_qs(url.split("?", 1)[1])["odbc_connect"][0]
         self.assertIn("DRIVER={ODBC Driver 17 for SQL Server}", conn)
         self.assertIn("DATABASE={master}", conn)
@@ -397,6 +455,7 @@ class SqlServerDriverTests(unittest.TestCase):
 class ConnectionTrackingTests(unittest.TestCase):
     def make_stub(self):
         import threading
+
         stub = type("Stub", (), {})()
         stub._active_db_connections = {}
         stub._active_db_lock = threading.Lock()
@@ -407,6 +466,7 @@ class ConnectionTrackingTests(unittest.TestCase):
 
     def test_checkout_and_checkin(self):
         from sqlalchemy import create_engine, text
+
         stub = self.make_stub()
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
@@ -418,6 +478,7 @@ class ConnectionTrackingTests(unittest.TestCase):
 
     def test_new_engine_keeps_running_connection_of_old_engine(self):
         from sqlalchemy import create_engine
+
         stub = self.make_stub()
         old = create_engine("sqlite://")
         self.addCleanup(old.dispose)
@@ -432,6 +493,7 @@ class ConnectionTrackingTests(unittest.TestCase):
 
     def test_invalidated_connection_is_removed(self):
         from sqlalchemy import create_engine
+
         stub = self.make_stub()
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
@@ -458,12 +520,15 @@ class StripSqlTerminatorTests(unittest.TestCase):
         self.assertEqual(app.strip_sql_terminator(sql), sql)
 
     def test_block_comment_end_is_not_a_slash_terminator(self):
-        self.assertEqual(app.strip_sql_terminator("UPDATE t SET a = 1 /* x */"), "UPDATE t SET a = 1 /* x */")
+        self.assertEqual(
+            app.strip_sql_terminator("UPDATE t SET a = 1 /* x */"), "UPDATE t SET a = 1 /* x */"
+        )
 
 
 class ExecuteModificationTests(unittest.TestCase):
     def test_runs_raw_sql_without_bind_parsing(self):
         from sqlalchemy import create_engine
+
         stub = type("Stub", (), {})()
         stub.engine = create_engine("sqlite://")
         with stub.engine.connect() as conn:
@@ -483,6 +548,7 @@ class AtomicJsonTests(unittest.TestCase):
     def test_writes_and_leaves_no_temp_file(self):
         import json
         import tempfile
+
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "jobs.json")
             app.write_json_atomic(path, [{"name": "ก"}])
@@ -493,6 +559,7 @@ class AtomicJsonTests(unittest.TestCase):
 
     def test_preserve_unreadable_file_makes_copy(self):
         import tempfile
+
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "db_profiles.json")
             with open(path, "w", encoding="utf-8") as f:
@@ -515,6 +582,7 @@ class ExcelValueTests(unittest.TestCase):
     def test_numpy_float_from_column_with_blanks(self):
         import io
         import pandas as pd
+
         buf = io.BytesIO()
         pd.DataFrame({"acct": [1234, None, 5678]}).to_excel(buf, index=False)
         buf.seek(0)
@@ -534,9 +602,7 @@ class ColonParameterTests(unittest.TestCase):
         return stub._render_sql_template(values)
 
     def test_prefix_parameter_does_not_touch_longer_name(self):
-        sql = self.render(
-            "WHERE a IN (:ACC) AND b IN (:ACC_TYPE)", {"ACC": (":ACC", "'1', '2'")}
-        )
+        sql = self.render("WHERE a IN (:ACC) AND b IN (:ACC_TYPE)", {"ACC": (":ACC", "'1', '2'")})
         self.assertEqual(sql, "WHERE a IN ('1', '2') AND b IN (:ACC_TYPE)")
 
     def test_quoted_parameter_still_replaced(self):

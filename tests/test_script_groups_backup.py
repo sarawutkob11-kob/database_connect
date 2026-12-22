@@ -99,8 +99,10 @@ class BackupOncePerSessionTests(unittest.TestCase):
             write_groups(path, "G1")
             real = app.DatabaseConnectorGUI._backup_script_groups_once
             with mock.patch.object(
-                app.DatabaseConnectorGUI, "_backup_script_groups_once",
-                autospec=True, side_effect=real,
+                app.DatabaseConnectorGUI,
+                "_backup_script_groups_once",
+                autospec=True,
+                side_effect=real,
             ) as helper, mock.patch.object(app, "messagebox"):
                 for _ in range(3):
                     stub.save_script_groups()
@@ -172,9 +174,7 @@ class AtomicWriteTests(unittest.TestCase):
                 stub.save_script_groups()
             mb.showerror.assert_not_called()
             self.assertFalse(os.path.exists(path + ".tmp"))
-            self.assertEqual(
-                [n for n in os.listdir(tmp) if n.endswith(".tmp")], []
-            )
+            self.assertEqual([n for n in os.listdir(tmp) if n.endswith(".tmp")], [])
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertEqual(
@@ -200,8 +200,9 @@ class AtomicWriteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stub, path, _ = make_stub(tmp)
             stub.script_groups = groups("G1")
-            with mock.patch.object(app, "write_json_atomic") as atomic, \
-                    mock.patch.object(app, "messagebox"):
+            with mock.patch.object(app, "write_json_atomic") as atomic, mock.patch.object(
+                app, "messagebox"
+            ):
                 stub.save_script_groups()
             atomic.assert_called_once()
             args, kwargs = atomic.call_args
@@ -230,8 +231,9 @@ class BackupCopyFailureTests(unittest.TestCase):
             write_groups(path, "G1")
             before = (read(path), os.stat(path).st_mtime_ns)
             stub.script_groups = groups("G2")
-            with mock.patch("shutil.copy2", side_effect=OSError("disk full")), \
-                    mock.patch.object(app, "messagebox") as mb:
+            with mock.patch("shutil.copy2", side_effect=OSError("disk full")), mock.patch.object(
+                app, "messagebox"
+            ) as mb:
                 stub.save_script_groups()
             self.assertEqual(mb.showerror.call_count, 1)
             self.assertIn("disk full", mb.showerror.call_args[0][1])
@@ -257,8 +259,9 @@ class BackupCopyFailureTests(unittest.TestCase):
                     raise OSError("file locked by OneDrive")
                 return real_copy2(src, dst, *a, **k)
 
-            with mock.patch("shutil.copy2", side_effect=flaky_copy2), \
-                    mock.patch.object(app, "messagebox") as mb:
+            with mock.patch("shutil.copy2", side_effect=flaky_copy2), mock.patch.object(
+                app, "messagebox"
+            ) as mb:
                 stub.script_groups = groups("G2")
                 stub.save_script_groups()  # backup fails -> refused
                 self.assertEqual(mb.showerror.call_count, 1)
@@ -291,8 +294,9 @@ class BackupCopyFailureTests(unittest.TestCase):
                     raise err
                 return real_copy2(src, dst, *a, **k)
 
-            with mock.patch("shutil.copy2", side_effect=flaky_copy2) as cp, \
-                    mock.patch.object(app, "messagebox"):
+            with mock.patch("shutil.copy2", side_effect=flaky_copy2) as cp, mock.patch.object(
+                app, "messagebox"
+            ):
                 stub.script_groups = groups("G2")
                 stub.save_script_groups()  # fails
                 stub.save_script_groups()  # backup G1, write G2
@@ -307,10 +311,11 @@ class BackupCopyFailureTests(unittest.TestCase):
             stub, path, backup = make_stub(tmp)
             write_groups(path, "G1")
             before = (read(path), os.stat(path).st_mtime_ns)
-            with mock.patch("shutil.copy2", side_effect=OSError("disk full")) as cp, \
-                    mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app, "write_json_atomic",
-                                      wraps=app.write_json_atomic) as atomic:
+            with mock.patch(
+                "shutil.copy2", side_effect=OSError("disk full")
+            ) as cp, mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                app, "write_json_atomic", wraps=app.write_json_atomic
+            ) as atomic:
                 stub.script_groups = groups("G2")
                 stub.save_script_groups()
                 self.assertEqual((read(path), os.stat(path).st_mtime_ns), before)
@@ -339,8 +344,9 @@ class BackupCopyFailureTests(unittest.TestCase):
             stub, path, backup = make_stub(tmp)
             write_groups(path, "G1")
             stub.script_groups = groups("G2")
-            with mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")), \
-                    mock.patch.object(app, "messagebox") as mb:
+            with mock.patch.object(
+                app, "write_json_atomic", side_effect=OSError("locked")
+            ), mock.patch.object(app, "messagebox") as mb:
                 stub.save_script_groups()
             mb.showerror.assert_called_once()
             self.assertEqual(group_names(backup), ["G1"])
@@ -359,8 +365,12 @@ class LockedFileTests(unittest.TestCase):
         state = {"left": times, "hits": 0}
 
         def fake_open(file, mode="r", *a, **k):
-            if os.path.abspath(str(file)) == os.path.abspath(path) and "r" in mode \
-                    and "+" not in mode and state["left"] > 0:
+            if (
+                os.path.abspath(str(file)) == os.path.abspath(path)
+                and "r" in mode
+                and "+" not in mode
+                and state["left"] > 0
+            ):
                 state["left"] -= 1
                 state["hits"] += 1
                 raise PermissionError(13, "The process cannot access the file", str(file))

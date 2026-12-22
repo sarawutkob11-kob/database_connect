@@ -24,15 +24,25 @@ SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 PROFILE = "FAKE_PROFILE"
 SECRET_NAMES = ("FAKE_PROFILE", "FAKE_GROUP", "FAKE_SCRIPT", "SELECT")
 EXECUTION_METHODS = (
-    "run_group_script", "run_job", "run_selected_job", "execute_query",
-    "_start_stoppable_run", "connect_database", "on_profile_selected",
+    "run_group_script",
+    "run_job",
+    "run_selected_job",
+    "execute_query",
+    "_start_stoppable_run",
+    "connect_database",
+    "on_profile_selected",
     "load_profile_data",
 )
 
 
 def payload(**override):
-    body = {"version": 1, "request_id": "req-1", "profile_name": PROFILE,
-            "group_name": "FAKE_GROUP", "script_name": "FAKE_SCRIPT"}
+    body = {
+        "version": 1,
+        "request_id": "req-1",
+        "profile_name": PROFILE,
+        "group_name": "FAKE_GROUP",
+        "script_name": "FAKE_SCRIPT",
+    }
     body.update(override)
     return json.dumps(body).encode("utf-8")
 
@@ -159,14 +169,18 @@ class PipeContractTests(unittest.TestCase):
         api = hw.WinPipeApi
         self.assertTrue(api.OPEN_MODE & api.FILE_FLAG_FIRST_PIPE_INSTANCE)
         self.assertTrue(api.OPEN_MODE & api.PIPE_ACCESS_DUPLEX)
-        for flag in (api.PIPE_TYPE_MESSAGE, api.PIPE_READMODE_MESSAGE,
-                     api.PIPE_REJECT_REMOTE_CLIENTS):
+        for flag in (
+            api.PIPE_TYPE_MESSAGE,
+            api.PIPE_READMODE_MESSAGE,
+            api.PIPE_REJECT_REMOTE_CLIENTS,
+        ):
             self.assertTrue(api.PIPE_MODE & flag)
 
     def test_timeouts(self):
         self.assertLessEqual(hw.ACK_TIMEOUT_SECONDS + hw.APPLY_GRACE_SECONDS, 3.5)
-        self.assertLess(hw.ACK_TIMEOUT_SECONDS + hw.APPLY_GRACE_SECONDS,
-                        hw.CLIENT_ACK_TIMEOUT_SECONDS)
+        self.assertLess(
+            hw.ACK_TIMEOUT_SECONDS + hw.APPLY_GRACE_SECONDS, hw.CLIENT_ACK_TIMEOUT_SECONDS
+        )
         self.assertEqual(hw.CLIENT_ACK_TIMEOUT_SECONDS, 5.0)
         self.assertEqual(hw.PIPE_BUFFER_BYTES, 64 * 1024 + 1)
 
@@ -335,8 +349,13 @@ class DispatcherTests(unittest.TestCase):
 
     def test_invalid_answered_by_worker_without_main_thread(self):
         dispatcher = hw.HandoffDispatcher()
-        for bad in (b"not json", payload(run=True), payload(sql="SELECT 1"),
-                    payload(version=2), b"x" * (64 * 1024 + 1)):
+        for bad in (
+            b"not json",
+            payload(run=True),
+            payload(sql="SELECT 1"),
+            payload(version=2),
+            b"x" * (64 * 1024 + 1),
+        ):
             with self.subTest(bad=bad[:20]):
                 reply = ack(dispatcher.handle_message(bad))
                 self.assertEqual(reply["status"], "invalid")
@@ -344,16 +363,25 @@ class DispatcherTests(unittest.TestCase):
 
     def test_invalid_echoes_only_well_formed_request_id(self):
         dispatcher = hw.HandoffDispatcher()
-        self.assertEqual(ack(dispatcher.handle_message(payload(run=True))),
-                         {"request_id": "req-1", "status": "invalid"})
+        self.assertEqual(
+            ack(dispatcher.handle_message(payload(run=True))),
+            {"request_id": "req-1", "status": "invalid"},
+        )
         reply = ack(dispatcher.handle_message(payload(request_id="FAKE SCRIPT!", run=1)))
         self.assertEqual(reply, {"request_id": None, "status": "invalid"})
-        self.assertEqual(dispatcher.drain_notices(),
-                         [("req-1", HandoffStatus.INVALID), (None, HandoffStatus.INVALID)])
+        self.assertEqual(
+            dispatcher.drain_notices(),
+            [("req-1", HandoffStatus.INVALID), (None, HandoffStatus.INVALID)],
+        )
 
     def test_main_thread_status_is_returned(self):
-        for status in (HandoffStatus.OK, HandoffStatus.NOT_FOUND, HandoffStatus.AMBIGUOUS,
-                       HandoffStatus.PROFILE_MISMATCH, HandoffStatus.BUSY):
+        for status in (
+            HandoffStatus.OK,
+            HandoffStatus.NOT_FOUND,
+            HandoffStatus.AMBIGUOUS,
+            HandoffStatus.PROFILE_MISMATCH,
+            HandoffStatus.BUSY,
+        ):
             with self.subTest(status=status):
                 dispatcher = hw.HandoffDispatcher()
                 self._answer_from_main(dispatcher, status)
@@ -374,8 +402,7 @@ class DispatcherTests(unittest.TestCase):
 
     def test_full_queue_answers_busy_immediately(self):
         dispatcher = hw.HandoffDispatcher(reply_timeout=5, capacity=1)
-        first = threading.Thread(target=dispatcher.handle_message, args=(payload(),),
-                                 daemon=True)
+        first = threading.Thread(target=dispatcher.handle_message, args=(payload(),), daemon=True)
         first.start()
         self.assertTrue(wait_until(lambda: dispatcher._requests.full()))
         started = time.monotonic()
@@ -396,7 +423,6 @@ class DispatcherTests(unittest.TestCase):
         self.assertFalse(other.claim())
         self.assertTrue(other.commit())
         self.assertFalse(other.commit())
-
 
     def test_ack_has_only_request_id_and_status(self):
         dispatcher = hw.HandoffDispatcher()
@@ -427,7 +453,8 @@ class AckMatchesOutcomeTests(unittest.TestCase):
         dispatcher = hw.HandoffDispatcher(reply_timeout=0.4)
         replies = []
         worker = threading.Thread(
-            target=lambda: replies.append(dispatcher.handle_message(payload())), daemon=True)
+            target=lambda: replies.append(dispatcher.handle_message(payload())), daemon=True
+        )
         worker.start()
         time.sleep(0.32)
         self.assertIsNone(dispatcher.next_request())
@@ -489,8 +516,9 @@ class AckMatchesOutcomeTests(unittest.TestCase):
         def boom(_data):
             raise RuntimeError("FAKE_SCRIPT")
 
-        api = FakePipeApi(connects=[0, 0], reads=[(payload(), 0),
-                                                  (payload(request_id="bad id!"), 0)])
+        api = FakePipeApi(
+            connects=[0, 0], reads=[(payload(), 0), (payload(request_id="bad id!"), 0)]
+        )
         server = hw.HandoffPipeServer(api, "NAME", "SDDL", boom)
         self.assertEqual(server.start(), 0)
         self.addCleanup(server.stop)
@@ -559,26 +587,46 @@ class _FakeRoot:
 
 def fake_groups():
     return [
-        {"name": "FAKE_GROUP", "profile": PROFILE, "scripts": [
-            {"name": "FAKE_OTHER_1", "query": "SELECT 1"},
-            {"name": "FAKE_SCRIPT", "query": "SELECT 2"},
-            {"name": "FAKE_OTHER_2", "query": "DELETE FROM FAKE_T"},
-        ]},
-        {"name": "FAKE_DUP", "profile": PROFILE, "scripts": [
-            {"name": "FAKE_SCRIPT", "query": "SELECT 3"},
-            {"name": "FAKE_SCRIPT", "query": "SELECT 4"},
-        ]},
-        {"name": "FAKE_GROUP", "profile": "FAKE_OTHER_PROFILE", "scripts": [
-            {"name": "FAKE_SCRIPT", "query": "SELECT 5"},
-        ]},
+        {
+            "name": "FAKE_GROUP",
+            "profile": PROFILE,
+            "scripts": [
+                {"name": "FAKE_OTHER_1", "query": "SELECT 1"},
+                {"name": "FAKE_SCRIPT", "query": "SELECT 2"},
+                {"name": "FAKE_OTHER_2", "query": "DELETE FROM FAKE_T"},
+            ],
+        },
+        {
+            "name": "FAKE_DUP",
+            "profile": PROFILE,
+            "scripts": [
+                {"name": "FAKE_SCRIPT", "query": "SELECT 3"},
+                {"name": "FAKE_SCRIPT", "query": "SELECT 4"},
+            ],
+        },
+        {
+            "name": "FAKE_GROUP",
+            "profile": "FAKE_OTHER_PROFILE",
+            "scripts": [
+                {"name": "FAKE_SCRIPT", "query": "SELECT 5"},
+            ],
+        },
     ]
 
 
 def fake_saved_profiles():
     """Profiles the Connector knows (Round 23 resolves against these). Fake only."""
-    return {name: {"db_type": "FAKE_DB", "db_user": "fake_user", "db_password": "",
-                   "db_host": "fake.invalid", "db_port": "1", "db_name": "FAKE_DB"}
-            for name in (PROFILE, "FAKE_OTHER_PROFILE")}
+    return {
+        name: {
+            "db_type": "FAKE_DB",
+            "db_user": "fake_user",
+            "db_password": "",
+            "db_host": "fake.invalid",
+            "db_port": "1",
+            "db_name": "FAKE_DB",
+        }
+        for name in (PROFILE, "FAKE_OTHER_PROFILE")
+    }
 
 
 def make_gui(busy=False):
@@ -619,8 +667,12 @@ class ApplyHandoffTests(unittest.TestCase):
             self.assertFalse(spy.called, f"{name} must never be called by handoff")
 
     def request(self, **kw):
-        values = {"request_id": "req-1", "profile_name": PROFILE,
-                  "group_name": "FAKE_GROUP", "script_name": "FAKE_SCRIPT"}
+        values = {
+            "request_id": "req-1",
+            "profile_name": PROFILE,
+            "group_name": "FAKE_GROUP",
+            "script_name": "FAKE_SCRIPT",
+        }
         values.update(kw)
         return HandoffRequest(**values)
 
@@ -652,9 +704,11 @@ class ApplyHandoffTests(unittest.TestCase):
         self.assertEqual(gui.profile_combo.set_calls, [])
 
     def test_not_found_and_ambiguous_do_not_select(self):
-        cases = ((self.request(script_name="FAKE_NONE"), HandoffStatus.NOT_FOUND),
-                 (self.request(group_name="FAKE_NONE"), HandoffStatus.NOT_FOUND),
-                 (self.request(group_name="FAKE_DUP"), HandoffStatus.AMBIGUOUS))
+        cases = (
+            (self.request(script_name="FAKE_NONE"), HandoffStatus.NOT_FOUND),
+            (self.request(group_name="FAKE_NONE"), HandoffStatus.NOT_FOUND),
+            (self.request(group_name="FAKE_DUP"), HandoffStatus.AMBIGUOUS),
+        )
         for request, expected in cases:
             with self.subTest(expected=expected):
                 gui = make_gui()
@@ -691,8 +745,7 @@ class ApplyHandoffTests(unittest.TestCase):
         gui = make_gui()
         dispatcher = hw.HandoffDispatcher()
         gui._handoff_dispatcher = dispatcher
-        worker = threading.Thread(target=dispatcher.handle_message, args=(payload(),),
-                                  daemon=True)
+        worker = threading.Thread(target=dispatcher.handle_message, args=(payload(),), daemon=True)
         worker.start()
         self.assertTrue(wait_until(lambda: not dispatcher._requests.empty()))
         seen = []
@@ -726,8 +779,9 @@ class NativeDialogGuardTests(unittest.TestCase):
 
     def test_counts_while_open_and_forwards_mock_attributes(self):
         seen = []
-        app.messagebox.askyesno.side_effect = lambda *a, **k: seen.append(
-            app.native_dialog_open()) or True
+        app.messagebox.askyesno.side_effect = (
+            lambda *a, **k: seen.append(app.native_dialog_open()) or True
+        )
         self.assertFalse(app.native_dialog_open())
         self.assertTrue(app.messagebox.askyesno("t", "m"))
         self.assertEqual(seen, [True])
@@ -749,14 +803,20 @@ class NativeDialogGuardTests(unittest.TestCase):
     def test_open_dialog_blocks_handoff(self):
         gui = make_gui()
         app.messagebox.showerror.side_effect = lambda *a, **k: seen.append(
-            gui._apply_handoff_request(HandoffRequest(
-                "req-1", PROFILE, "FAKE_GROUP", "FAKE_SCRIPT")))
+            gui._apply_handoff_request(
+                HandoffRequest("req-1", PROFILE, "FAKE_GROUP", "FAKE_SCRIPT")
+            )
+        )
         seen = []
         app.messagebox.showerror("Error", "x")
         self.assertEqual(seen, [HandoffStatus.BUSY])
         gui.show_script_groups_dialog.assert_not_called()
-        self.assertEqual(gui._apply_handoff_request(HandoffRequest(
-            "req-2", PROFILE, "FAKE_GROUP", "FAKE_SCRIPT")), HandoffStatus.OK)
+        self.assertEqual(
+            gui._apply_handoff_request(
+                HandoffRequest("req-2", PROFILE, "FAKE_GROUP", "FAKE_SCRIPT")
+            ),
+            HandoffStatus.OK,
+        )
 
 
 class DrainAndLogTests(unittest.TestCase):
@@ -766,7 +826,8 @@ class DrainAndLogTests(unittest.TestCase):
         gui._handoff_dispatcher = dispatcher
         replies = []
         worker = threading.Thread(
-            target=lambda: replies.append(dispatcher.handle_message(payload())), daemon=True)
+            target=lambda: replies.append(dispatcher.handle_message(payload())), daemon=True
+        )
         worker.start()
         self.assertTrue(wait_until(lambda: not dispatcher._requests.empty()))
         gui._drain_handoff()
@@ -796,7 +857,8 @@ class DrainAndLogTests(unittest.TestCase):
         gui._handoff_dispatcher = dispatcher
         replies = []
         worker = threading.Thread(
-            target=lambda: replies.append(dispatcher.handle_message(payload())), daemon=True)
+            target=lambda: replies.append(dispatcher.handle_message(payload())), daemon=True
+        )
         worker.start()
         self.assertTrue(wait_until(lambda: not dispatcher._requests.empty()))
         with mock.patch("builtins.print") as printed:
@@ -816,8 +878,9 @@ class DrainAndLogTests(unittest.TestCase):
 class ListenerLifecycleTests(unittest.TestCase):
     def test_fail_closed_logs_warning_and_does_not_poll(self):
         gui = make_gui()
-        with mock.patch.object(app.handoff_windows, "start_handoff_server",
-                               return_value=(None, "pipe_in_use_231")):
+        with mock.patch.object(
+            app.handoff_windows, "start_handoff_server", return_value=(None, "pipe_in_use_231")
+        ):
             self.assertFalse(gui.start_handoff_listener())
         self.assertEqual(gui.root.after_calls, [])
         log = "".join(gui.results_text.inserted)
@@ -826,16 +889,18 @@ class ListenerLifecycleTests(unittest.TestCase):
 
     def test_not_windows_is_silent(self):
         gui = make_gui()
-        with mock.patch.object(app.handoff_windows, "start_handoff_server",
-                               return_value=(None, None)):
+        with mock.patch.object(
+            app.handoff_windows, "start_handoff_server", return_value=(None, None)
+        ):
             self.assertFalse(gui.start_handoff_listener())
         self.assertEqual(gui.results_text.inserted, [])
 
     def test_start_polls_on_main_root_and_stop_is_idempotent(self):
         gui = make_gui()
         server = mock.Mock()
-        with mock.patch.object(app.handoff_windows, "start_handoff_server",
-                               return_value=(server, None)) as start:
+        with mock.patch.object(
+            app.handoff_windows, "start_handoff_server", return_value=(server, None)
+        ) as start:
             self.assertTrue(gui.start_handoff_listener())
         start.assert_called_once_with(gui._handoff_dispatcher.handle_message)
         self.assertEqual(gui.root.after_calls[0][0], GUI.HANDOFF_POLL_MS)
@@ -878,10 +943,13 @@ class ListenerLifecycleTests(unittest.TestCase):
 
 class MainStartupTests(unittest.TestCase):
     def test_second_instance_only_focuses_existing_window(self):
-        with mock.patch.object(app, "_acquire_single_instance", return_value=False), \
-                mock.patch.object(app, "_focus_existing_window") as focus, \
-                mock.patch.object(app.tk, "Tk") as tk_root, \
-                mock.patch.object(app.handoff_windows, "start_handoff_server") as start:
+        with mock.patch.object(
+            app, "_acquire_single_instance", return_value=False
+        ), mock.patch.object(app, "_focus_existing_window") as focus, mock.patch.object(
+            app.tk, "Tk"
+        ) as tk_root, mock.patch.object(
+            app.handoff_windows, "start_handoff_server"
+        ) as start:
             app.main()
         focus.assert_called_once_with()
         tk_root.assert_not_called()
@@ -894,9 +962,11 @@ class MainStartupTests(unittest.TestCase):
         fake_app.stop_handoff_listener.side_effect = lambda: order.append("stop")
         root = mock.Mock()
         root.mainloop.side_effect = lambda: order.append("mainloop")
-        with mock.patch.object(app, "_acquire_single_instance", return_value=True), \
-                mock.patch.object(app.tk, "Tk", return_value=root), \
-                mock.patch.object(app, "DatabaseConnectorGUI", return_value=fake_app):
+        with mock.patch.object(
+            app, "_acquire_single_instance", return_value=True
+        ), mock.patch.object(app.tk, "Tk", return_value=root), mock.patch.object(
+            app, "DatabaseConnectorGUI", return_value=fake_app
+        ):
             app.main()
         self.assertEqual(order, ["start", "mainloop", "stop"])
 
@@ -904,9 +974,11 @@ class MainStartupTests(unittest.TestCase):
         fake_app = mock.Mock()
         fake_app.start_handoff_listener.side_effect = RuntimeError("S-1-5-21-secret")
         root = mock.Mock()
-        with mock.patch.object(app, "_acquire_single_instance", return_value=True), \
-                mock.patch.object(app.tk, "Tk", return_value=root), \
-                mock.patch.object(app, "DatabaseConnectorGUI", return_value=fake_app):
+        with mock.patch.object(
+            app, "_acquire_single_instance", return_value=True
+        ), mock.patch.object(app.tk, "Tk", return_value=root), mock.patch.object(
+            app, "DatabaseConnectorGUI", return_value=fake_app
+        ):
             app.main()
         root.mainloop.assert_called_once_with()
         warning = fake_app._handoff_log.call_args.args[0]

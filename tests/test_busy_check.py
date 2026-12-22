@@ -126,8 +126,7 @@ class IsBusyTests(unittest.TestCase):
 class LogBlockedTests(unittest.TestCase):
     def test_writes_message_and_scrolls_without_popup(self):
         stub = make_stub()
-        with mock.patch.object(app, "messagebox") as mb, \
-                mock.patch.object(app, "ui_dialog") as dlg:
+        with mock.patch.object(app, "messagebox") as mb, mock.patch.object(app, "ui_dialog") as dlg:
             stub._log_blocked("Connect")
         self.assertEqual(len(stub.results_text.inserted), 1)
         index, message = stub.results_text.inserted[0]
@@ -136,8 +135,7 @@ class LogBlockedTests(unittest.TestCase):
         self.assertTrue(message.endswith("\n"))
         self.assertEqual(
             message,
-            "⏳ Connect: ทำไม่ได้ระหว่างที่มีงานรันอยู่ — "
-            "รอให้งานเสร็จหรือกด ⏹ Stop ก่อน\n",
+            "⏳ Connect: ทำไม่ได้ระหว่างที่มีงานรันอยู่ — " "รอให้งานเสร็จหรือกด ⏹ Stop ก่อน\n",
         )
         self.assertEqual(stub.results_text.seen, [app.tk.END])
         self.assertEqual(stub.results_text.calls, ["insert", "see"])
@@ -188,9 +186,7 @@ class BlockIfBusyTests(unittest.TestCase):
         stub = make_stub()
         with mock.patch.object(
             app.DatabaseConnectorGUI, "_is_busy", return_value=True
-        ) as busy, mock.patch.object(
-            app.DatabaseConnectorGUI, "_log_blocked"
-        ) as log:
+        ) as busy, mock.patch.object(app.DatabaseConnectorGUI, "_log_blocked") as log:
             self.assertIs(stub._block_if_busy("Tables"), True)
         busy.assert_called_once_with()
         log.assert_called_once_with("Tables")

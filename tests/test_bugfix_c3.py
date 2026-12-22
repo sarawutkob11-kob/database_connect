@@ -15,9 +15,7 @@ import database_connect_gui as app  # noqa: E402
 
 
 def get_clean_value(formatter):
-    source = textwrap.dedent(
-        inspect.getsource(app.DatabaseConnectorGUI.export_jobs_to_excel)
-    )
+    source = textwrap.dedent(inspect.getsource(app.DatabaseConnectorGUI.export_jobs_to_excel))
     tree = ast.parse(source)
     function = next(
         node

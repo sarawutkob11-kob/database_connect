@@ -44,10 +44,11 @@ def make_job(profile=_MISSING):
 
 def run(stub, job):
     """Run the job; the profile-mismatch block returns True so the run stops right there."""
-    with mock.patch.object(GUI, "_block_if_profile_mismatch",
-                           return_value=True) as block, \
-            mock.patch.object(app.threading, "Thread") as thread, \
-            mock.patch.object(app, "messagebox") as messagebox:
+    with mock.patch.object(
+        GUI, "_block_if_profile_mismatch", return_value=True
+    ) as block, mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(
+        app, "messagebox"
+    ) as messagebox:
         result = stub.run_job(job)
     return result, block, thread, messagebox
 
@@ -75,8 +76,9 @@ class LegacyJobTests(unittest.TestCase):
         for job in (make_job(), make_job("P1")):
             stub = make_stub("P1")
             _result, block, _thread, _mb = run(stub, job)
-            outcomes.append((stub.results_text.inserted, stub._capture_run_target.call_count,
-                             block.call_count))
+            outcomes.append(
+                (stub.results_text.inserted, stub._capture_run_target.call_count, block.call_count)
+            )
         self.assertEqual(outcomes[0], outcomes[1])
         self.assertEqual(outcomes[0], ([], 1, 1))
 
@@ -84,8 +86,9 @@ class LegacyJobTests(unittest.TestCase):
         stub = make_stub("P1")
         stub._prepare_run_sql = mock.Mock(side_effect=lambda jobs: [j["query"] for j in jobs])
         job = make_job()
-        with mock.patch.object(GUI, "_block_if_profile_mismatch", return_value=False), \
-                mock.patch.object(app.threading, "Thread") as thread:
+        with mock.patch.object(
+            GUI, "_block_if_profile_mismatch", return_value=False
+        ), mock.patch.object(app.threading, "Thread") as thread:
             stub.run_job(job)
         self.assertFalse(refused(stub))
         stub._prepare_run_sql.assert_called_once_with([job])

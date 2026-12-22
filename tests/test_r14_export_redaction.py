@@ -62,8 +62,7 @@ def make_export_stub(password=PW, owner=None):
     return stub
 
 
-def run_export(path, err, *, jobs=None, password=PW, owner=None, swap=False,
-               fatal=False):
+def run_export(path, err, *, jobs=None, password=PW, owner=None, swap=False, fatal=False):
     """Export jobs A (passes) and B (raises RuntimeError(err)) to `path`."""
     stub = make_export_stub(password=password, owner=owner)
 
@@ -82,8 +81,9 @@ def run_export(path, err, *, jobs=None, password=PW, owner=None, swap=False,
         mock.patch.object(app, "messagebox"),
     ]
     if fatal:
-        patches.append(mock.patch.object(app, "_ensure_export_target_writable",
-                                         side_effect=RuntimeError(err)))
+        patches.append(
+            mock.patch.object(app, "_ensure_export_target_writable", side_effect=RuntimeError(err))
+        )
     started = []
     try:
         for patcher in patches:
@@ -110,8 +110,10 @@ def read_sheets(path):
     """{sheet: [[cell values row by row]]}."""
     workbook = load_workbook(path)
     try:
-        return {ws.title: [[c.value for c in row] for row in ws.iter_rows()]
-                for ws in workbook.worksheets}
+        return {
+            ws.title: [[c.value for c in row] for row in ws.iter_rows()]
+            for ws in workbook.worksheets
+        }
     finally:
         workbook.close()
 
@@ -135,8 +137,7 @@ class _ExportCase(R14Case):
         return self.path
 
     def all_cells(self, sheets):
-        return [str(v) for rows in sheets.values() for row in rows for v in row
-                if v is not None]
+        return [str(v) for rows in sheets.values() for row in rows for v in row if v is not None]
 
 
 # ---------------------------------------------------------------- AC-10
@@ -224,8 +225,9 @@ class ExportPasswordSourceTests(_ExportCase):
                 if not fatal:
                     sheets = read_sheets(self.path)
                     texts += self.all_cells(sheets)
-                    self.assert_kept("cell Error", failed_row(sheets)["Error"],
-                                     ("bad password", "for u"))
+                    self.assert_kept(
+                        "cell Error", failed_row(sheets)["Error"], ("bad password", "for u")
+                    )
                 self.assert_no_leak("all destinations", texts)
                 self.assertEqual(out["gets"], 0, "Password field read")
                 self.assertEqual(out["gets_after_start"], 0)
@@ -266,14 +268,20 @@ class ExportPlainErrorUnchangedTests(_ExportCase):
                     output = actual["output"]
                     if fatal:
                         self.assertIn(f"Error: RuntimeError: {normalize(err)}\n\n", output)
-                        self.assertEqual(actual["showerror"], [[
-                            "Export Error",
-                            f"Export Excel ไม่สำเร็จ:\n\nRuntimeError: {normalize(err)}",
-                        ]])
+                        self.assertEqual(
+                            actual["showerror"],
+                            [
+                                [
+                                    "Export Error",
+                                    f"Export Excel ไม่สำเร็จ:\n\nRuntimeError: {normalize(err)}",
+                                ]
+                            ],
+                        )
                     else:
                         row = failed_row(actual["sheets"])
-                        self.assertEqual(row, {"Status": "Failed", "Error": normalize(err),
-                                               "Query": BAD_SQL})
+                        self.assertEqual(
+                            row, {"Status": "Failed", "Error": normalize(err), "Query": BAD_SQL}
+                        )
                         self.assertIn(f"Error : {normalize(err)}\n", output)
                         self.assertIn("✅ Success: 1\n", output)
                         self.assertIn("⚠️ Warning: 0\n", output)

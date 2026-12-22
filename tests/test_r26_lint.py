@@ -4,6 +4,7 @@ Pure source analysis: nothing is imported except in the final smoke test.
 Files checked: database_connect_gui.py, handoff_*.py and the new modules
 sql_classify.py, sql_reset.py, ui_theme.py (skipped when absent).
 """
+
 from __future__ import annotations
 
 import ast
@@ -40,8 +41,11 @@ def parse(path: Path) -> ast.Module:
 
 
 def _is_docstring(node: ast.stmt) -> bool:
-    return (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str))
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
 
 
 def _import_names(node: ast.stmt) -> List[str]:
@@ -64,8 +68,10 @@ def find_e402(tree: ast.Module, name: str) -> List[str]:
                 if seen_code:
                     for mod in _import_names(node):
                         if (name, mod) not in E402_ALLOWLIST:
-                            out.append(f"{name}:{node.lineno}: module-level "
-                                       f"import '{mod}' after code (E402)")
+                            out.append(
+                                f"{name}:{node.lineno}: module-level "
+                                f"import '{mod}' after code (E402)"
+                            )
             elif isinstance(node, ast.Try):
                 visit(node.body)
                 for h in node.handlers:
@@ -77,9 +83,10 @@ def find_e402(tree: ast.Module, name: str) -> List[str]:
                 visit(node.orelse)
             elif _is_docstring(node) or isinstance(node, ast.Pass):
                 continue
-            elif (isinstance(node, ast.Assign) and all(
-                    isinstance(t, ast.Name) and t.id.startswith("__")
-                    and t.id.endswith("__") for t in node.targets)):
+            elif isinstance(node, ast.Assign) and all(
+                isinstance(t, ast.Name) and t.id.startswith("__") and t.id.endswith("__")
+                for t in node.targets
+            ):
                 continue
             else:
                 seen_code = True
@@ -104,11 +111,12 @@ def find_local_imports(tree: ast.Module, name: str, modules) -> List[str]:
                     if mod.split(".")[0] in modules:
                         alias = ""
                         if isinstance(node, ast.Import):
-                            alias = ",".join(a.asname or "" for a in node.names
-                                             if a.name == mod)
-                        out.append(f"{name}:{node.lineno}: 'import {mod}"
-                                   f"{' as ' + alias if alias else ''}' inside "
-                                   f"function {fn.name}()")
+                            alias = ",".join(a.asname or "" for a in node.names if a.name == mod)
+                        out.append(
+                            f"{name}:{node.lineno}: 'import {mod}"
+                            f"{' as ' + alias if alias else ''}' inside "
+                            f"function {fn.name}()"
+                        )
     return sorted(set(out), key=lambda s: int(s.split(":")[1]))
 
 
@@ -153,8 +161,10 @@ def find_unused(tree: ast.Module, name: str, names=UNUSED_NAMES) -> List[str]:
                     loaded.add(node.id)
         for ident, line in stored.items():
             if ident not in loaded:
-                out.append(f"{name}:{line}: local '{ident}' assigned but never "
-                           f"used in {fn.name}() (F841)")
+                out.append(
+                    f"{name}:{line}: local '{ident}' assigned but never "
+                    f"used in {fn.name}() (F841)"
+                )
     return sorted(set(out), key=lambda s: int(s.split(":")[1]))
 
 
@@ -162,8 +172,7 @@ def _collect(finder, *args) -> List[str]:
     out: List[str] = []
     for path in target_files():
         if finder is find_f541:
-            out += finder(None, path.name,
-                          path.read_text(encoding="utf-8"))
+            out += finder(None, path.name, path.read_text(encoding="utf-8"))
         else:
             out += finder(parse(path), path.name, *args)
     return out
@@ -187,8 +196,9 @@ class CheckerSelfTest(unittest.TestCase):
         found = find_local_imports(ast.parse(src), "m.py", ("time", "re"))
         self.assertEqual(len(found), 2)
 
-    @unittest.skipUnless(hasattr(tokenize, "FSTRING_START"),
-                         "tokenize.FSTRING_START needs Python >= 3.12")
+    @unittest.skipUnless(
+        hasattr(tokenize, "FSTRING_START"), "tokenize.FSTRING_START needs Python >= 3.12"
+    )
     def test_f541(self):
         src = "a = f'x'\nb = f'{a}'\nc = f'{a:>10}'\nd = f'{a:{a}}'\n"
         self.assertEqual(len(find_f541(None, "m.py", src)), 1)
@@ -196,8 +206,10 @@ class CheckerSelfTest(unittest.TestCase):
         self.assertEqual(len(find_f541(None, "m.py", cat)), 1)
 
     def test_unused(self):
-        src = ("def f():\n    val = 1\n    fg = 2\n    return fg\n"
-               "def g():\n    for _ in []:\n        pass\n")
+        src = (
+            "def f():\n    val = 1\n    fg = 2\n    return fg\n"
+            "def g():\n    for _ in []:\n        pass\n"
+        )
         found = find_unused(ast.parse(src), "m.py")
         self.assertEqual(len(found), 1)
         self.assertIn("'val'", found[0])
@@ -216,8 +228,9 @@ class AppLint(unittest.TestCase):
         v = _collect(find_local_imports, ("time", "re"))
         self.assertEqual(v, [], _fmt(v))
 
-    @unittest.skipUnless(hasattr(tokenize, "FSTRING_START"),
-                         "tokenize.FSTRING_START needs Python >= 3.12")
+    @unittest.skipUnless(
+        hasattr(tokenize, "FSTRING_START"), "tokenize.FSTRING_START needs Python >= 3.12"
+    )
     def test_no_f_string_without_placeholder(self):
         v = _collect(find_f541)
         self.assertEqual(v, [], _fmt(v))
@@ -229,13 +242,17 @@ class AppLint(unittest.TestCase):
     def test_no_trailing_whitespace_in_multiline_sql_literals(self):
         """T11/AC-7: multi-line SQL literals have no line ending in whitespace."""
         import re
+
         v = []
         for path in target_files():
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for n in ast.walk(tree):
-                if (isinstance(n, ast.Constant) and isinstance(n.value, str)
-                        and "\n" in n.value
-                        and re.search(r"\b(SELECT|FROM)\b", n.value)):
+                if (
+                    isinstance(n, ast.Constant)
+                    and isinstance(n.value, str)
+                    and "\n" in n.value
+                    and re.search(r"\b(SELECT|FROM)\b", n.value)
+                ):
                     # last segment is indent before the closing quotes
                     for ln in n.value.split("\n")[:-1]:
                         if ln != ln.rstrip():
@@ -244,18 +261,27 @@ class AppLint(unittest.TestCase):
 
     def test_sqlserver_databases_sql_unchanged(self):
         src = (ROOT / "database_connect_gui.py").read_text(encoding="utf-8")
-        lits = [n.value for n in ast.walk(ast.parse(src))
-                if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                and "sys.databases" in n.value]
+        lits = [
+            n.value
+            for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            and "sys.databases" in n.value
+        ]
         self.assertEqual(len(lits), 1)
         self.assertEqual(
             " ".join(lits[0].split()),
-            "SELECT name FROM sys.databases WHERE state_desc = 'ONLINE' ORDER BY name")
+            "SELECT name FROM sys.databases WHERE state_desc = 'ONLINE' ORDER BY name",
+        )
 
     def test_import_app_module_no_error(self):
         proc = subprocess.run(
             [sys.executable, "-c", "import database_connect_gui"],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr[-1500:])
 
 

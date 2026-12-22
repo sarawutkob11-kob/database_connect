@@ -3,6 +3,7 @@
 deferred-reset edge, and get_connection_string URL encoding.
 
 Fake data only; real Tk window, no database, no real files."""
+
 import os
 import sys
 import unittest
@@ -25,17 +26,20 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
             if text == "b.fake.invalid" or text in hosts:
                 raise RuntimeError("FAKE_SECRET_DETAIL")
             return real_insert(entry, index, text)
+
         return mock.patch.object(tg.app.ttk.Entry, "insert", autospec=True, side_effect=insert)
 
     def _log(self):
         return self.gui.results_text.get(self.log_mark, TK_END)
 
     def _unsaved_form(self):
-        for entry, value in ((self.gui.db_user, "UNSAVED_USER"),
-                             (self.gui.db_password, "UNSAVED_PW"),
-                             (self.gui.db_host, "unsaved.fake.invalid"),
-                             (self.gui.db_port, "4242"),
-                             (self.gui.db_name, "UNSAVED_DB")):
+        for entry, value in (
+            (self.gui.db_user, "UNSAVED_USER"),
+            (self.gui.db_password, "UNSAVED_PW"),
+            (self.gui.db_host, "unsaved.fake.invalid"),
+            (self.gui.db_port, "4242"),
+            (self.gui.db_name, "UNSAVED_DB"),
+        ):
             entry.delete(0, TK_END)
             entry.insert(0, value)
         self.gui.sql_context.delete("1.0", TK_END)
@@ -43,8 +47,14 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
 
     def _form(self):
         g = self.gui
-        return (g.db_user.get(), g.db_password.get(), g.db_host.get(), g.db_port.get(),
-                g.db_name.get(), g.sql_context.get("1.0", "end-1c"))
+        return (
+            g.db_user.get(),
+            g.db_password.get(),
+            g.db_host.get(),
+            g.db_port.get(),
+            g.db_name.get(),
+            g.sql_context.get("1.0", "end-1c"),
+        )
 
     def _fail_switch(self):
         self.gui.saved_profiles[P_B] = dict(tg.fake_profile(P_B), db_host="b.fake.invalid")
@@ -99,8 +109,9 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
         engine = self.connect_fake()
         self._unsaved_form()
         before = self._form()
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self._form(), before)
@@ -114,10 +125,15 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
     # ---- restore fails ----------------------------------------------------
     def test_qa_w_restore_failure_clears_selection_and_warns_without_secrets(self):
         self._unsaved_form()
-        self.gui.saved_profiles[P_B] = dict(tg.fake_profile(P_B), db_user="FAKE_USER_B",
-                                            db_password="FAKE_PW_B", db_host="b.fake.invalid")
+        self.gui.saved_profiles[P_B] = dict(
+            tg.fake_profile(P_B),
+            db_user="FAKE_USER_B",
+            db_password="FAKE_PW_B",
+            db_host="b.fake.invalid",
+        )
         with self._fail_hosts(), mock.patch.object(
-                self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
+            self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self.gui.profile_combo.get(), "")
@@ -125,15 +141,22 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
         log = self._log()
         self.assertIn("⚠ คืนค่า Profile เดิมไม่สำเร็จ (RuntimeError)", log)
         self.assertNotIn("↩ คืนค่า Profile เดิม", log)
-        for secret in ("FAKE_SECRET_DETAIL", "UNSAVED_PW", "UNSAVED_USER", "FAKE_PW_B",
-                       "FAKE_USER_B", "b.fake.invalid"):
+        for secret in (
+            "FAKE_SECRET_DETAIL",
+            "UNSAVED_PW",
+            "UNSAVED_USER",
+            "FAKE_PW_B",
+            "FAKE_USER_B",
+            "b.fake.invalid",
+        ):
             self.assertNotIn(secret, log)
         self.messagebox.showerror.assert_not_called()
         self.assertFalse(self.gui._handoff_switching)
 
     def test_qa_w_snapshot_failure_means_restore_failure(self):
-        with mock.patch.object(self.gui, "_handoff_form_snapshot",
-                               side_effect=tg.app.tk.TclError("x")):
+        with mock.patch.object(
+            self.gui, "_handoff_form_snapshot", side_effect=tg.app.tk.TclError("x")
+        ):
             reply = self._fail_switch()
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self.gui.profile_combo.get(), "")
@@ -185,6 +208,7 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
             seen["id"] = self.gui._reset_after_id  # timer queued by failed switch
             seen["queued"] = seen["id"] in self._pending_afters()
             return real_restore(previous, snapshot)
+
         with mock.patch.object(self.gui, "_handoff_restore_profile", side_effect=spy):
             self._fail_switch()
         self.assertTrue(seen["id"])
@@ -229,8 +253,9 @@ class SwitchRestoreTests(tg.GroupHandoffGuiTests):
     def test_qa_w6_restore_failure_timer_still_closes_connection(self):
         engine = self.connect_fake()
         self.gui.execute_btn.config(state="disabled")
-        with mock.patch.object(self.gui, "_handoff_form_snapshot",
-                               side_effect=AttributeError("no snapshot")):
+        with mock.patch.object(
+            self.gui, "_handoff_form_snapshot", side_effect=AttributeError("no snapshot")
+        ):
             reply = self._fail_switch()
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self.gui.profile_combo.get(), "")  # selection cleared
@@ -261,10 +286,12 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
         self.fake_df = object()  # identity is what matters
         g.loaded_excel_data = self.fake_df
         g._excel_parameter_values.clear()
-        g._excel_parameter_values.update({
-            "{ID}": ("ID", "1,2,3"),
-            "{CODE}": ("CODE", "'A','B'"),
-        })
+        g._excel_parameter_values.update(
+            {
+                "{ID}": ("ID", "1,2,3"),
+                "{CODE}": ("CODE", "'A','B'"),
+            }
+        )
         g._excel_parameterized_sql = "SELECT * FROM FAKE_T WHERE ID IN (1,2,3)"
         g.sql_template = "SELECT * FROM FAKE_T WHERE ID IN ({ID})"
         g._excel_selected_values = ["a", "b"]
@@ -277,20 +304,28 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
 
     def _excel_state(self):
         g = self.gui
-        return (g.loaded_excel_data, dict(g._excel_parameter_values),
-                g._excel_parameterized_sql, g.sql_template,
-                list(g._excel_selected_values))
+        return (
+            g.loaded_excel_data,
+            dict(g._excel_parameter_values),
+            g._excel_parameterized_sql,
+            g.sql_template,
+            list(g._excel_selected_values),
+        )
 
     def _labels(self):
-        return [str(w.cget("text")) for w in self._walk(self.root)
-                if isinstance(w, tg.app.tk.Label)]
+        return [
+            str(w.cget("text")) for w in self._walk(self.root) if isinstance(w, tg.app.tk.Label)
+        ]
 
     def _strip_text(self):
         # the strip is hidden with grid_forget (label text stays): count shown ones
-        return [str(w.cget("text")) for w in self._walk(self.root)
-                if isinstance(w, tg.app.tk.Label)
-                and str(w.cget("text")).startswith("Excel parameter:")
-                and w.master.winfo_manager() == "grid"]
+        return [
+            str(w.cget("text"))
+            for w in self._walk(self.root)
+            if isinstance(w, tg.app.tk.Label)
+            and str(w.cget("text")).startswith("Excel parameter:")
+            and w.master.winfo_manager() == "grid"
+        ]
 
     def _statusbar_excel(self):
         return [t for t in self._labels() if t.startswith("Excel: ") or t == "No Excel"]
@@ -317,8 +352,10 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
         snap = self.gui._handoff_form_snapshot()
         self.gui._excel_parameter_values.clear()  # what the reset does
         self.gui._excel_selected_values.append("z")
-        self.assertEqual(snap["excel"]["parameter_values"],
-                         {"{ID}": ("ID", "1,2,3"), "{CODE}": ("CODE", "'A','B'")})
+        self.assertEqual(
+            snap["excel"]["parameter_values"],
+            {"{ID}": ("ID", "1,2,3"), "{CODE}": ("CODE", "'A','B'")},
+        )
         self.assertEqual(snap["excel"]["selected_values"], ["a", "b"])
 
     def test_qa_w8_restore_copies_so_snapshot_not_aliased(self):
@@ -351,7 +388,8 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
         self._load_excel()
         self.gui.saved_profiles[P_B] = dict(tg.fake_profile(P_B), db_host="b.fake.invalid")
         with self._fail_hosts(), mock.patch.object(
-                self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
+            self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")
+        ):
             self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         g = self.gui
         self.assertIsNone(g.loaded_excel_data)
@@ -391,7 +429,9 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
         self.gui._excel_parameter_values["{K}"] = ("K", "1")
         self.gui.sql_context.delete("1.0", TK_END)
         self.gui._handoff_restore_form(snap)  # no KeyError
-        self.assertEqual(self.gui.sql_context.get("1.0", "end-1c"), "SELECT 'unsaved' FROM FAKE_TBL")
+        self.assertEqual(
+            self.gui.sql_context.get("1.0", "end-1c"), "SELECT 'unsaved' FROM FAKE_TBL"
+        )
         self.assertEqual(self.gui._excel_parameter_values, {"{K}": ("K", "1")})  # untouched
         snap["excel"] = None
         self.gui._handoff_restore_form(snap)
@@ -439,6 +479,7 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
 
         def boom(*a, **k):
             raise RuntimeError("x")
+
         with mock.patch.object(type(self.gui.sql_context), "insert", side_effect=boom):
             with self.assertRaises(RuntimeError):
                 self.gui._handoff_restore_form(snap)
@@ -449,7 +490,9 @@ class ExcelSessionRestoreTests(SwitchRestoreTests):
         self._unsaved_form()
         self._fail_switch()
         self.assertEqual(str(self.gui.sql_context.cget("state")), "normal")
-        self.assertEqual(self.gui.sql_context.get("1.0", "end-1c"), "SELECT 'unsaved' FROM FAKE_TBL")
+        self.assertEqual(
+            self.gui.sql_context.get("1.0", "end-1c"), "SELECT 'unsaved' FROM FAKE_TBL"
+        )
 
 
 class ConnectionStringEncodingTests(unittest.TestCase):
@@ -458,8 +501,15 @@ class ConnectionStringEncodingTests(unittest.TestCase):
     def setUp(self):
         self.gui = tg.app.DatabaseConnectorGUI.__new__(tg.app.DatabaseConnectorGUI)
 
-    def cs(self, db_type, user="fake_user", password="fake_pw", host="fake.invalid",
-           port="1", database="fake_db"):
+    def cs(
+        self,
+        db_type,
+        user="fake_user",
+        password="fake_pw",
+        host="fake.invalid",
+        port="1",
+        database="fake_db",
+    ):
         return self.gui.get_connection_string(db_type, user, password, host, port, database)
 
     def assert_safe(self, url, scheme, host, port, path, query):
@@ -474,13 +524,20 @@ class ConnectionStringEncodingTests(unittest.TestCase):
     def test_postgresql_special_chars_in_user_and_database(self):
         for db_type, scheme in (("PostgreSQL", "postgresql+pg8000"), ("MySQL", "mysql+pymysql")):
             with self.subTest(db_type=db_type):
-                url = self.cs(db_type, user=self.SPECIAL, password=self.SPECIAL,
-                              database=self.SPECIAL, port="5432")
-                self.assert_safe(url, scheme, "fake.invalid", 5432,
-                                 "/u%40s%3Ae/r%3Fx%23y", "")  # '/' stays literal in a path
+                url = self.cs(
+                    db_type,
+                    user=self.SPECIAL,
+                    password=self.SPECIAL,
+                    database=self.SPECIAL,
+                    port="5432",
+                )
+                self.assert_safe(
+                    url, scheme, "fake.invalid", 5432, "/u%40s%3Ae/r%3Fx%23y", ""
+                )  # '/' stays literal in a path
                 self.assertNotIn(self.SPECIAL, url)
                 self.assertEqual(url.count("@"), 1)
                 from sqlalchemy.engine import make_url
+
                 parsed = make_url(url)
                 self.assertEqual(parsed.username, self.SPECIAL)
                 self.assertEqual(parsed.password, self.SPECIAL)
@@ -501,8 +558,10 @@ class ConnectionStringEncodingTests(unittest.TestCase):
 
     def test_oracle_service_name_is_encoded_in_query(self):
         from sqlalchemy.engine import make_url
-        url = self.cs("Oracle", user=self.SPECIAL, password=self.SPECIAL,
-                      database=self.SPECIAL, port="1521")
+
+        url = self.cs(
+            "Oracle", user=self.SPECIAL, password=self.SPECIAL, database=self.SPECIAL, port="1521"
+        )
         parts = urlsplit(url)
         self.assertEqual(parts.scheme, "oracle+oracledb")
         self.assertEqual(parts.hostname, "fake.invalid")

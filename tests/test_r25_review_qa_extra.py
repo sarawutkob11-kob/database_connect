@@ -129,8 +129,18 @@ class R2Tests(unittest.TestCase):
     def test_only_differences_from_bb63fb0_are_txn_words(self):
         # every BEGIN <w> [; | punct] combo: new rule differs from old only for
         # a txn word followed by . : ( (name used as Oracle identifier)
-        words2 = ["TRAN", "TRANSACTION", "WORK", "ISOLATION", "READ", "DEFERRABLE",
-                  "NOT", "X", "NULL", "IF"]
+        words2 = [
+            "TRAN",
+            "TRANSACTION",
+            "WORK",
+            "ISOLATION",
+            "READ",
+            "DEFERRABLE",
+            "NOT",
+            "X",
+            "NULL",
+            "IF",
+        ]
         tails = [";", " .p;", "(1);", " := 1;", " LEVEL x;", " ONLY;", "@l.p;", ";\nEND;"]
         for w, tail in itertools.product(words2, tails):
             sql = f"BEGIN {w}{tail}"
@@ -214,8 +224,9 @@ class R4Tests(unittest.TestCase):
     def test_rejected_save_returns_false_and_dialog_stays_open(self):
         with tempfile.TemporaryDirectory() as tmp:
             g = self._gui(tmp)
-            with mock.patch.object(app.messagebox, "showerror") as err, \
-                    mock.patch.object(app.messagebox, "showinfo") as info:
+            with mock.patch.object(app.messagebox, "showerror") as err, mock.patch.object(
+                app.messagebox, "showinfo"
+            ) as info:
                 ok = GUI._store_query_template(g, "x" * 5000, "SELECT 1", None)
             self.assertFalse(ok)
             err.assert_called_once()

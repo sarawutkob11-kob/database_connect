@@ -40,30 +40,44 @@ class RealisticDetectionTests(InvariantMixin, unittest.TestCase):
             ("SELECT * FROM t WHERE t.col IN ('a', 'b')", [("t.col", ["'a'", "'b'"])]),
             ("SELECT * FROM t WHERE x = 1 AND t.\"COL\" IN ('a')", [('t."COL"', ["'a'"])]),
             ("SELECT * FROM t WHERE x = 1 OR col IN (1, 2)", [("col", ["1", "2"])]),
-            ("SELECT * FROM a JOIN b ON a.x = b.x AND b.y IN ('A', 'B')",
-             [("b.y", ["'A'", "'B'"])]),
+            (
+                "SELECT * FROM a JOIN b ON a.x = b.x AND b.y IN ('A', 'B')",
+                [("b.y", ["'A'", "'B'"])],
+            ),
             ("SELECT * FROM a JOIN b ON b.y IN ('A')", [("b.y", ["'A'"])]),
-            ("SELECT CASE WHEN col IN ('A', 'B') THEN 1 ELSE 0 END FROM t",
-             [("col", ["'A'", "'B'"])]),
+            (
+                "SELECT CASE WHEN col IN ('A', 'B') THEN 1 ELSE 0 END FROM t",
+                [("col", ["'A'", "'B'"])],
+            ),
             ("SELECT * FROM t WHERE col NOT IN ('a')", [("col", ["'a'"])]),
             ("SELECT * FROM t WHERE NOT col IN ('a')", [("col", ["'a'"])]),
-            ("SELECT * FROM t WHERE (col IN ('a') OR x IN ('b'))",
-             [("col", ["'a'"]), ("x", ["'b'"])]),
+            (
+                "SELECT * FROM t WHERE (col IN ('a') OR x IN ('b'))",
+                [("col", ["'a'"]), ("x", ["'b'"])],
+            ),
             ("SELECT grp FROM t GROUP BY grp HAVING grp IN ('G1')", [("grp", ["'G1'"])]),
-            ("select * from t where col in ('a') and status in ('X')",
-             [("col", ["'a'"]), ("status", ["'X'"])]),
+            (
+                "select * from t where col in ('a') and status in ('X')",
+                [("col", ["'a'"]), ("status", ["'X'"])],
+            ),
             ("SELECT * FROM t WHERE sch.tbl.col IN ('a')", [("sch.tbl.col", ["'a'"])]),
-            ("SELECT * FROM t t1 WHERE t1.v_branch_code IN ('001','002') AND t1.n_amt > 0",
-             [("t1.v_branch_code", ["'001'", "'002'"])]),
+            (
+                "SELECT * FROM t t1 WHERE t1.v_branch_code IN ('001','002') AND t1.n_amt > 0",
+                [("t1.v_branch_code", ["'001'", "'002'"])],
+            ),
             ("SELECT * FROM t WHERE x = 1 AND\n  -- note\n  col IN ('a')", [("col", ["'a'"])]),
             ("SELECT * FROM t WHERE x = 1 AND /* c */ col IN ('a')", [("col", ["'a'"])]),
-            ("MERGE INTO t USING s ON (t.id = s.id AND s.c IN ('a')) "
-             "WHEN MATCHED THEN UPDATE SET t.v = s.v", [("s.c", ["'a'"])]),
+            (
+                "MERGE INTO t USING s ON (t.id = s.id AND s.c IN ('a')) "
+                "WHEN MATCHED THEN UPDATE SET t.v = s.v",
+                [("s.c", ["'a'"])],
+            ),
             ("UPDATE t SET a = 1 WHERE col IN ('a')", [("col", ["'a'"])]),
-            ("DELETE FROM t WHERE col IN ('a'); DELETE FROM u WHERE col IN ('b')",
-             [("col", ["'a'"]), ("col", ["'b'"])]),
-            ("SELECT * FROM t WHERE col IN ('a') AND c2 IN (SELECT x FROM y)",
-             [("col", ["'a'"])]),
+            (
+                "DELETE FROM t WHERE col IN ('a'); DELETE FROM u WHERE col IN ('b')",
+                [("col", ["'a'"]), ("col", ["'b'"])],
+            ),
+            ("SELECT * FROM t WHERE col IN ('a') AND c2 IN (SELECT x FROM y)", [("col", ["'a'"])]),
             ("SELECT * FROM t WHERE col IN (:a, :b)", [("col", [":a", ":b"])]),
             ("SELECT * FROM t WHERE col IN ( 'a' , 'b' )", [("col", ["'a'", "'b'"])]),
             ("SELECT * FROM t WHERE col IN ('a', 'a')", [("col", ["'a'"])]),
@@ -77,21 +91,25 @@ class RealisticDetectionTests(InvariantMixin, unittest.TestCase):
     def test_multiline_one_value_per_line(self):
         sql = "SELECT * FROM acct\nWHERE acc_no IN (\n  '1001',\n  '1002',\n  '1003'\n)"
         self.assertEqual(detect(sql), [("acc_no", ["'1001'", "'1002'", "'1003'"])])
-        self.assertEqual(drop(sql, 0, {"'1002'"}),
-                         "SELECT * FROM acct\nWHERE acc_no IN ('1001', '1003')")
+        self.assertEqual(
+            drop(sql, 0, {"'1002'"}), "SELECT * FROM acct\nWHERE acc_no IN ('1001', '1003')"
+        )
         self.assertGreater(self.assert_never_widens(sql), 0)
 
     def test_trailing_comment_per_line(self):
-        sql = ("SELECT * FROM acct\nWHERE acc_no IN (\n"
-               "  '1001', -- branch A, main\n"
-               "  '1002', -- branch B\n"
-               "  '1003'  -- branch C\n)")
+        sql = (
+            "SELECT * FROM acct\nWHERE acc_no IN (\n"
+            "  '1001', -- branch A, main\n"
+            "  '1002', -- branch B\n"
+            "  '1003'  -- branch C\n)"
+        )
         self.assertEqual(detect(sql), [("acc_no", ["'1001'", "'1002'", "'1003'"])])
         out = drop(sql, 0, {"'1002'"})
         self.assertEqual(out, "SELECT * FROM acct\nWHERE acc_no IN ('1001', '1003')")
         self.assertEqual(affected(self, out), 2)
-        self.assertEqual(drop(sql, 0, {"'1001'", "'1002'", "'1003'"}),
-                         "SELECT * FROM acct\nWHERE 1=0")
+        self.assertEqual(
+            drop(sql, 0, {"'1001'", "'1002'", "'1003'"}), "SELECT * FROM acct\nWHERE 1=0"
+        )
         self.assertGreater(self.assert_never_widens(sql), 0)
 
     def test_comment_before_comma_and_block_comments(self):
@@ -103,8 +121,9 @@ class RealisticDetectionTests(InvariantMixin, unittest.TestCase):
         for sql in cases:
             with self.subTest(sql=sql):
                 self.assertEqual(detect(sql), [("acc_no", ["'1001'", "'1002'"])])
-                self.assertEqual(drop(sql, 0, {"'1001'"}),
-                                 "DELETE FROM acct WHERE acc_no IN ('1002')")
+                self.assertEqual(
+                    drop(sql, 0, {"'1001'"}), "DELETE FROM acct WHERE acc_no IN ('1002')"
+                )
                 self.assertGreater(self.assert_never_widens(sql), 0)
 
     def test_negative_numbers(self):
@@ -115,14 +134,24 @@ class RealisticDetectionTests(InvariantMixin, unittest.TestCase):
         self.assertGreater(self.assert_never_widens(sql), 0)
 
     def test_date_and_timestamp_literals(self):
-        sql = ("SELECT * FROM t WHERE fic_mis_date IN (DATE '2024-01-01', "
-               "DATE '2024-02-01', TIMESTAMP '2024-03-01 00:00:00')")
-        self.assertEqual(detect(sql), [("fic_mis_date", [
-            "DATE '2024-01-01'", "DATE '2024-02-01'", "TIMESTAMP '2024-03-01 00:00:00'"])])
+        sql = (
+            "SELECT * FROM t WHERE fic_mis_date IN (DATE '2024-01-01', "
+            "DATE '2024-02-01', TIMESTAMP '2024-03-01 00:00:00')"
+        )
+        self.assertEqual(
+            detect(sql),
+            [
+                (
+                    "fic_mis_date",
+                    ["DATE '2024-01-01'", "DATE '2024-02-01'", "TIMESTAMP '2024-03-01 00:00:00'"],
+                )
+            ],
+        )
         self.assertEqual(
             drop(sql, 0, {"DATE '2024-02-01'"}),
             "SELECT * FROM t WHERE fic_mis_date IN (DATE '2024-01-01', "
-            "TIMESTAMP '2024-03-01 00:00:00')")
+            "TIMESTAMP '2024-03-01 00:00:00')",
+        )
 
     def test_expression_values_kept_whole(self):
         sql = "SELECT * FROM t WHERE col IN ('a' || 'b', 'c', 1 - 2)"
@@ -141,46 +170,57 @@ class Bug678RetestTests(InvariantMixin, unittest.TestCase):
                 self.assert_never_widens(sql)
 
     def test_bug6_function_or_expression_column_not_detected(self):
-        for sql in ("SELECT * FROM t WHERE UPPER(col) IN ('A')",
-                    "SELECT * FROM t WHERE NVL(col, 'x') IN ('A')",
-                    "SELECT * FROM t WHERE (t.col) IN ('A')",
-                    "SELECT * FROM t WHERE n + 0 IN (1)"):
+        for sql in (
+            "SELECT * FROM t WHERE UPPER(col) IN ('A')",
+            "SELECT * FROM t WHERE NVL(col, 'x') IN ('A')",
+            "SELECT * FROM t WHERE (t.col) IN ('A')",
+            "SELECT * FROM t WHERE n + 0 IN (1)",
+        ):
             with self.subTest(sql=sql):
                 self.assertEqual(detect(sql), [])
 
     def test_bug7_comment_before_subquery_select_or_with(self):
-        for head in ("-- c\n SELECT", "/* c */ SELECT", "/*a*/ -- b\n select",
-                     "-- c\n WITH"):
-            sql = (f"DELETE FROM acct WHERE acc_no IN ({head} acc_no FROM acct "
-                   "WHERE flag = 'Z' ORDER BY flag, acc_no)")
+        for head in ("-- c\n SELECT", "/* c */ SELECT", "/*a*/ -- b\n select", "-- c\n WITH"):
+            sql = (
+                f"DELETE FROM acct WHERE acc_no IN ({head} acc_no FROM acct "
+                "WHERE flag = 'Z' ORDER BY flag, acc_no)"
+            )
             with self.subTest(sql=sql):
                 self.assertEqual([c for c, _ in detect(sql)], [])
 
     def test_bug7_inner_list_of_subquery_still_detected(self):
-        sql = ("DELETE FROM acct WHERE acc_no IN (-- c\n SELECT acc_no FROM acct "
-               "WHERE flag IN ('Z', 'Y'))")
+        sql = (
+            "DELETE FROM acct WHERE acc_no IN (-- c\n SELECT acc_no FROM acct "
+            "WHERE flag IN ('Z', 'Y'))"
+        )
         self.assertEqual(detect(sql), [("flag", ["'Z'", "'Y'"])])
         self.assertGreater(self.assert_never_widens(sql), 0)
 
     def test_bug8_comment_inside_value_skips_list(self):
-        for sql in ("DELETE FROM acct WHERE acc_no IN ('1001' /* x */ || '', '1002')",
-                    "DELETE FROM acct WHERE n IN (- /* x */ 1, 2)",
-                    "SELECT * FROM t WHERE d IN (DATE /* c */ '2024-01-01')"):
+        for sql in (
+            "DELETE FROM acct WHERE acc_no IN ('1001' /* x */ || '', '1002')",
+            "DELETE FROM acct WHERE n IN (- /* x */ 1, 2)",
+            "SELECT * FROM t WHERE d IN (DATE /* c */ '2024-01-01')",
+        ):
             with self.subTest(sql=sql):
                 self.assertEqual(detect(sql), [])
 
     def test_bug8_empty_values_skip_list(self):
-        for sql in ("SELECT * FROM t WHERE col IN ()",
-                    "SELECT * FROM t WHERE col IN ('a',)",
-                    "SELECT * FROM t WHERE col IN (, 'a')",
-                    "SELECT * FROM t WHERE col IN ('a',, 'b')",
-                    "SELECT * FROM t WHERE col IN (/* only */)"):
+        for sql in (
+            "SELECT * FROM t WHERE col IN ()",
+            "SELECT * FROM t WHERE col IN ('a',)",
+            "SELECT * FROM t WHERE col IN (, 'a')",
+            "SELECT * FROM t WHERE col IN ('a',, 'b')",
+            "SELECT * FROM t WHERE col IN (/* only */)",
+        ):
             with self.subTest(sql=sql):
                 self.assertEqual(detect(sql), [])
 
     def test_bug8_commas_in_comments_never_split(self):
-        sql = ("DELETE FROM acct WHERE acc_no IN ('1001', -- '1003', '1004'\n"
-               " '1002' /* , '1003' */)")
+        sql = (
+            "DELETE FROM acct WHERE acc_no IN ('1001', -- '1003', '1004'\n"
+            " '1002' /* , '1003' */)"
+        )
         self.assertEqual(detect(sql), [("acc_no", ["'1001'", "'1002'"])])
         out = drop(sql, 0, {"'1001'"})
         self.assertEqual(out, "DELETE FROM acct WHERE acc_no IN ('1002')")
@@ -188,9 +228,11 @@ class Bug678RetestTests(InvariantMixin, unittest.TestCase):
         self.assertGreater(self.assert_never_widens(sql), 0)
 
     def test_keywords_never_taken_as_column(self):
-        for sql in ("SELECT * FROM t WHERE x = 1 AND IN ('a')",
-                    "SELECT * FROM t WHERE NOT IN ('a')",
-                    "SELECT * FROM t WHERE x IS NULL IN ('a')"):
+        for sql in (
+            "SELECT * FROM t WHERE x = 1 AND IN ('a')",
+            "SELECT * FROM t WHERE NOT IN ('a')",
+            "SELECT * FROM t WHERE x IS NULL IN ('a')",
+        ):
             with self.subTest(sql=sql):
                 self.assertNotIn("NULL", [c.upper() for c, _ in detect(sql)])
                 self.assertNotIn("AND", [c.upper() for c, _ in detect(sql)])
@@ -224,8 +266,12 @@ class GeneratedInvariantTests(InvariantMixin, unittest.TestCase):
         "'' || {c} IN ({v})",
     ]
     LISTS = {
-        "acc_no": ["'1001', '1002'", "'1001', -- x, y\n '1003'",
-                   "'1001' /* , '1004' */, '1002'", "\n  '1001', -- a\n  '1002' -- b\n"],
+        "acc_no": [
+            "'1001', '1002'",
+            "'1001', -- x, y\n '1003'",
+            "'1001' /* , '1004' */, '1002'",
+            "\n  '1001', -- a\n  '1002' -- b\n",
+        ],
         "n": ["-1, 0", "1, /* 2, */ 0"],
     }
 

@@ -82,17 +82,20 @@ class FakeTool:
 
     def __call__(self, name):
         def fake(gui, *args, **kwargs):
-            self.calls.append({
-                "tool": name,
-                "kwargs": dict(kwargs),
-                "root": gui.root,
-                "context": gui.sql_context,
-                "template": gui.sql_template,
-                "values": dict(gui._excel_parameter_values),
-                "rendered": gui._excel_parameterized_sql,
-            })
+            self.calls.append(
+                {
+                    "tool": name,
+                    "kwargs": dict(kwargs),
+                    "root": gui.root,
+                    "context": gui.sql_context,
+                    "template": gui.sql_template,
+                    "values": dict(gui._excel_parameter_values),
+                    "rendered": gui._excel_parameterized_sql,
+                }
+            )
             if self.action:
                 self.action(gui)
+
         return fake
 
 
@@ -254,7 +257,7 @@ class _Base:
 
     def test_exception_restores_main_and_does_not_write_back(self):
         def action(gui):
-            gui.sql_template = "BAD_T"            # new objects, not in-place edits
+            gui.sql_template = "BAD_T"  # new objects, not in-place edits
             gui._excel_parameter_values = {"BAD": ("{BAD}", "0")}
             gui._excel_parameterized_sql = "BAD_R"
             raise ToolError("boom")
@@ -323,8 +326,11 @@ class EditJobDialogTests(_Base, unittest.TestCase):
         stub.saved_jobs = [job]
         before = set(self.tk_root.winfo_children())
         stub.edit_job(0)
-        (dialog,) = [w for w in self.tk_root.winfo_children()
-                     if isinstance(w, tk.Toplevel) and w not in before]
+        (dialog,) = [
+            w
+            for w in self.tk_root.winfo_children()
+            if isinstance(w, tk.Toplevel) and w not in before
+        ]
         # tool state when the job has no Excel parameters starts from the query
         return dialog
 
@@ -339,8 +345,11 @@ class EditGroupScriptDialogTests(_Base, unittest.TestCase):
         # wait_window would block on the nested loop: return at once, dialog stays open
         with mock.patch.object(tk.Misc, "wait_window", lambda self_, *a, **k: None):
             stub._edit_group_script_dialog(self.tk_root, "Edit Script", script)
-        (dialog,) = [w for w in self.tk_root.winfo_children()
-                     if isinstance(w, tk.Toplevel) and w not in before]
+        (dialog,) = [
+            w
+            for w in self.tk_root.winfo_children()
+            if isinstance(w, tk.Toplevel) and w not in before
+        ]
         return dialog
 
 

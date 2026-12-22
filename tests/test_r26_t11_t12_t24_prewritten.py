@@ -3,6 +3,7 @@
 Lock tests pass now; tests marked expectedFailure start passing once the
 developer applies the fix (remove the decorator then).
 """
+
 import ast
 import os
 import unittest
@@ -57,8 +58,11 @@ class T12Separator(unittest.TestCase):
             self.assertEqual(mod["SEPARATOR_LINE"], "=" * 150)
 
     def test_ui_colour_dict_present_with_hex_values(self):
-        ui = next(n for n in TREE.body if isinstance(n, ast.Assign)
-                  and any(getattr(t, "id", "") == "UI" for t in n.targets))
+        ui = next(
+            n
+            for n in TREE.body
+            if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "UI" for t in n.targets)
+        )
         d = ast.literal_eval(ui.value)
         self.assertTrue(d)
         for k in ("primary", "card", "text", "border"):
@@ -70,13 +74,16 @@ class T12Separator(unittest.TestCase):
         for n in ast.walk(TREE):
             if _is_sep_mult(n) and n not in _sep_definition_nodes():
                 uses += 1
-            elif isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE" and isinstance(n.ctx, ast.Load):
+            elif (
+                isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE" and isinstance(n.ctx, ast.Load)
+            ):
                 uses += 1
         self.assertEqual(uses, 14)
 
     def test_no_literal_equals_150_left(self):
-        left = [n.lineno for n in ast.walk(TREE)
-                if _is_sep_mult(n) and n not in _sep_definition_nodes()]
+        left = [
+            n.lineno for n in ast.walk(TREE) if _is_sep_mult(n) and n not in _sep_definition_nodes()
+        ]
         self.assertEqual(left, [])
 
     def test_separator_line_constant_defined(self):
@@ -89,7 +96,9 @@ def _sep_definition_value_node():
     for n in TREE.body:
         if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == "SEPARATOR_LINE":
             return n.value
-        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "SEPARATOR_LINE" for t in n.targets):
+        if isinstance(n, ast.Assign) and any(
+            getattr(t, "id", "") == "SEPARATOR_LINE" for t in n.targets
+        ):
             return n.value
     return None
 

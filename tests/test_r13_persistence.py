@@ -56,12 +56,15 @@ class WriteJsonAtomicTests(unittest.TestCase):
             self._assert_untouched(tmp, path, spy)
 
     def test_ac14_fsync_errors_propagate_same_instance(self):
-        for label, error in (("OSError", OSError(5, "fsync failed")),
-                             ("KeyboardInterrupt", KeyboardInterrupt())):
+        for label, error in (
+            ("OSError", OSError(5, "fsync failed")),
+            ("KeyboardInterrupt", KeyboardInterrupt()),
+        ):
             with self.subTest(error=label), tempfile.TemporaryDirectory() as tmp:
                 path = self._setup_file(tmp)
-                with mock.patch.object(app.os, "replace", wraps=_REAL_REPLACE) as spy, \
-                        mock.patch.object(app.os, "fsync", side_effect=error):
+                with mock.patch.object(
+                    app.os, "replace", wraps=_REAL_REPLACE
+                ) as spy, mock.patch.object(app.os, "fsync", side_effect=error):
                     with self.assertRaises(type(error)) as caught:
                         app.write_json_atomic(path, [{"name": "ใหม่"}])
                 self.assertIs(caught.exception, error)
@@ -71,8 +74,9 @@ class WriteJsonAtomicTests(unittest.TestCase):
         error = KeyboardInterrupt()
         with tempfile.TemporaryDirectory() as tmp:
             path = self._setup_file(tmp)
-            with mock.patch.object(app.os, "replace", wraps=_REAL_REPLACE) as spy, \
-                    mock.patch.object(app.json, "dump", side_effect=error):
+            with mock.patch.object(
+                app.os, "replace", wraps=_REAL_REPLACE
+            ) as spy, mock.patch.object(app.json, "dump", side_effect=error):
                 with self.assertRaises(KeyboardInterrupt) as caught:
                     app.write_json_atomic(path, [1])
             self.assertIs(caught.exception, error)
@@ -106,8 +110,7 @@ class LoadPresetNonDictTests(unittest.TestCase):
             json.dump({"created": "2026-11-23T10:00:00", "jobs": [self.preset_job]}, h)
 
     def test_ac16_non_dict_elements_kept_in_order(self):
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as mb:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as mb:
             mb.askyesno.return_value = True
             self.stub.load_preset_dialog()
             listbox = widgets["listboxes"][0]
@@ -122,8 +125,7 @@ class LoadPresetNonDictTests(unittest.TestCase):
         mb.showerror.assert_not_called()
         mb.askyesno.assert_called_once()
         self.assertIn("replace current 1 jobs", mb.askyesno.call_args.args[1])
-        expected = [None, "junk", self.job_p2,
-                    dict(self.preset_job, profile="P1")]
+        expected = [None, "junk", self.job_p2, dict(self.preset_job, profile="P1")]
         self.assertEqual(self.stub.saved_jobs, expected)
         self.assertIs(self.stub.saved_jobs[2], self.job_p2)
         with open(self.stub.jobs_file, encoding="utf-8") as handle:
@@ -135,8 +137,7 @@ class LoadPresetNonDictTests(unittest.TestCase):
 
     def test_ac16_answer_no_changes_nothing(self):
         before = copy.deepcopy(self.jobs)
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as mb:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as mb:
             mb.askyesno.return_value = False
             self.stub.load_preset_dialog()
             widgets["listboxes"][0].curselection = lambda: (0,)

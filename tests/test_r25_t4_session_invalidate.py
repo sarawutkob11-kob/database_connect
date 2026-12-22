@@ -1,5 +1,6 @@
 """Round 25 T4 (O3): statements that change session state must not return
 their connection to the pool."""
+
 import os
 import sys
 import tempfile

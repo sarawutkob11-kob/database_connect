@@ -31,10 +31,12 @@ OLD_JOBS_NO_PROFILE = [
     {"name": "Daily", "query": "SELECT 1"},
     {"name": "Weekly", "query": "SELECT 2"},
 ]
-MIXED = {"groups": [
-    {"name": "G1", "scripts": [{"query": "SELECT 1"}]},
-    {"name": "Daily", "query": "SELECT 2"},
-]}
+MIXED = {
+    "groups": [
+        {"name": "G1", "scripts": [{"query": "SELECT 1"}]},
+        {"name": "Daily", "query": "SELECT 2"},
+    ]
+}
 
 
 def parse(data):
@@ -60,8 +62,9 @@ class TestParseRejectsSavedJobs(unittest.TestCase):
         self.assert_job_error({"groups": copy.deepcopy(SAVED_JOBS)})
 
     def test_wrapped_with_type_header(self):
-        self.assert_job_error({"type": "script_groups", "version": 1,
-                               "groups": copy.deepcopy(SAVED_JOBS)})
+        self.assert_job_error(
+            {"type": "script_groups", "version": 1, "groups": copy.deepcopy(SAVED_JOBS)}
+        )
 
     def test_old_job_without_profile(self):
         self.assert_job_error(copy.deepcopy(OLD_JOBS_NO_PROFILE))
@@ -81,29 +84,46 @@ class TestParseRejectsSavedJobs(unittest.TestCase):
                 self.assert_job_error([{"name": "Daily", "query": q}])
 
     def test_job_with_extra_job_keys(self):
-        self.assert_job_error([{"name": "Daily", "query": "SELECT 1", "profile": "QA",
-                                "created": "2025-01-01 00:00:00", "target": "T"}])
+        self.assert_job_error(
+            [
+                {
+                    "name": "Daily",
+                    "query": "SELECT 1",
+                    "profile": "QA",
+                    "created": "2025-01-01 00:00:00",
+                    "target": "T",
+                }
+            ]
+        )
 
     # R16-AC-12
     def test_mixed_file_raises(self):
         self.assert_job_error(copy.deepcopy(MIXED))
 
     def test_mixed_bare_list_job_last(self):
-        data = [{"name": "G1", "scripts": [{"query": "SELECT 1"}]},
-                {"name": "G2", "scripts": []},
-                {"name": "Daily", "query": "SELECT 2"}]
+        data = [
+            {"name": "G1", "scripts": [{"query": "SELECT 1"}]},
+            {"name": "G2", "scripts": []},
+            {"name": "Daily", "query": "SELECT 2"},
+        ]
         self.assert_job_error(data)
 
     def test_mixed_job_after_dropped_items(self):
-        data = ["x", None, {"name": "", "scripts": []},
-                {"name": "G1", "scripts": [{"query": "SELECT 1"}]},
-                {"name": "Daily", "query": "SELECT 2"}]
+        data = [
+            "x",
+            None,
+            {"name": "", "scripts": []},
+            {"name": "G1", "scripts": [{"query": "SELECT 1"}]},
+            {"name": "Daily", "query": "SELECT 2"},
+        ]
         self.assert_job_error(data)
 
     def test_job_check_before_script_sql_check(self):
         # raw list checked before the SQL check: the Job error wins
-        data = [{"name": "Bad", "scripts": [{"name": "no sql"}]},
-                {"name": "Daily", "query": "SELECT 2"}]
+        data = [
+            {"name": "Bad", "scripts": [{"name": "no sql"}]},
+            {"name": "Daily", "query": "SELECT 2"},
+        ]
         self.assert_job_error(data)
 
     def test_input_not_mutated(self):
@@ -134,14 +154,20 @@ class TestJobLabel(unittest.TestCase):
     def test_non_str_names(self):
         for name in (5, None, 0, 1.5, ["a"], {"a": 1}, True):
             with self.subTest(name=name):
-                self.assertEqual(self.msg_of([{"name": name, "query": "x"}]),
-                                 "item 1" + JOB_MSG_TAIL)
+                self.assertEqual(
+                    self.msg_of([{"name": name, "query": "x"}]), "item 1" + JOB_MSG_TAIL
+                )
 
     def test_position_counts_raw_list(self):
         # dropped / non-dict items before the job still count
-        data = ["x", 42, None, {"name": "", "scripts": []},
-                {"name": "G", "scripts": [{"query": "SELECT 1"}]},
-                {"name": "", "query": "SELECT 2"}]
+        data = [
+            "x",
+            42,
+            None,
+            {"name": "", "scripts": []},
+            {"name": "G", "scripts": [{"query": "SELECT 1"}]},
+            {"name": "", "query": "SELECT 2"},
+        ]
         self.assertEqual(self.msg_of(data), "item 6" + JOB_MSG_TAIL)
 
     def test_position_in_wrapped_groups(self):
@@ -149,12 +175,14 @@ class TestJobLabel(unittest.TestCase):
         self.assertEqual(self.msg_of(data), "item 2" + JOB_MSG_TAIL)
 
     def test_name_kept_as_is_with_spaces(self):
-        self.assertEqual(self.msg_of([{"name": " Daily ", "query": "x"}]),
-                         "' Daily '" + JOB_MSG_TAIL)
+        self.assertEqual(
+            self.msg_of([{"name": " Daily ", "query": "x"}]), "' Daily '" + JOB_MSG_TAIL
+        )
 
     def test_thai_name(self):
-        self.assertEqual(self.msg_of([{"name": "งานรายวัน", "query": "x"}]),
-                         "'งานรายวัน'" + JOB_MSG_TAIL)
+        self.assertEqual(
+            self.msg_of([{"name": "งานรายวัน", "query": "x"}]), "'งานรายวัน'" + JOB_MSG_TAIL
+        )
 
 
 # ----------------------------------------------------------------------
@@ -173,8 +201,10 @@ class TestParseValidUnchanged(unittest.TestCase):
         self.assertEqual([g["name"] for g in parse({"groups": data})], ["A", "B"])
 
     def test_query_and_scripts_list_is_group(self):
-        data = [{"name": "Both", "query": "SELECT 0", "scripts": [{"query": "SELECT 1"}]},
-                {"name": "BothEmpty", "query": "SELECT 0", "scripts": []}]
+        data = [
+            {"name": "Both", "query": "SELECT 0", "scripts": [{"query": "SELECT 1"}]},
+            {"name": "BothEmpty", "query": "SELECT 0", "scripts": []},
+        ]
         out = parse(data)
         self.assertEqual([g["name"] for g in out], ["Both", "BothEmpty"])
         self.assertIs(out[0], data[0])
@@ -182,9 +212,11 @@ class TestParseValidUnchanged(unittest.TestCase):
 
     def test_query_and_scripts_not_list_dropped_not_raised(self):
         # has 'scripts' key -> not a Job item; old filter drops it
-        data = [{"name": "X", "query": "q", "scripts": "bad"},
-                {"name": "Y", "query": "q", "scripts": None},
-                {"name": "Keep", "scripts": []}]
+        data = [
+            {"name": "X", "query": "q", "scripts": "bad"},
+            {"name": "Y", "query": "q", "scripts": None},
+            {"name": "Keep", "scripts": []},
+        ]
         self.assertEqual([g["name"] for g in parse(data)], ["Keep"])
 
     def test_query_inside_scripts_only_is_fine(self):
@@ -198,33 +230,52 @@ class TestParseValidUnchanged(unittest.TestCase):
 
     def test_export_payload_round_trip(self):
         groups = [
-            {"name": "G1", "profile": "P1", "created": "2025-01-01 00:00:00",
-             "scripts": [{"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 2},
-                         {"name": "b", "query": "SELECT 2"}]},
+            {
+                "name": "G1",
+                "profile": "P1",
+                "created": "2025-01-01 00:00:00",
+                "scripts": [
+                    {"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 2},
+                    {"name": "b", "query": "SELECT 2"},
+                ],
+            },
             {"name": "Empty", "profile": "P1", "created": None, "scripts": []},
         ]
         payload = app.build_script_groups_export(groups, "P1", now="2026-01-01 00:00:00")
         payload = json.loads(json.dumps(payload))  # as written / read from disk
         out = parse(payload)
         self.assertEqual([g["name"] for g in out], ["G1", "Empty"])
-        self.assertEqual(out[0]["scripts"], [{"name": "a", "query": "SELECT 1"},
-                                             {"name": "b", "query": "SELECT 2"}])
+        self.assertEqual(
+            out[0]["scripts"],
+            [{"name": "a", "query": "SELECT 1"}, {"name": "b", "query": "SELECT 2"}],
+        )
         self.assertEqual(out[1]["scripts"], [])
         self.assertIs(out[0], payload["groups"][0])
 
     def test_internal_script_groups_json(self):
-        data = {"version": 1, "groups": [
-            {"name": "G1", "profile": "P1", "created": "c", "scripts": [{"query": "SELECT 1"}]},
-            {"name": "G2", "profile": "P2", "created": "c", "scripts": []},
-        ]}
+        data = {
+            "version": 1,
+            "groups": [
+                {"name": "G1", "profile": "P1", "created": "c", "scripts": [{"query": "SELECT 1"}]},
+                {"name": "G2", "profile": "P2", "created": "c", "scripts": []},
+            ],
+        }
         out = parse(data)
         self.assertEqual([g["name"] for g in out], ["G1", "G2"])
         self.assertIs(out[1], data["groups"][1])
 
     def test_old_filter_rules_kept(self):
-        data = ["x", 42, None, {"scripts": []}, {"name": "", "scripts": []},
-                {"name": 5, "scripts": []}, {"name": "S", "scripts": "bad"},
-                {"name": "Keep", "scripts": [{"query": "SELECT 1"}]}, {"name": "NoKey"}]
+        data = [
+            "x",
+            42,
+            None,
+            {"scripts": []},
+            {"name": "", "scripts": []},
+            {"name": 5, "scripts": []},
+            {"name": "S", "scripts": "bad"},
+            {"name": "Keep", "scripts": [{"query": "SELECT 1"}]},
+            {"name": "NoKey"},
+        ]
         self.assertEqual([g["name"] for g in parse(data)], ["Keep", "NoKey"])
 
     def test_script_without_sql_error_unchanged(self):
@@ -259,12 +310,23 @@ class ImportBase(unittest.TestCase):
         p_dir.start()
         self.addCleanup(p_dir.stop)
         self.groups_path = os.path.join(self.app_dir, "script_groups.json")
-        existing = {"version": 1, "groups": [
-            {"name": "Existing", "profile": "P1", "created": "2025-01-01 00:00:00",
-             "scripts": [{"name": "s", "query": "SELECT OLD"}]},
-            {"name": "Other", "profile": "P2", "created": "2025-01-01 00:00:00",
-             "scripts": [{"query": "SELECT P2"}]},
-        ]}
+        existing = {
+            "version": 1,
+            "groups": [
+                {
+                    "name": "Existing",
+                    "profile": "P1",
+                    "created": "2025-01-01 00:00:00",
+                    "scripts": [{"name": "s", "query": "SELECT OLD"}],
+                },
+                {
+                    "name": "Other",
+                    "profile": "P2",
+                    "created": "2025-01-01 00:00:00",
+                    "scripts": [{"query": "SELECT P2"}],
+                },
+            ],
+        }
         with open(self.groups_path, "w", encoding="utf-8") as fh:
             json.dump(existing, fh, indent=2)
         with open(self.groups_path, "rb") as fh:
@@ -304,8 +366,11 @@ class ImportBase(unittest.TestCase):
         return self.stub.import_script_groups(self.window), self.window
 
     def imported_lines(self):
-        return [c for c in self.stub.results_text.insert.call_args_list
-                if any("Imported" in str(a) for a in c.args)]
+        return [
+            c
+            for c in self.stub.results_text.insert.call_args_list
+            if any("Imported" in str(a) for a in c.args)
+        ]
 
 
 class TestImportRejectsSavedJobs(ImportBase):
@@ -365,13 +430,20 @@ class TestImportRejectsSavedJobs(ImportBase):
         self.assertNotIn("G1", [g["name"] for g in self.stub.script_groups])
 
     def test_unnamed_job_label(self):
-        self.assert_rejected([{"name": "G", "scripts": []}, {"query": "SELECT 1"}],
-                             "sidebar", label="item 2")
+        self.assert_rejected(
+            [{"name": "G", "scripts": []}, {"query": "SELECT 1"}], "sidebar", label="item 2"
+        )
 
     def test_real_saved_jobs_file_shape(self):
         # what save_jobs writes: a bare list of job dicts
-        jobs = [{"name": "Daily", "query": "SELECT 1", "profile": "QA",
-                 "created": "2025-01-01 00:00:00"}]
+        jobs = [
+            {
+                "name": "Daily",
+                "query": "SELECT 1",
+                "profile": "QA",
+                "created": "2025-01-01 00:00:00",
+            }
+        ]
         self.assert_rejected(jobs, "window")
 
 
@@ -392,14 +464,19 @@ class TestImportValidStillWorks(ImportBase):
         self.assertEqual(p1, ["Existing"] + names)
         self.assertEqual(result, names[-1])
         saved = self.read_saved()
-        self.assertEqual([g["name"] for g in saved["groups"] if g.get("profile") == "P1"],
-                         ["Existing"] + names)
+        self.assertEqual(
+            [g["name"] for g in saved["groups"] if g.get("profile") == "P1"], ["Existing"] + names
+        )
         self.assertEqual(len(self.imported_lines()), 1)
 
     def test_export_then_import_round_trip_window(self):
         src_groups = [
-            {"name": "R1", "profile": "PX", "created": "2025-02-02 00:00:00",
-             "scripts": [{"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 0}]},
+            {
+                "name": "R1",
+                "profile": "PX",
+                "created": "2025-02-02 00:00:00",
+                "scripts": [{"name": "a", "query": "SELECT 1", "_tmp": 1, "run_index": 0}],
+            },
             {"name": "REmpty", "profile": "PX", "created": None, "scripts": []},
         ]
         self.write_src(app.build_script_groups_export(src_groups, "PX"))
@@ -409,8 +486,9 @@ class TestImportValidStillWorks(ImportBase):
         self.assertEqual(r1["scripts"], [{"name": "a", "query": "SELECT 1"}])
 
     def test_export_then_import_round_trip_sidebar(self):
-        src_groups = [{"name": "R1", "profile": "PX", "created": None,
-                       "scripts": [{"query": "SELECT 1"}]}]
+        src_groups = [
+            {"name": "R1", "profile": "PX", "created": None, "scripts": [{"query": "SELECT 1"}]}
+        ]
         self.write_src(app.build_script_groups_export(src_groups, "PX"))
         result = self.stub.sidebar_import_script_groups()
         self.assert_imported(result, ["R1"], self.stub.root)
@@ -421,14 +499,26 @@ class TestImportValidStillWorks(ImportBase):
         self.assert_imported(result, ["A", "B"], self.stub.root)
 
     def test_query_plus_scripts_item(self):
-        self.write_src({"groups": [{"name": "Both", "query": "SELECT 0",
-                                    "scripts": [{"query": "SELECT 1"}]}]})
+        self.write_src(
+            {"groups": [{"name": "Both", "query": "SELECT 0", "scripts": [{"query": "SELECT 1"}]}]}
+        )
         result = self.stub.import_script_groups(self.window)
         self.assert_imported(result, ["Both"], self.window)
 
     def test_internal_file_shape(self):
-        self.write_src({"version": 1, "groups": [
-            {"name": "N1", "profile": "P9", "created": "c", "scripts": [{"query": "SELECT 1"}]}]})
+        self.write_src(
+            {
+                "version": 1,
+                "groups": [
+                    {
+                        "name": "N1",
+                        "profile": "P9",
+                        "created": "c",
+                        "scripts": [{"query": "SELECT 1"}],
+                    }
+                ],
+            }
+        )
         result = self.stub.import_script_groups(self.window)
         self.assert_imported(result, ["N1"], self.window)
 
@@ -436,8 +526,10 @@ class TestImportValidStillWorks(ImportBase):
         self.write_src({"groups": [{"name": "Bad", "scripts": [{"name": "x"}]}]})
         self.assertIsNone(self.stub.import_script_groups(self.window))
         self.mb.showerror.assert_called_once_with(
-            "Import Groups", INVALID_MSG + "group 'Bad' has a script without SQL",
-            parent=self.window)
+            "Import Groups",
+            INVALID_MSG + "group 'Bad' has a script without SQL",
+            parent=self.window,
+        )
         self.stub.save_script_groups.assert_not_called()
         with open(self.groups_path, "rb") as fh:
             self.assertEqual(fh.read(), self.file_bytes)
@@ -472,11 +564,11 @@ class TestDialogImportButton(unittest.TestCase):
             self.skipTest(f"Tk not available: {e}")
         try:
             root.withdraw()
-            with tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch.object(app, "APP_DIR", tmp), \
-                    mock.patch.object(app, "messagebox"), \
-                    mock.patch.object(app.DatabaseConnectorGUI, "import_script_groups",
-                                      autospec=True, return_value=None) as imp:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                app, "APP_DIR", tmp
+            ), mock.patch.object(app, "messagebox"), mock.patch.object(
+                app.DatabaseConnectorGUI, "import_script_groups", autospec=True, return_value=None
+            ) as imp:
                 gui = app.DatabaseConnectorGUI(root)
                 root.update_idletasks()
                 gui.show_script_groups_dialog()

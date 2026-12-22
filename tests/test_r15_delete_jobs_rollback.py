@@ -43,10 +43,19 @@ class FakeText:
 
 def initial_jobs():
     return [
-        {"name": "J1", "profile": "P1", "query": "SELECT 1",
-         "params": {"x": [1, 2, {"deep": "v"}]}, "tags": ["a", ["b"]]},
-        {"name": "J2", "profile": "P1", "query": "SELECT 2",
-         "excel": {"rows": [[1, 2], [3]], "file": "f.xlsx"}},
+        {
+            "name": "J1",
+            "profile": "P1",
+            "query": "SELECT 1",
+            "params": {"x": [1, 2, {"deep": "v"}]},
+            "tags": ["a", ["b"]],
+        },
+        {
+            "name": "J2",
+            "profile": "P1",
+            "query": "SELECT 2",
+            "excel": {"rows": [[1, 2], [3]], "file": "f.xlsx"},
+        },
         {"name": "J3", "profile": "P2", "query": "SELECT 3", "meta": {"m": [9]}},
         {"name": "J4", "profile": "P1", "query": "SELECT 4"},
     ]
@@ -81,9 +90,7 @@ class _Base(unittest.TestCase):
         if mode == "blocked":
             self.stub._jobs_save_blocked = True
         else:
-            mock.patch.object(
-                app, "write_json_atomic", side_effect=OSError("disk full")
-            ).start()
+            mock.patch.object(app, "write_json_atomic", side_effect=OSError("disk full")).start()
 
     def file_bytes(self) -> bytes:
         with open(self.jobs_file, "rb") as fh:
@@ -95,8 +102,7 @@ class _Base(unittest.TestCase):
         for got, orig in zip(self.stub.saved_jobs, items_before):
             self.assertIs(got, orig)
         self.assertEqual(self.stub.saved_jobs, deep_before)
-        self.assertEqual([j["name"] for j in self.stub.saved_jobs],
-                         ["J1", "J2", "J3", "J4"])
+        self.assertEqual([j["name"] for j in self.stub.saved_jobs], ["J1", "J2", "J3", "J4"])
 
     def assert_no_success_output(self) -> None:
         self.assertNotIn(DELETED_MARK, self.stub.results_text.content)

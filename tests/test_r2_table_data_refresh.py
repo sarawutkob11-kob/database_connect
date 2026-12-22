@@ -341,10 +341,13 @@ class ExportTimestampLineTests(_TableDataCase):
 
     def run_export(self, stub):
         out = os.path.join(os.path.dirname(self.path), "out.xlsx")
-        with mock.patch.object(app.filedialog, "asksaveasfilename", return_value=out), \
-                mock.patch.object(app.threading, "Thread") as thread, \
-                mock.patch.object(app.messagebox, "showerror"), \
-                mock.patch.object(app.messagebox, "showwarning"):
+        with mock.patch.object(
+            app.filedialog, "asksaveasfilename", return_value=out
+        ), mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(
+            app.messagebox, "showerror"
+        ), mock.patch.object(
+            app.messagebox, "showwarning"
+        ):
             GUI.export_jobs_to_excel(stub)
         thread.return_value.start.assert_called_once()
         return thread

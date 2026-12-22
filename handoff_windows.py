@@ -39,11 +39,11 @@ from handoff_protocol import (
 )
 
 PIPE_NAME_PREFIX = r"\\.\pipe\OFSAA_DatabaseConnector_Handoff_v1_"
-ACK_TIMEOUT_SECONDS = 2.0        # worker waits this long for the Tk main thread
-CLAIM_MARGIN_SECONDS = 0.25      # main thread may not claim/commit with less left
-APPLY_GRACE_SECONDS = 1.5        # committed work may finish this long after timeout
+ACK_TIMEOUT_SECONDS = 2.0  # worker waits this long for the Tk main thread
+CLAIM_MARGIN_SECONDS = 0.25  # main thread may not claim/commit with less left
+APPLY_GRACE_SECONDS = 1.5  # committed work may finish this long after timeout
 CLIENT_ACK_TIMEOUT_SECONDS = 5.0  # documented client-side ACK timeout
-IO_TIMEOUT_SECONDS = 2.0         # a stalled client cannot hold the worker longer
+IO_TIMEOUT_SECONDS = 2.0  # a stalled client cannot hold the worker longer
 STOP_TIMEOUT_SECONDS = 2.0
 QUEUE_CAPACITY = 4
 NOTICE_CAPACITY = 32
@@ -95,8 +95,7 @@ class PendingRequest:
     (outcome unknown) rather than a wrong one.
     """
 
-    def __init__(self, request: HandoffRequest,
-                 timeout: float = ACK_TIMEOUT_SECONDS) -> None:
+    def __init__(self, request: HandoffRequest, timeout: float = ACK_TIMEOUT_SECONDS) -> None:
         self.request = request
         self.timeout = timeout
         self.deadline = time.monotonic() + timeout
@@ -165,12 +164,14 @@ def _request_id_hint(payload: bytes) -> Optional[str]:
 class HandoffDispatcher:
     """Worker side: `handle_message`. Main thread side: `next_request`/notices."""
 
-    def __init__(self, reply_timeout: float = ACK_TIMEOUT_SECONDS,
-                 capacity: int = QUEUE_CAPACITY) -> None:
+    def __init__(
+        self, reply_timeout: float = ACK_TIMEOUT_SECONDS, capacity: int = QUEUE_CAPACITY
+    ) -> None:
         self.reply_timeout = reply_timeout
         self._requests: "queue.Queue[PendingRequest]" = queue.Queue(maxsize=capacity)
-        self._notices: "queue.Queue[Tuple[Optional[str], HandoffStatus]]" = (
-            queue.Queue(maxsize=NOTICE_CAPACITY))
+        self._notices: "queue.Queue[Tuple[Optional[str], HandoffStatus]]" = queue.Queue(
+            maxsize=NOTICE_CAPACITY
+        )
 
     def handle_message(self, payload: bytes) -> Optional[bytes]:
         """Worker thread: one request message in, one ACK message out
@@ -178,8 +179,7 @@ class HandoffDispatcher:
         try:
             request = parse_handoff_request(payload)
         except HandoffError as exc:
-            request_id = (_request_id_hint(payload)
-                          if len(payload) <= MAX_PAYLOAD_BYTES else None)
+            request_id = _request_id_hint(payload) if len(payload) <= MAX_PAYLOAD_BYTES else None
             self.notify(request_id, exc.status)
             return encode_ack(request_id, exc.status)
         status = self._wait_for_main_thread(request)
@@ -245,8 +245,14 @@ class PipeApi(Protocol):
 class HandoffPipeServer:
     """One pipe instance; one client at a time; one request + one ACK each."""
 
-    def __init__(self, api: PipeApi, name: str, sddl: str, handler: Handler,
-                 io_timeout: float = IO_TIMEOUT_SECONDS) -> None:
+    def __init__(
+        self,
+        api: PipeApi,
+        name: str,
+        sddl: str,
+        handler: Handler,
+        io_timeout: float = IO_TIMEOUT_SECONDS,
+    ) -> None:
         self._api = api
         self._name = name
         self._sddl = sddl
@@ -269,8 +275,7 @@ class HandoffPipeServer:
         if handle is None:
             return error or ERROR_ACCESS_DENIED
         self._handle = handle
-        self._thread = threading.Thread(target=self._run, name="handoff-pipe",
-                                        daemon=True)
+        self._thread = threading.Thread(target=self._run, name="handoff-pipe", daemon=True)
         self._thread.start()
         self._started.wait(1.0)
         return 0
@@ -323,8 +328,7 @@ class HandoffPipeServer:
             self._stopping.wait(0.2)
 
     def _serve_one(self) -> None:
-        data, error = self._with_deadline(
-            lambda: self._api.read(self._handle, PIPE_BUFFER_BYTES))
+        data, error = self._with_deadline(lambda: self._api.read(self._handle, PIPE_BUFFER_BYTES))
         if error == ERROR_MORE_DATA:
             reply = encode_ack(None, HandoffStatus.INVALID)
         elif error:
@@ -395,8 +399,7 @@ class WinPipeApi:
     SDDL_REVISION_1 = 1
 
     OPEN_MODE = PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
-    PIPE_MODE = (PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT
-                 | PIPE_REJECT_REMOTE_CLIENTS)
+    PIPE_MODE = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
 
     def __init__(self) -> None:
         import ctypes
@@ -410,8 +413,11 @@ class WinPipeApi:
         pdword = ctypes.POINTER(dword)
 
         class SecurityAttributes(ctypes.Structure):
-            _fields_ = [("nLength", dword), ("lpSecurityDescriptor", ptr),
-                        ("bInheritHandle", wt.BOOL)]
+            _fields_ = [
+                ("nLength", dword),
+                ("lpSecurityDescriptor", ptr),
+                ("bInheritHandle", wt.BOOL),
+            ]
 
         self._SA = SecurityAttributes
         self._invalid = ctypes.c_void_p(-1).value
@@ -422,41 +428,71 @@ class WinPipeApi:
             fn.argtypes = argtypes
             return fn
 
-        self._create_pipe = sig(k32, "CreateNamedPipeW", handle, [
-            wt.LPCWSTR, dword, dword, dword, dword, dword, dword,
-            ctypes.POINTER(SecurityAttributes)])
+        self._create_pipe = sig(
+            k32,
+            "CreateNamedPipeW",
+            handle,
+            [
+                wt.LPCWSTR,
+                dword,
+                dword,
+                dword,
+                dword,
+                dword,
+                dword,
+                ctypes.POINTER(SecurityAttributes),
+            ],
+        )
         self._connect = sig(k32, "ConnectNamedPipe", wt.BOOL, [handle, ptr])
         self._disconnect = sig(k32, "DisconnectNamedPipe", wt.BOOL, [handle])
-        self._create_file = sig(k32, "CreateFileW", handle, [
-            wt.LPCWSTR, dword, dword, ptr, dword, dword, handle])
+        self._create_file = sig(
+            k32, "CreateFileW", handle, [wt.LPCWSTR, dword, dword, ptr, dword, dword, handle]
+        )
         self._read = sig(k32, "ReadFile", wt.BOOL, [handle, ptr, dword, pdword, ptr])
         self._write = sig(k32, "WriteFile", wt.BOOL, [handle, ptr, dword, pdword, ptr])
         self._flush = sig(k32, "FlushFileBuffers", wt.BOOL, [handle])
         self._close = sig(k32, "CloseHandle", wt.BOOL, [handle])
-        self._set_state = sig(k32, "SetNamedPipeHandleState", wt.BOOL, [
-            handle, pdword, ptr, ptr])
-        self._server_session = sig(k32, "GetNamedPipeServerSessionId", wt.BOOL, [
-            handle, ctypes.POINTER(wt.ULONG)])
+        self._set_state = sig(k32, "SetNamedPipeHandleState", wt.BOOL, [handle, pdword, ptr, ptr])
+        self._server_session = sig(
+            k32, "GetNamedPipeServerSessionId", wt.BOOL, [handle, ctypes.POINTER(wt.ULONG)]
+        )
         self._current_process = sig(k32, "GetCurrentProcess", handle, [])
         self._current_pid = sig(k32, "GetCurrentProcessId", dword, [])
-        self._pid_to_session = sig(k32, "ProcessIdToSessionId", wt.BOOL, [
-            dword, pdword])
+        self._pid_to_session = sig(k32, "ProcessIdToSessionId", wt.BOOL, [dword, pdword])
         self._open_thread = sig(k32, "OpenThread", handle, [dword, wt.BOOL, dword])
         self._cancel_sync_io = sig(k32, "CancelSynchronousIo", wt.BOOL, [handle])
         self._local_free = sig(k32, "LocalFree", ptr, [ptr])
         self._wait_pipe = sig(k32, "WaitNamedPipeW", wt.BOOL, [wt.LPCWSTR, dword])
-        self._open_token = sig(adv, "OpenProcessToken", wt.BOOL, [
-            handle, dword, ctypes.POINTER(handle)])
-        self._token_info = sig(adv, "GetTokenInformation", wt.BOOL, [
-            handle, ctypes.c_int, ptr, dword, pdword])
-        self._sid_to_str = sig(adv, "ConvertSidToStringSidW", wt.BOOL, [
-            ptr, ctypes.POINTER(wt.LPWSTR)])
+        self._open_token = sig(
+            adv, "OpenProcessToken", wt.BOOL, [handle, dword, ctypes.POINTER(handle)]
+        )
+        self._token_info = sig(
+            adv, "GetTokenInformation", wt.BOOL, [handle, ctypes.c_int, ptr, dword, pdword]
+        )
+        self._sid_to_str = sig(
+            adv, "ConvertSidToStringSidW", wt.BOOL, [ptr, ctypes.POINTER(wt.LPWSTR)]
+        )
         self._sddl_to_sd = sig(
-            adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW", wt.BOOL,
-            [wt.LPCWSTR, dword, ctypes.POINTER(ptr), ctypes.POINTER(wt.ULONG)])
-        self._get_security = sig(adv, "GetSecurityInfo", dword, [
-            handle, ctypes.c_int, dword, ctypes.POINTER(ptr), ctypes.POINTER(ptr),
-            ctypes.POINTER(ptr), ctypes.POINTER(ptr), ctypes.POINTER(ptr)])
+            adv,
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            wt.BOOL,
+            [wt.LPCWSTR, dword, ctypes.POINTER(ptr), ctypes.POINTER(wt.ULONG)],
+        )
+        self._get_security = sig(
+            adv,
+            "GetSecurityInfo",
+            dword,
+            [
+                handle,
+                ctypes.c_int,
+                dword,
+                ctypes.POINTER(ptr),
+                ctypes.POINTER(ptr),
+                ctypes.POINTER(ptr),
+                ctypes.POINTER(ptr),
+                ctypes.POINTER(ptr),
+            ],
+        )
 
     # -- identity -----------------------------------------------------------
     def _last_error(self) -> int:
@@ -477,15 +513,13 @@ class WinPipeApi:
     def current_user_sid(self) -> str:
         ct = self._ct
         token = self._wt.HANDLE()
-        if not self._open_token(self._current_process(), self.TOKEN_QUERY,
-                                ct.byref(token)):
+        if not self._open_token(self._current_process(), self.TOKEN_QUERY, ct.byref(token)):
             raise OSError(self._last_error(), "OpenProcessToken")
         try:
             size = self._wt.DWORD(0)
             self._token_info(token, self.TOKEN_USER_CLASS, None, 0, ct.byref(size))
             buf = ct.create_string_buffer(size.value)
-            if not self._token_info(token, self.TOKEN_USER_CLASS, buf, size,
-                                    ct.byref(size)):
+            if not self._token_info(token, self.TOKEN_USER_CLASS, buf, size, ct.byref(size)):
                 raise OSError(self._last_error(), "GetTokenInformation")
             return self._sid_string(ct.cast(buf, ct.POINTER(ct.c_void_p))[0])
         finally:
@@ -505,9 +539,16 @@ class WinPipeApi:
             return None, self._last_error()
         try:
             attrs = self._SA(ct.sizeof(self._SA), psd, False)
-            handle = self._create_pipe(name, self.OPEN_MODE, self.PIPE_MODE, 1,
-                                       PIPE_BUFFER_BYTES, PIPE_BUFFER_BYTES, 0,
-                                       ct.byref(attrs))
+            handle = self._create_pipe(
+                name,
+                self.OPEN_MODE,
+                self.PIPE_MODE,
+                1,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                0,
+                ct.byref(attrs),
+            )
             error = self._last_error()
         finally:
             self._local_free(psd)
@@ -524,8 +565,8 @@ class WinPipeApi:
         buf = self._ct.create_string_buffer(limit)
         count = self._wt.DWORD()
         if self._read(handle, buf, limit, self._ct.byref(count), None):
-            return buf.raw[:count.value], 0
-        return buf.raw[:count.value], self._last_error()
+            return buf.raw[: count.value], 0
+        return buf.raw[: count.value], self._last_error()
 
     def write(self, handle: Any, data: bytes) -> int:
         count = self._wt.DWORD()
@@ -564,8 +605,9 @@ class WinPipeApi:
 
     def open_client(self, name: str) -> Tuple[Optional[Any], int]:
         flags = self.SECURITY_SQOS_PRESENT | self.SECURITY_IDENTIFICATION
-        handle = self._create_file(name, self.GENERIC_READ | self.GENERIC_WRITE, 0,
-                                   None, self.OPEN_EXISTING, flags, None)
+        handle = self._create_file(
+            name, self.GENERIC_READ | self.GENERIC_WRITE, 0, None, self.OPEN_EXISTING, flags, None
+        )
         if self._bad(handle):
             return None, self._last_error()
         mode = self._wt.DWORD(self.PIPE_READMODE_MESSAGE)
@@ -575,9 +617,16 @@ class WinPipeApi:
     def pipe_owner_sid(self, handle: Any) -> str:
         ct = self._ct
         owner, psd = ct.c_void_p(), ct.c_void_p()
-        error = self._get_security(handle, self.SE_KERNEL_OBJECT,
-                                   self.OWNER_SECURITY_INFORMATION, ct.byref(owner),
-                                   None, None, None, ct.byref(psd))
+        error = self._get_security(
+            handle,
+            self.SE_KERNEL_OBJECT,
+            self.OWNER_SECURITY_INFORMATION,
+            ct.byref(owner),
+            None,
+            None,
+            None,
+            ct.byref(psd),
+        )
         if error:
             raise OSError(error, "GetSecurityInfo")
         try:
@@ -592,8 +641,9 @@ class WinPipeApi:
         return int(session.value)
 
 
-def send_handoff_request(api: WinPipeApi, name: str, payload: bytes,
-                         timeout: float = CLIENT_ACK_TIMEOUT_SECONDS) -> bytes:
+def send_handoff_request(
+    api: WinPipeApi, name: str, payload: bytes, timeout: float = CLIENT_ACK_TIMEOUT_SECONDS
+) -> bytes:
     """Reference client: verify owner SID + session, send, read one ACK.
 
     ``ERROR_PIPE_BUSY`` (231) means the single instance is still busy with the
@@ -611,14 +661,15 @@ def send_handoff_request(api: WinPipeApi, name: str, payload: bytes,
     if handle is None:
         raise OSError(error, "open")
     try:
-        if (api.pipe_owner_sid(handle) != api.current_user_sid()
-                or api.server_session_id(handle) != api.current_session_id()):
+        if (
+            api.pipe_owner_sid(handle) != api.current_user_sid()
+            or api.server_session_id(handle) != api.current_session_id()
+        ):
             raise OSError(ERROR_ACCESS_DENIED, "untrusted_server")
         error = api.write(handle, payload)
         if error:
             raise OSError(error, "write")
-        timer = threading.Timer(timeout, api.cancel_thread_io,
-                                (threading.get_native_id(),))
+        timer = threading.Timer(timeout, api.cancel_thread_io, (threading.get_native_id(),))
         timer.daemon = True
         timer.start()
         try:
@@ -632,9 +683,9 @@ def send_handoff_request(api: WinPipeApi, name: str, payload: bytes,
         api.close(handle)
 
 
-def start_handoff_server(handler: Handler,
-                         api_factory: Optional[Callable[[], Any]] = None
-                         ) -> Tuple[Optional[HandoffPipeServer], Optional[str]]:
+def start_handoff_server(
+    handler: Handler, api_factory: Optional[Callable[[], Any]] = None
+) -> Tuple[Optional[HandoffPipeServer], Optional[str]]:
     """Start the listener for this user/session.
 
     Returns ``(server, None)`` when listening, ``(None, None)`` when not on
@@ -655,7 +706,10 @@ def start_handoff_server(handler: Handler,
     server = HandoffPipeServer(api, name, sddl, handler)
     error = server.start()
     if error:
-        reason = "pipe_in_use" if error in (ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY) \
+        reason = (
+            "pipe_in_use"
+            if error in (ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY)
             else "pipe_create_failed"
+        )
         return None, f"{reason}_{error}"
     return server, None

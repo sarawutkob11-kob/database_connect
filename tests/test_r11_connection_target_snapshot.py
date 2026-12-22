@@ -33,22 +33,39 @@ FIELDS = ("db_type", "db_user", "db_password", "db_host", "db_port", "db_name")
 
 # "snapshot UAT" / "screen PROD" from spec R11-4
 UAT_INFO = ConnectionInfo(
-    profile="P1", db_type="PostgreSQL", user="app", host="uat-db", port="5432",
+    profile="P1",
+    db_type="PostgreSQL",
+    user="app",
+    host="uat-db",
+    port="5432",
     database="UAT",
 )
 UAT_SCREEN = dict(
-    db_type="PostgreSQL", db_user="app", db_password=UAT_PW, db_host="uat-db",
-    db_port="5432", db_name="UAT",
+    db_type="PostgreSQL",
+    db_user="app",
+    db_password=UAT_PW,
+    db_host="uat-db",
+    db_port="5432",
+    db_name="UAT",
 )
 PROD_SCREEN = dict(UAT_SCREEN, db_host="prod-db", db_name="PROD")
 
 # "all databases" snapshot of R11-AC-11
 MYSQL_ALL_INFO = ConnectionInfo(
-    profile="P1", db_type="MySQL", user="app", host="uat-db", port="3306", database="",
+    profile="P1",
+    db_type="MySQL",
+    user="app",
+    host="uat-db",
+    port="3306",
+    database="",
 )
 MYSQL_PROD_SCREEN = dict(
-    db_type="MySQL", db_user="other", db_password="pw-prod", db_host="prod-db",
-    db_port="9999", db_name="",
+    db_type="MySQL",
+    db_user="other",
+    db_password="pw-prod",
+    db_host="prod-db",
+    db_port="9999",
+    db_name="",
 )
 
 
@@ -191,8 +208,9 @@ def set_screen(stub, screen: Dict[str, str]) -> None:
         getattr(stub, name).value = screen[name]
 
 
-def set_snapshot(stub, info: ConnectionInfo = UAT_INFO, password: Optional[str] = None,
-                 engine: Any = None):
+def set_snapshot(
+    stub, info: ConnectionInfo = UAT_INFO, password: Optional[str] = None, engine: Any = None
+):
     """Snapshot without connect_database. With a password it goes through
     _replace_engine (no knowledge of how the password is stored); without one
     the attributes are set directly so `_connected_password` stays absent."""
@@ -218,8 +236,7 @@ def connect(stub, engine=None, fail=False, refused=False):
         kw = dict(side_effect=RuntimeError("cannot reach server"))
     else:
         kw = dict(return_value=engine if engine is not None else mock.MagicMock(name="eng"))
-    with mock.patch.object(app, "create_engine", **kw), \
-            mock.patch.object(app, "messagebox") as mb:
+    with mock.patch.object(app, "create_engine", **kw), mock.patch.object(app, "messagebox") as mb:
         stub.connect_database()
     if not fail and not refused:
         mb.showerror.assert_not_called()
@@ -251,10 +268,16 @@ class HeaderTests(unittest.TestCase):
 
     # R11-AC-1
     def test_ac1_not_connected_shows_screen_fields_stripped(self):
-        stub = make_stub(dict(
-            db_type="PostgreSQL", db_user="  app ", db_password="x", db_host=" h1 ",
-            db_port=" 5432 ", db_name=" sales ",
-        ))
+        stub = make_stub(
+            dict(
+                db_type="PostgreSQL",
+                db_user="  app ",
+                db_password="x",
+                db_host=" h1 ",
+                db_port=" 5432 ",
+                db_name=" sales ",
+            )
+        )
         main, sub = self._header(stub)
         self.assertEqual(main.text, "PostgreSQL · app@h1:5432")
         self.assertEqual(sub.text, "Database / Service: sales")
@@ -316,7 +339,10 @@ class HeaderTests(unittest.TestCase):
     # R11-AC-4
     def test_ac4_each_target_field_counts(self):
         changes = dict(
-            db_type="MySQL", db_user="other", db_host="prod-db", db_port="6543",
+            db_type="MySQL",
+            db_user="other",
+            db_host="prod-db",
+            db_port="6543",
             db_name="PROD",
         )
         for field, value in changes.items():
@@ -348,8 +374,13 @@ class HeaderTests(unittest.TestCase):
             host_spaces=dict(db_host=" uat-db "),
             port_suffix=dict(db_port="5432:x"),
             port_spaces_suffix=dict(db_port=" 5432:1521 "),
-            all_spaces=dict(db_type=" PostgreSQL ", db_user=" app ", db_host="  uat-db",
-                            db_port="5432 ", db_name=" UAT "),
+            all_spaces=dict(
+                db_type=" PostgreSQL ",
+                db_user=" app ",
+                db_host="  uat-db",
+                db_port="5432 ",
+                db_name=" UAT ",
+            ),
         )
         for name, change in cases.items():
             with self.subTest(case=name):
@@ -476,9 +507,7 @@ class HeaderTests(unittest.TestCase):
                     first = (len(main.config_calls), len(sub.config_calls))
                     self._header(stub, main, sub)
                     self._header(stub, main, sub)
-                    self.assertEqual(
-                        (len(main.config_calls), len(sub.config_calls)), first
-                    )
+                    self.assertEqual((len(main.config_calls), len(sub.config_calls)), first)
 
     def test_ac9_warning_colour_set_once_then_restored_once(self):
         stub = make_stub(PROD_SCREEN)
@@ -495,8 +524,11 @@ class HeaderTests(unittest.TestCase):
 def _build_refresh_target_summary(stub, target_main, target_sub):
     """The real closure from GUI.__init__ (same approach as test_running_banner)."""
     tree = ast.parse(textwrap.dedent(pyinspect.getsource(GUI.__init__)))
-    found = [n for n in ast.walk(tree)
-             if isinstance(n, ast.FunctionDef) and n.name == "_refresh_target_summary"]
+    found = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "_refresh_target_summary"
+    ]
     assert len(found) == 1
     factory = ast.parse(
         "def _factory(self, target_main, target_sub):\n    return _refresh_target_summary\n"
@@ -525,8 +557,7 @@ class ExecuteQueryRegressionTests(unittest.TestCase):
 
     def test_ac10_select_runs_on_snapshot_engine_without_dialog_or_block(self):
         stub, engine = self._stub("SELECT 1")
-        with mock.patch.object(app, "ui_dialog") as dlg, \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app, "ui_dialog") as dlg, mock.patch.object(app, "messagebox") as mb:
             stub.execute_query()
         dlg.assert_not_called()
         mb.showerror.assert_not_called()
@@ -536,8 +567,9 @@ class ExecuteQueryRegressionTests(unittest.TestCase):
 
     def test_ac10_delete_dialog_still_shows_snapshot_destination(self):
         stub, engine = self._stub("DELETE FROM t")
-        with mock.patch.object(app, "ui_dialog", return_value=True) as dlg, \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app, "ui_dialog", return_value=True) as dlg, mock.patch.object(
+            app, "messagebox"
+        ):
             stub.execute_query()
         dlg.assert_called_once()
         message = dlg.call_args.kwargs["message"]
@@ -559,9 +591,9 @@ class _ListTablesBase(unittest.TestCase):
             threads.append(thread)
             return thread
 
-        with mock.patch.object(app.threading, "Thread", side_effect=make_thread), \
-                mock.patch.object(app, "messagebox") as mb, \
-                mock.patch("builtins.print", side_effect=self._capture_print):
+        with mock.patch.object(app.threading, "Thread", side_effect=make_thread), mock.patch.object(
+            app, "messagebox"
+        ) as mb, mock.patch("builtins.print", side_effect=self._capture_print):
             stub.list_tables()
         self.messagebox = mb
         return threads
@@ -571,14 +603,19 @@ class _ListTablesBase(unittest.TestCase):
 
     def run_worker(self, stub, thread, inspector=None, temp_engine=None):
         inspector = inspector if inspector is not None else mock.Mock(name="inspector")
-        if inspector.get_schema_names._mock_return_value is mock.DEFAULT \
-                and inspector.get_schema_names.side_effect is None:
+        if (
+            inspector.get_schema_names._mock_return_value is mock.DEFAULT
+            and inspector.get_schema_names.side_effect is None
+        ):
             inspector.get_schema_names.return_value = []
         temp_engine = temp_engine or mock.MagicMock(name="temp_engine")
-        with mock.patch.object(app, "create_engine", return_value=temp_engine) as ce, \
-                mock.patch.object(app, "inspect", return_value=inspector) as insp, \
-                mock.patch("builtins.print", side_effect=self._capture_print), \
-                mock.patch("traceback.print_exc"):
+        with mock.patch.object(
+            app, "create_engine", return_value=temp_engine
+        ) as ce, mock.patch.object(app, "inspect", return_value=inspector) as insp, mock.patch(
+            "builtins.print", side_effect=self._capture_print
+        ), mock.patch(
+            "traceback.print_exc"
+        ):
             thread.run()
         for call in list(stub.root.after.call_args_list):
             if call.args and call.args[0] == 0:
@@ -608,10 +645,13 @@ class ListTablesSnapshotTests(_ListTablesBase):
         self.assertEqual(len(threads), 1)
         self.assertTrue(threads[0].started)
         ce, _insp = self.run_worker(stub, threads[0])
-        self.assertEqual(stub.get_connection_string.call_args_list, [
-            mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d1"),
-            mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d2"),
-        ])
+        self.assertEqual(
+            stub.get_connection_string.call_args_list,
+            [
+                mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d1"),
+                mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d2"),
+            ],
+        )
         self.assertEqual(ce.call_count, 2)
         self.assertIn("SHOW DATABASES", str(conn.execute.call_args.args[0]))
         for call in stub.get_connection_string.call_args_list:
@@ -643,10 +683,13 @@ class ListTablesSnapshotTests(_ListTablesBase):
         insp.assert_called_once_with(engine)
         tables, flag = self.success(stub)
         self.assertIs(flag, True)
-        self.assertEqual(tables, [
-            {"Database": "UAT", "Schema": "public", "Table": "t1"},
-            {"Database": "UAT", "Schema": "public", "Table": "t2"},
-        ])
+        self.assertEqual(
+            tables,
+            [
+                {"Database": "UAT", "Schema": "public", "Table": "t1"},
+                {"Database": "UAT", "Schema": "public", "Table": "t2"},
+            ],
+        )
 
     # R11-AC-13
     def test_ac13_no_details_field_is_read(self):
@@ -680,10 +723,13 @@ class ListTablesSnapshotTests(_ListTablesBase):
         self.assertIs(stub.engine, new_engine)
         stub.get_connection_string.reset_mock()
         self.run_worker(stub, threads[0])
-        self.assertEqual(stub.get_connection_string.call_args_list, [
-            mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d1"),
-            mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d2"),
-        ])
+        self.assertEqual(
+            stub.get_connection_string.call_args_list,
+            [
+                mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d1"),
+                mock.call("MySQL", "app", "pw-uat", "uat-db", "3306", "d2"),
+            ],
+        )
         new_engine.connect.assert_called_once()  # only connect_database's SELECT 1
 
     # R11-AC-15
@@ -723,8 +769,9 @@ class ListTablesSnapshotTests(_ListTablesBase):
                 for name in FIELDS:
                     getattr(stub, name).forbid_get = True
                 inspect_before = (stub.inspect_btn.text, stub.inspect_btn.state)
-                with mock.patch.object(app, "create_engine") as ce, \
-                        mock.patch.object(app, "inspect") as insp:
+                with mock.patch.object(app, "create_engine") as ce, mock.patch.object(
+                    app, "inspect"
+                ) as insp:
                     threads = self.start(stub)
                 self.assertEqual(threads, [])
                 ce.assert_not_called()
@@ -738,8 +785,7 @@ class ListTablesSnapshotTests(_ListTablesBase):
                 self.assertTrue(line.endswith("\n"))
                 self.assertNotIn("pw-old", line)
                 self.assertEqual(stub.inspect_btn.config_calls, [])
-                self.assertEqual((stub.inspect_btn.text, stub.inspect_btn.state),
-                                 inspect_before)
+                self.assertEqual((stub.inspect_btn.text, stub.inspect_btn.state), inspect_before)
                 stub._create_list_tables_loading_dialog.assert_not_called()
                 stub.root.update.assert_not_called()
                 self.messagebox.showerror.assert_not_called()
@@ -791,13 +837,23 @@ class ConnectedPasswordTests(_ListTablesBase):
         stub.get_connect_args = mock.Mock(return_value={})
         threads = self.start(stub)
         self.run_worker(stub, threads[0])
-        self.assertEqual(stub.get_connection_string.call_args_list, [
-            mock.call("MySQL", "app", UAT_PW, "uat-db", "3306", "d1"),
-            mock.call("MySQL", "app", UAT_PW, "uat-db", "3306", "d2"),
-        ])
+        self.assertEqual(
+            stub.get_connection_string.call_args_list,
+            [
+                mock.call("MySQL", "app", UAT_PW, "uat-db", "3306", "d1"),
+                mock.call("MySQL", "app", UAT_PW, "uat-db", "3306", "d2"),
+            ],
+        )
         ci = stub._run_target.info
-        texts = [repr(ci), str(ci), repr(stub._run_target), str(stub._run_target),
-                 ci.target_label(), ci.log_target(), ci.run_log_header()]
+        texts = [
+            repr(ci),
+            str(ci),
+            repr(stub._run_target),
+            str(stub._run_target),
+            ci.target_label(),
+            ci.log_target(),
+            ci.run_log_header(),
+        ]
         texts += [str(v) for v in dataclasses.asdict(ci).values()]
         texts += stub.results_text.inserted
         texts += self.prints
@@ -814,15 +870,21 @@ class ConnectedPasswordTests(_ListTablesBase):
         stub = make_stub(dict(UAT_SCREEN, db_name=""))
         engine = real_create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        with mock.patch.object(app, "create_engine", return_value=engine), \
-                mock.patch.object(app, "messagebox") as mb, \
-                mock.patch("builtins.print", side_effect=self._capture_print):
+        with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
+            app, "messagebox"
+        ) as mb, mock.patch("builtins.print", side_effect=self._capture_print):
             stub.connect_database()
         mb.showerror.assert_not_called()
         self.assertEqual(stub._connected_password_for(engine), UAT_PW)
         ci = stub._run_target.info
-        texts = [repr(ci), str(ci), repr(stub._run_target), ci.target_label(),
-                 ci.log_target(), ci.run_log_header()]
+        texts = [
+            repr(ci),
+            str(ci),
+            repr(stub._run_target),
+            ci.target_label(),
+            ci.log_target(),
+            ci.run_log_header(),
+        ]
         texts += [str(v) for v in dataclasses.asdict(ci).values()]
         texts += stub.results_text.inserted + self.prints
         texts += [str(c) for c in stub._write_run_log.call_args_list]
@@ -922,8 +984,9 @@ class ConnectedPasswordTests(_ListTablesBase):
 
     # review follow-up: password only goes to the thread when it is used
     def test_password_not_passed_to_thread_when_worker_does_not_use_it(self):
-        oracle_all = ConnectionInfo(profile="P1", db_type="Oracle", user="scott",
-                                    host="ora", port="1521", database="")
+        oracle_all = ConnectionInfo(
+            profile="P1", db_type="Oracle", user="scott", host="ora", port="1521", database=""
+        )
         cases = (
             ("current_database", UAT_INFO, ""),
             ("oracle_all_schemas", oracle_all, ""),
@@ -946,7 +1009,8 @@ class ConnectedPasswordTests(_ListTablesBase):
         engine, _conn = db_list_engine(["d1"])
         set_snapshot(stub, MYSQL_ALL_INFO, password=UAT_PW, engine=engine)
         engine.connect.side_effect = RuntimeError(
-            f"login failed for mysql://app:{UAT_PW}@uat-db/ (password={UAT_PW})")
+            f"login failed for mysql://app:{UAT_PW}@uat-db/ (password={UAT_PW})"
+        )
         stub.get_connection_string = mock.Mock(return_value="cs")
         stub.get_connect_args = mock.Mock(return_value={})
         threads = self.start(stub)
@@ -958,7 +1022,8 @@ class ConnectedPasswordTests(_ListTablesBase):
 
     def test_on_list_tables_error_is_redacted(self):
         odbc = app.build_sqlserver_odbc_connect(
-            "ODBC Driver 17 for SQL Server", "h", "1433", "db", "u", UAT_PW)
+            "ODBC Driver 17 for SQL Server", "h", "1433", "db", "u", UAT_PW
+        )
         from urllib.parse import quote_plus
 
         encoded = "mssql+pyodbc:///?odbc_connect=" + quote_plus(odbc)
@@ -993,8 +1058,10 @@ class RedactSecretsTests(unittest.TestCase):
         url = "mssql+pyodbc:///?odbc_connect="
         cases = [
             (odbc, prefix + "PWD=***;Encrypt=yes"),
-            (url + quote_plus(odbc),
-             url + quote_plus(prefix + "PWD=") + "***" + quote_plus(";Encrypt=yes")),
+            (
+                url + quote_plus(odbc),
+                url + quote_plus(prefix + "PWD=") + "***" + quote_plus(";Encrypt=yes"),
+            ),
             ("postgresql://user:hunter22@host/db", "postgresql://user:***@host/db"),
             ("PWD=abc123;UID=x", "PWD=***;UID=x"),
             ("password=hunter22 next", "password=*** next"),

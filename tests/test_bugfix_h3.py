@@ -92,8 +92,14 @@ class _FakeListbox(_FakeWidget):
 @contextmanager
 def fake_dialog_widgets():
     captures = {
-        "entries": [], "tk_buttons": [], "ttk_buttons": [], "ui_buttons": [], "variables": [],
-        "listboxes": [], "text_widgets": [], "toplevels": [],
+        "entries": [],
+        "tk_buttons": [],
+        "ttk_buttons": [],
+        "ui_buttons": [],
+        "variables": [],
+        "listboxes": [],
+        "text_widgets": [],
+        "toplevels": [],
     }
 
     def widget_factory(*_args, **kwargs):
@@ -159,10 +165,14 @@ def make_stub(profiles=None):
     stub._block_if_busy = mock.Mock(return_value=False)
     stub.execute_btn = _FakeWidget(text="Run")
     stub.inspect_btn = _FakeWidget(text="Tables")
-    stub.saved_profiles = copy.deepcopy(profiles if profiles is not None else {
-        "P1": {"db_type": "Oracle", "db_host": "old-host", "nested": {"keep": True}},
-        "P2": {"db_type": "MySQL", "db_host": "other-host"},
-    })
+    stub.saved_profiles = copy.deepcopy(
+        profiles
+        if profiles is not None
+        else {
+            "P1": {"db_type": "Oracle", "db_host": "old-host", "nested": {"keep": True}},
+            "P2": {"db_type": "MySQL", "db_host": "other-host"},
+        }
+    )
     stub.profile_combo = _FakeWidget(value="P1")
     stub.db_type = _FakeVariable("Oracle")
     stub.db_user = _FakeVariable("user")
@@ -199,8 +209,9 @@ class SaveProfilesResultTests(unittest.TestCase):
         stub = make_stub()
         stub.config_file = "unused.json"
         stub.get_last_used_profile = mock.Mock(return_value=None)
-        with mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")), \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(
+            app, "write_json_atomic", side_effect=OSError("locked")
+        ), mock.patch.object(app, "messagebox") as messagebox:
             result = stub.save_profiles()
         self.assertIs(result, False)
         messagebox.showerror.assert_called_once()
@@ -209,8 +220,9 @@ class SaveProfilesResultTests(unittest.TestCase):
         stub = make_stub()
         stub._profiles_save_blocked = True
         stub.config_file = "unused.json"
-        with mock.patch.object(app, "write_json_atomic") as write_json, \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app, "write_json_atomic") as write_json, mock.patch.object(
+            app, "messagebox"
+        ):
             result = stub.save_profiles()
         self.assertIs(result, False)
         write_json.assert_not_called()
@@ -223,12 +235,12 @@ class SaveProfileDialogFailureTests(unittest.TestCase):
         stub.save_profiles = mock.Mock(return_value=False)
         stub.save_last_used_profile = mock.Mock()
         stub.update_profile_list = mock.Mock()
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             stub.save_profile_dialog()
             widgets["entries"][0].value = "P1"
-            save_button = next(button for button in widgets["ttk_buttons"]
-                               if button.command is not None)
+            save_button = next(
+                button for button in widgets["ttk_buttons"] if button.command is not None
+            )
             save_button.command()
 
         self.assertEqual(stub.saved_profiles, before)
@@ -254,11 +266,13 @@ class NewProfileDialogFailureTests(unittest.TestCase):
             widgets["ui_buttons"].append(button)
             return _FakeWidget(), button
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "ui_round_frame", return_value=(_FakeWidget(), _FakeWidget())), \
-            mock.patch.object(app, "ui_round_frame_set"), \
-            mock.patch.object(app, "ui_button", side_effect=fake_ui_button), \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(
+            app, "ui_round_frame", return_value=(_FakeWidget(), _FakeWidget())
+        ), mock.patch.object(app, "ui_round_frame_set"), mock.patch.object(
+            app, "ui_button", side_effect=fake_ui_button
+        ), mock.patch.object(
+            app, "messagebox"
+        ) as messagebox:
             stub._create_centered_dialog = mock.Mock(return_value=_FakeWidget())
             stub.new_profile_dialog()
             entries = widgets["entries"]
@@ -268,8 +282,9 @@ class NewProfileDialogFailureTests(unittest.TestCase):
             entries[3].value = "SERVICE"
             entries[4].value = "user"
             entries[5].value = "secret"
-            create_button = next(button for button in widgets["ui_buttons"]
-                                 if button.text == "＋  สร้าง Profile")
+            create_button = next(
+                button for button in widgets["ui_buttons"] if button.text == "＋  สร้าง Profile"
+            )
             create_button.command()
 
         self.assertEqual(stub.saved_profiles, before)
@@ -306,8 +321,7 @@ class ImportProfileFailureTests(unittest.TestCase):
             "P1": {"db_type": "PostgreSQL", "db_host": "imported-host"},
             "P3": {"db_type": "Oracle", "db_host": "new-host"},
         }
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             dialog = _FakeWidget()
             stub._show_import_preview_dialog(imported, "profiles.json", "today", 2)
             widgets["variables"][0].set(merge_mode)
@@ -354,8 +368,9 @@ class SaveJobsResultTests(unittest.TestCase):
         stub.jobs_file = "unused.json"
         stub.saved_jobs = []
 
-        with mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")), \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(
+            app, "write_json_atomic", side_effect=OSError("locked")
+        ), mock.patch.object(app, "messagebox") as messagebox:
             result = stub.save_jobs()
 
         self.assertIs(result, False)
@@ -367,8 +382,9 @@ class SaveJobsResultTests(unittest.TestCase):
         stub.jobs_file = "unused.json"
         stub.saved_jobs = []
 
-        with mock.patch.object(app, "write_json_atomic") as write_json, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(app, "write_json_atomic") as write_json, mock.patch.object(
+            app, "messagebox"
+        ) as messagebox:
             result = stub.save_jobs()
 
         self.assertIs(result, False)
@@ -393,14 +409,11 @@ class SaveJobDialogTests(unittest.TestCase):
     def _invoke_save(self, stub, widgets):
         stub.save_job_dialog()
         widgets["entries"][0].value = "new job"
-        save_button = next(button for button in widgets["tk_buttons"]
-                           if button.command is not None)
+        save_button = next(button for button in widgets["tk_buttons"] if button.command is not None)
         save_button.command()
 
     def test_save_failure_rolls_back_without_report_refresh_or_close(self):
-        existing_job = {
-            "name": "existing", "query": "SELECT 0", "metadata": {"tags": ["keep"]}
-        }
+        existing_job = {"name": "existing", "query": "SELECT 0", "metadata": {"tags": ["keep"]}}
         initial_jobs = [existing_job]
         stub = make_job_stub(initial_jobs)
         before = copy.deepcopy(initial_jobs)
@@ -413,8 +426,7 @@ class SaveJobDialogTests(unittest.TestCase):
 
         stub.save_jobs = mock.Mock(side_effect=fail_after_in_place_mutation)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             self._invoke_save(stub, widgets)
 
         self.assertIs(stub.saved_jobs, initial_jobs)
@@ -429,8 +441,7 @@ class SaveJobDialogTests(unittest.TestCase):
         stub = make_job_stub()
         stub.save_jobs = mock.Mock(return_value=True)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             self._invoke_save(stub, widgets)
 
         self.assertEqual(len(stub.saved_jobs), 1)
@@ -447,13 +458,16 @@ class EditJobSaveTests(unittest.TestCase):
         stub.edit_job(0)
         widgets["entries"][0].value = "renamed job"
         widgets["text_widgets"][0].value = "UPDATE source SET value = 2"
-        save_button = next(button for button in widgets["ttk_buttons"]
-                           if button.text == "Save Changes")
+        save_button = next(
+            button for button in widgets["ttk_buttons"] if button.text == "Save Changes"
+        )
         save_button.command()
 
     def test_edit_failure_restores_same_job_without_success_effects(self):
         original_job = {
-            "name": "old job", "query": "SELECT 1", "profile": "P1",
+            "name": "old job",
+            "query": "SELECT 1",
+            "profile": "P1",
             "metadata": {"tags": ["keep"]},
         }
         stub = make_job_stub([original_job])
@@ -466,8 +480,7 @@ class EditJobSaveTests(unittest.TestCase):
 
         stub.save_jobs = mock.Mock(side_effect=fail_after_in_place_mutation)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             self._invoke_save(stub, widgets)
 
         self.assertIs(stub.saved_jobs[0], original_job)
@@ -482,15 +495,15 @@ class EditJobSaveTests(unittest.TestCase):
         stub = make_job_stub([original_job])
         stub.save_jobs = mock.Mock(return_value=True)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             self._invoke_save(stub, widgets)
 
         self.assertEqual(original_job["name"], "renamed job")
         self.assertEqual(original_job["query"], "UPDATE source SET value = 2")
         stub.update_jobs_list.assert_called_once_with()
-        self.assertTrue(any("Job updated: renamed job" in line
-                            for line in stub.results_text.inserted))
+        self.assertTrue(
+            any("Job updated: renamed job" in line for line in stub.results_text.inserted)
+        )
         messagebox.showinfo.assert_called_once()
         self.assertTrue(widgets["toplevels"][0].destroyed)
 
@@ -498,8 +511,7 @@ class EditJobSaveTests(unittest.TestCase):
 class LoadPresetTests(unittest.TestCase):
     def _invoke_load(self, stub, widgets):
         stub.load_preset_dialog()
-        load_button = next(button for button in widgets["tk_buttons"]
-                           if button.command is not None)
+        load_button = next(button for button in widgets["tk_buttons"] if button.command is not None)
         load_button.command()
 
     def _make_preset(self, folder):
@@ -517,7 +529,9 @@ class LoadPresetTests(unittest.TestCase):
             _preset_path, preset = self._make_preset(folder)
             original_jobs = [
                 {
-                    "name": "current", "query": "SELECT 1", "profile": "P1",
+                    "name": "current",
+                    "query": "SELECT 1",
+                    "profile": "P1",
                     "metadata": {"tags": ["keep"]},
                 },
                 {"name": "other profile", "query": "SELECT 3", "profile": "P2"},
@@ -535,8 +549,9 @@ class LoadPresetTests(unittest.TestCase):
 
             stub.save_jobs = mock.Mock(side_effect=fail_after_in_place_mutation)
 
-            with fake_dialog_widgets() as widgets, \
-                    mock.patch.object(app, "messagebox") as messagebox:
+            with fake_dialog_widgets() as widgets, mock.patch.object(
+                app, "messagebox"
+            ) as messagebox:
                 messagebox.askyesno.return_value = True
                 self._invoke_load(stub, widgets)
 
@@ -562,17 +577,22 @@ class LoadPresetTests(unittest.TestCase):
             stub.jobs_file = os.path.join(folder, "saved_jobs.json")
             stub.save_jobs = mock.Mock(return_value=True)
 
-            with fake_dialog_widgets() as widgets, \
-                    mock.patch.object(app, "messagebox") as messagebox:
+            with fake_dialog_widgets() as widgets, mock.patch.object(
+                app, "messagebox"
+            ) as messagebox:
                 messagebox.askyesno.return_value = True
                 self._invoke_load(stub, widgets)
 
-            self.assertEqual(stub.saved_jobs, [
-                {"name": "other profile", "query": "SELECT 3", "profile": "P2"},
-                {"name": "loaded job", "query": "SELECT 2", "profile": "P1"},
-            ])
+            self.assertEqual(
+                stub.saved_jobs,
+                [
+                    {"name": "other profile", "query": "SELECT 3", "profile": "P2"},
+                    {"name": "loaded job", "query": "SELECT 2", "profile": "P1"},
+                ],
+            )
             stub.update_jobs_list.assert_called_once_with()
-            self.assertTrue(any("Loaded preset: sample" in line
-                                for line in stub.results_text.inserted))
+            self.assertTrue(
+                any("Loaded preset: sample" in line for line in stub.results_text.inserted)
+            )
             messagebox.showinfo.assert_called_once()
             self.assertTrue(widgets["toplevels"][0].destroyed)

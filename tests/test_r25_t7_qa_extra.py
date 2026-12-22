@@ -18,20 +18,30 @@ BAD = "\x00\x0b\x1f\x08\x0e\x01"
 class ExportExtra(_ExportCase):
     def setUp(self):
         super().setUp()
-        p = mock.patch.object(app.DatabaseConnectorGUI, "_block_if_job_profile_mismatch",
-                              return_value=False, create=True)
+        p = mock.patch.object(
+            app.DatabaseConnectorGUI,
+            "_block_if_job_profile_mismatch",
+            return_value=False,
+            create=True,
+        )
         p.start()
         self.addCleanup(p.stop)
 
     def test_all_sheets_present_and_good_job_intact(self):
         self.read_sql = mock.Mock(side_effect=RuntimeError(f"e{BAD}rr"))
         jobs = [
-            {"name": "Good", "query": "SELECT 1",
-             "_export_dataframe": app.pd.DataFrame({"a": [1, 2]})},
+            {
+                "name": "Good",
+                "query": "SELECT 1",
+                "_export_dataframe": app.pd.DataFrame({"a": [1, 2]}),
+            },
             {"name": "Skip", "query": f"UPDATE{BAD} t SET a=1"},
             {"name": "Fail", "query": f"SELECT{BAD} 1"},
-            {"name": "Empty", "query": f"SELECT{BAD} 2",
-             "_export_dataframe": app.pd.DataFrame(columns=["a"])},
+            {
+                "name": "Empty",
+                "query": f"SELECT{BAD} 2",
+                "_export_dataframe": app.pd.DataFrame(columns=["a"]),
+            },
         ]
         wb = self.run_export(jobs)
         for n in ("Good", "Skip", "Fail", "Empty"):
@@ -41,9 +51,11 @@ class ExportExtra(_ExportCase):
         self.assert_counts(ok=2, failed=1, skipped=1)
 
     def test_sheet_names_do_not_collide(self):
-        jobs = [{"name": "A\x00", "query": "DELETE x"},
-                {"name": "A", "query": "DELETE y"},
-                {"name": "A\x0b", "query": "DELETE z"}]
+        jobs = [
+            {"name": "A\x00", "query": "DELETE x"},
+            {"name": "A", "query": "DELETE y"},
+            {"name": "A\x0b", "query": "DELETE z"},
+        ]
         wb = self.run_export(jobs)
         self.assertEqual(len(set(wb.sheetnames)), len(wb.sheetnames))
         self.assertEqual(len(wb.sheetnames), 3)

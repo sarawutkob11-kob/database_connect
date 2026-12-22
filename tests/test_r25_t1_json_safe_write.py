@@ -112,7 +112,9 @@ class AppSettingTests(unittest.TestCase):
             gui = self._gui(d)
             gui._save_app_setting("a", 1)
             gui._save_app_setting("b", 2)
-            self.assertEqual(json.loads(_read(os.path.join(d, "app_settings.json"))), {"a": 1, "b": 2})
+            self.assertEqual(
+                json.loads(_read(os.path.join(d, "app_settings.json"))), {"a": 1, "b": 2}
+            )
 
 
 if __name__ == "__main__":

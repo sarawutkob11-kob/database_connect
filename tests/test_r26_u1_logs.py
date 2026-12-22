@@ -4,6 +4,7 @@ Covers database_connect_gui.py, handoff_*.py (incl. handoff_gui.py) and the
 new modules sql_classify.py, sql_reset.py, ui_theme.py (skipped if absent).
 Allowlist is empty on purpose (design: security requirement U1 item 10).
 """
+
 from __future__ import annotations
 
 import ast
@@ -29,9 +30,12 @@ def target_files() -> List[Path]:
 def find_prints(tree: ast.AST, name: str) -> List[str]:
     out = []
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == "print"
-                and (name, node.lineno) not in PRINT_ALLOWLIST):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "print"
+            and (name, node.lineno) not in PRINT_ALLOWLIST
+        ):
             out.append(f"{name}:{node.lineno}: print() call")
     return sorted(out, key=lambda s: int(s.split(":")[1]))
 

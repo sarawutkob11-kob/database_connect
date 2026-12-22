@@ -45,8 +45,10 @@ class SplitOnSlashLineTests(unittest.TestCase):
         cases = [
             ("SELECT * FROM dual\n/", ["SELECT * FROM dual"]),
             ("SELECT 4 / 2 FROM dual", ["SELECT 4 / 2 FROM dual"]),
-            ("SELECT 1 FROM dual\n  /  \nSELECT 2 FROM dual",
-             ["SELECT 1 FROM dual", "SELECT 2 FROM dual"]),
+            (
+                "SELECT 1 FROM dual\n  /  \nSELECT 2 FROM dual",
+                ["SELECT 1 FROM dual", "SELECT 2 FROM dual"],
+            ),
             ("SELECT 'a\n/\nb' FROM dual", ["SELECT 'a\n/\nb' FROM dual"]),
         ]
         for sql, expected in cases:
@@ -136,8 +138,7 @@ class SplitOnSlashLineTests(unittest.TestCase):
                 self.assertEqual(assess_sql(sql or "").statement_count, 0)
 
     def test_create_procedure_then_slash_then_select(self):
-        sql = ("CREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;\n/\n"
-               "SELECT 1 FROM dual\n/")
+        sql = "CREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;\n/\n" "SELECT 1 FROM dual\n/"
         parts = split_sql_statements(sql)
         self.assertEqual(len(parts), 2)
         self.assertTrue(parts[0].endswith("END;"))
@@ -169,7 +170,7 @@ class MarkSlashLinesTests(unittest.TestCase):
                         self.assertEqual((o, m), ("/", MARK))
                         line_start = sql.rfind("\n", 0, i) + 1
                         line_end = sql.find("\n", i)
-                        line = sql[line_start: len(sql) if line_end < 0 else line_end]
+                        line = sql[line_start : len(sql) if line_end < 0 else line_end]
                         self.assertEqual(line.strip(), "/")
 
     def test_division_untouched(self):
@@ -196,13 +197,20 @@ class MarkSlashLinesTests(unittest.TestCase):
 class OtherHelpersUnchangedTests(unittest.TestCase):
     def test_strip_sql_terminator(self):
         self.assertEqual(app.strip_sql_terminator("DELETE FROM t;\n/\n"), "DELETE FROM t")
-        self.assertEqual(app.strip_sql_terminator("BEGIN\n  NULL;\nEND;\n/"), "BEGIN\n  NULL;\nEND;")
-        self.assertEqual(app.strip_sql_terminator("SELECT 4 / 2 FROM dual"), "SELECT 4 / 2 FROM dual")
-        self.assertEqual(app.strip_sql_terminator("UPDATE t SET a = 1 /* x */"),
-                         "UPDATE t SET a = 1 /* x */")
+        self.assertEqual(
+            app.strip_sql_terminator("BEGIN\n  NULL;\nEND;\n/"), "BEGIN\n  NULL;\nEND;"
+        )
+        self.assertEqual(
+            app.strip_sql_terminator("SELECT 4 / 2 FROM dual"), "SELECT 4 / 2 FROM dual"
+        )
+        self.assertEqual(
+            app.strip_sql_terminator("UPDATE t SET a = 1 /* x */"), "UPDATE t SET a = 1 /* x */"
+        )
 
     def test_classify_statement(self):
-        self.assertEqual(app._classify_sql_statement("SELECT 4 / 2 FROM dual")[1], SqlRisk.READ_ONLY)
+        self.assertEqual(
+            app._classify_sql_statement("SELECT 4 / 2 FROM dual")[1], SqlRisk.READ_ONLY
+        )
         self.assertEqual(app._classify_sql_statement("DELETE FROM t")[1], SqlRisk.DATA_CHANGE)
         self.assertEqual(app._classify_sql_statement("BEGIN NULL; END;")[1], SqlRisk.UNKNOWN)
 
@@ -230,7 +238,9 @@ class PrepareRunSqlSlashTests(unittest.TestCase):
         return result, mb
 
     def test_slash_separated_blocked(self):
-        result, mb = self._prepare([{"name": "J", "query": "SELECT 1 FROM dual\n/\nDELETE FROM t\n/"}])
+        result, mb = self._prepare(
+            [{"name": "J", "query": "SELECT 1 FROM dual\n/\nDELETE FROM t\n/"}]
+        )
         self.assertIsNone(result)
         mb.showerror.assert_called_once()
         self.assertIn("more than one", mb.showerror.call_args[0][1])
@@ -255,10 +265,13 @@ class ExportSkipsMultiStatementTests(unittest.TestCase):
         tree = ast.parse(src)
         found = False
         for node in ast.walk(tree):
-            if (isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute)
-                    and node.left.attr == "statement_count"
-                    and isinstance(node.ops[0], ast.Gt)
-                    and getattr(node.comparators[0], "value", None) == 1):
+            if (
+                isinstance(node, ast.Compare)
+                and isinstance(node.left, ast.Attribute)
+                and node.left.attr == "statement_count"
+                and isinstance(node.ops[0], ast.Gt)
+                and getattr(node.comparators[0], "value", None) == 1
+            ):
                 found = True
         self.assertTrue(found, "export must skip SQL with statement_count > 1")
         self.assertIn("ALLOW_MULTI_STATEMENT_SQL", src)

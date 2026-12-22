@@ -84,8 +84,9 @@ class TemplateEdge(unittest.TestCase):
             orig = json.dumps({"a": {"query": "x"}}).encode()
             _raw(p, orig)
             g = _gui(d)
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app.os, "replace", side_effect=PermissionError("locked")):
+            with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                app.os, "replace", side_effect=PermissionError("locked")
+            ):
                 self.assertFalse(g._store_query_template("n", "select 1"))
                 mb.showerror.assert_called_once()
                 mb.showinfo.assert_not_called()
@@ -144,7 +145,9 @@ class ExportTests(unittest.TestCase):
             g = _gui(d)
             g.saved_profiles = {"p": {"db_password": "secret", "host": "h"}}
             g.results_text = mock.MagicMock()
-            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(app, "messagebox") as mb:
+            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(
+                app, "messagebox"
+            ) as mb:
                 fd.asksaveasfilename.return_value = out
                 mb.askyesnocancel.return_value = False
                 g.export_profiles_dialog()
@@ -162,8 +165,9 @@ class ExportTests(unittest.TestCase):
             g = _gui(d)
             g.saved_profiles = {"p": {"host": "h"}}
             g.results_text = mock.MagicMock()
-            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app.os, "replace", side_effect=PermissionError("locked")):
+            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(
+                app, "messagebox"
+            ) as mb, mock.patch.object(app.os, "replace", side_effect=PermissionError("locked")):
                 fd.asksaveasfilename.return_value = out
                 mb.askyesnocancel.return_value = True
                 g.export_profiles_dialog()
@@ -177,7 +181,9 @@ class ExportTests(unittest.TestCase):
             g = _gui(d)
             g.results_text = mock.MagicMock()
             groups = [{"name": "G", "created": None, "scripts": []}]
-            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(app, "messagebox") as mb:
+            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(
+                app, "messagebox"
+            ) as mb:
                 fd.asksaveasfilename.return_value = out
                 path = g.export_script_groups(None, groups, "prof")
                 mb.showinfo.assert_called_once()
@@ -192,8 +198,9 @@ class ExportTests(unittest.TestCase):
             g = _gui(d)
             g.results_text = mock.MagicMock()
             groups = [{"name": "G", "created": None, "scripts": []}]
-            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(app.os, "replace", side_effect=PermissionError("locked")):
+            with mock.patch.object(app, "filedialog") as fd, mock.patch.object(
+                app, "messagebox"
+            ) as mb, mock.patch.object(app.os, "replace", side_effect=PermissionError("locked")):
                 fd.asksaveasfilename.return_value = out
                 self.assertIsNone(g.export_script_groups(None, groups, "prof"))
                 mb.showerror.assert_called_once()

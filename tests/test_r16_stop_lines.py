@@ -172,8 +172,15 @@ def run_log_stop_count(stub: GUI) -> int:
     return sum(chunk.count("Stop requested") for chunk in stub.run_log)
 
 
-def job_block(name: str, status: str, *, rows: int = 0, cols: int = 0,
-              error: Optional[str] = None, qt: str = "1.25") -> str:
+def job_block(
+    name: str,
+    status: str,
+    *,
+    rows: int = 0,
+    cols: int = 0,
+    error: Optional[str] = None,
+    qt: str = "1.25",
+) -> str:
     body = (
         f"Job Name    : {name}\n"
         f"Query Time  : {qt} sec\n"
@@ -187,11 +194,7 @@ def job_block(name: str, status: str, *, rows: int = 0, cols: int = 0,
 
 
 def total_block(total: int, ok: int, fail: int) -> str:
-    return (
-        f"\n{SEP57}\n"
-        f"Total   : {total}\nSuccess : {ok}\nFail    : {fail}\n"
-        f"{SEP57}\n"
-    )
+    return f"\n{SEP57}\n" f"Total   : {total}\nSuccess : {ok}\nFail    : {fail}\n" f"{SEP57}\n"
 
 
 class _Base(unittest.TestCase):
@@ -226,10 +229,12 @@ class _Base(unittest.TestCase):
         stub.stop_running_queries()
         stub._active_db_connections = {}
 
-    def job_error_run(self, stub: GUI, name: str = "J", stops: int = 1,
-                      conn_first: bool = True) -> None:
+    def job_error_run(
+        self, stub: GUI, name: str = "J", stops: int = 1, conn_first: bool = True
+    ) -> None:
         stub.read_sql_dataframe = mock.Mock(
-            side_effect=RuntimeError("ORA-01013: user requested cancel"))
+            side_effect=RuntimeError("ORA-01013: user requested cancel")
+        )
         threads = self.start_job(stub, {"name": name, "query": "SELECT 1", "profile": "P1"})
         for i in range(stops):
             self.press_stop(stub, _CancelConn() if (conn_first and i == 0) else None)
@@ -249,7 +254,8 @@ class _Base(unittest.TestCase):
     # ---------------- Tables (list_tables)
     def start_tables(self, stub: GUI) -> _ThreadCapture:
         stub._create_list_tables_loading_dialog = mock.Mock(
-            return_value=mock.MagicMock(name="tables_dialog"))
+            return_value=mock.MagicMock(name="tables_dialog")
+        )
         threads = _ThreadCapture()
         with mock.patch.object(app.threading, "Thread", side_effect=threads):
             stub.list_tables()
@@ -257,8 +263,14 @@ class _Base(unittest.TestCase):
         self.assertEqual(stub.inspect_btn.text, "⏳ Loading...")
         return threads
 
-    def finish_tables(self, stub: GUI, threads: _ThreadCapture, *,
-                      tables=("t1",), error: Optional[Exception] = None) -> None:
+    def finish_tables(
+        self,
+        stub: GUI,
+        threads: _ThreadCapture,
+        *,
+        tables=("t1",),
+        error: Optional[Exception] = None,
+    ) -> None:
         inspector = mock.Mock(name="inspector")
         if error is not None:
             inspector.get_schema_names.side_effect = error
@@ -318,7 +330,8 @@ class SingleJobStopTests(_Base):
         stub = make_stub()
         stub._execute_modification = mock.Mock(return_value=5)
         threads = self.start_job(
-            stub, {"name": "J", "query": "UPDATE t SET a = 1", "profile": "P1"})
+            stub, {"name": "J", "query": "UPDATE t SET a = 1", "profile": "P1"}
+        )
         self.press_stop(stub)
         self.finish_job(stub, threads)
         self.assertEqual(
@@ -342,8 +355,11 @@ class SingleJobStopTests(_Base):
         self.press_stop(stub, _CancelConn())
         self.press_stop(stub)
         self.finish_job(stub, threads)
-        self.assertTrue(logs(stub).startswith(
-            STOP_CANCELLED + STOP_CANCELLED + STOP_NO_CANCEL + SEP57 + "\nJob Name"))
+        self.assertTrue(
+            logs(stub).startswith(
+                STOP_CANCELLED + STOP_CANCELLED + STOP_NO_CANCEL + SEP57 + "\nJob Name"
+            )
+        )
         self.assertEqual(logs(stub).count("Stop requested"), 3)
 
     def test_ac7_run_log_once_per_press(self):
@@ -363,8 +379,9 @@ class SingleJobStopTests(_Base):
         threads = self.start_job(stub, {"name": "J", "query": "SELECT 1", "profile": "P1"})
         self.assertEqual(stub._start_job_result_report.call_args_list, [mock.call()])
         self.finish_job(stub, threads)
-        self.assertEqual(stub._start_job_result_report.call_args_list[-1],
-                         mock.call(keep_stop_lines=True))
+        self.assertEqual(
+            stub._start_job_result_report.call_args_list[-1], mock.call(keep_stop_lines=True)
+        )
 
 
 # =================================================================== AC-3
@@ -380,8 +397,11 @@ class SqlEditorStopTests(_Base):
         dialog = self.start_sql(stub)
         self.press_stop(stub)
         stub.on_query_success(pd.DataFrame({"a": [1, 2]}), "SELECT 1", dialog)
-        self._check(stub, "✅ Query executed successfully!\n📊 Total Rows: 2\n"
-                          "📋 Total Columns: 1\n\nOpening results in new window...\n")
+        self._check(
+            stub,
+            "✅ Query executed successfully!\n📊 Total Rows: 2\n"
+            "📋 Total Columns: 1\n\nOpening results in new window...\n",
+        )
 
     def test_modification_success(self):
         stub = make_stub()
@@ -389,8 +409,10 @@ class SqlEditorStopTests(_Base):
         dialog = self.start_sql(stub, sql)
         self.press_stop(stub, _CancelConn())
         stub.on_modification_success(3, sql, dialog)
-        body = (f"{SEP150}\n✅ ✏️ UPDATE Statement Executed Successfully!\n{SEP150}\n\n"
-                f"📊 Rows Affected: 3\n\nSQL Statement:\n{sql}\n\n{'─' * 150}\n")
+        body = (
+            f"{SEP150}\n✅ ✏️ UPDATE Statement Executed Successfully!\n{SEP150}\n\n"
+            f"📊 Rows Affected: 3\n\nSQL Statement:\n{sql}\n\n{'─' * 150}\n"
+        )
         self.assertEqual(logs(stub), STOP_CANCELLED + body)
         self.assertEqual(run_log_stop_count(stub), 1)
 
@@ -399,7 +421,9 @@ class SqlEditorStopTests(_Base):
         dialog = self.start_sql(stub)
         self.press_stop(stub)
         stub.on_query_error("ORA-01013: user requested cancel", dialog)
-        self._check(stub, f"❌ QUERY ERROR\n{SEP150}\n\nError: ORA-01013: user requested cancel\n\n")
+        self._check(
+            stub, f"❌ QUERY ERROR\n{SEP150}\n\nError: ORA-01013: user requested cancel\n\n"
+        )
 
     def test_enhanced_dialog_closed_replays_once(self):
         for closed in ("zero", "tclerror"):
@@ -411,11 +435,16 @@ class SqlEditorStopTests(_Base):
                 else:
                     dialog.winfo_exists.side_effect = tk.TclError("gone")
                 self.press_stop(stub)
-                details = {"type": "DatabaseError", "message": "ORA-01013: user requested cancel",
-                           "traceback": "tb"}
+                details = {
+                    "type": "DatabaseError",
+                    "message": "ORA-01013: user requested cancel",
+                    "traceback": "tb",
+                }
                 stub.on_query_error_enhanced(details, dialog)
-                self._check(stub, f"❌ QUERY ERROR\n{SEP150}\n\n"
-                                  "Error: ORA-01013: user requested cancel\n\n")
+                self._check(
+                    stub,
+                    f"❌ QUERY ERROR\n{SEP150}\n\n" "Error: ORA-01013: user requested cancel\n\n",
+                )
 
     def test_enhanced_dialog_open(self):
         stub = make_stub()
@@ -426,8 +455,10 @@ class SqlEditorStopTests(_Base):
         details = {"type": "DatabaseError", "message": "boom", "traceback": "tb"}
         with mock.patch.object(app.tk, "Button"):
             stub.on_query_error_enhanced(details, dialog)
-        self._check(stub, f"❌ QUERY ERROR\n{SEP150}\n\n"
-                          "Error Type: DatabaseError\nError Message: boom\n\n")
+        self._check(
+            stub,
+            f"❌ QUERY ERROR\n{SEP150}\n\n" "Error Type: DatabaseError\nError Message: boom\n\n",
+        )
 
     def test_enhanced_dialog_open_debug_mode(self):
         stub = make_stub()
@@ -468,7 +499,8 @@ class TablesStopTests(_Base):
         self.finish_tables(stub, threads, error=RuntimeError("ORA-01013: user requested cancel"))
         self.assertEqual(
             logs(stub),
-            "Fetching database schema information...\n\n" + STOP_NO_CANCEL
+            "Fetching database schema information...\n\n"
+            + STOP_NO_CANCEL
             + "❌ Error: ORA-01013: user requested cancel\n\n",
         )
         self.assertEqual(logs(stub).count("Stop requested"), 1)
@@ -481,7 +513,8 @@ class TablesStopTests(_Base):
         self.finish_tables(stub, threads, tables=())
         self.assertEqual(
             logs(stub),
-            "Fetching database schema information...\n\n" + STOP_NO_CANCEL
+            "Fetching database schema information...\n\n"
+            + STOP_NO_CANCEL
             + "⚠️ No tables found in database\n\n",
         )
         self.assertEqual(run_log_stop_count(stub), 1)
@@ -505,8 +538,9 @@ class NoStopUnchangedTests(_Base):
         stub.read_sql_dataframe = mock.Mock(side_effect=RuntimeError("ORA-00942: no table"))
         threads = self.start_job(stub, {"name": "J", "query": "SELECT 1", "profile": "P1"})
         self.finish_job(stub, threads)
-        self.assertEqual(logs(stub), job_block("J", "Fail", error="ORA-00942: no table")
-                         + total_block(1, 0, 1))
+        self.assertEqual(
+            logs(stub), job_block("J", "Fail", error="ORA-00942: no table") + total_block(1, 0, 1)
+        )
         stub = make_stub()
         stub._execute_modification = mock.Mock(return_value=1234)
         threads = self.start_job(stub, {"name": "J2", "query": "DELETE FROM t", "profile": "P1"})
@@ -515,14 +549,20 @@ class NoStopUnchangedTests(_Base):
 
     def test_sql_paths(self):
         cases = {
-            "select": (lambda s, d: s.on_query_success(pd.DataFrame({"a": [1]}), "SELECT 1", d),
-                       "✅ Query executed successfully!\n📊 Total Rows: 1\n📋 Total Columns: 1\n\n"
-                       "Opening results in new window...\n"),
-            "dml": (lambda s, d: s.on_modification_success(1000, "DELETE FROM t", d),
-                    f"{SEP150}\n✅ 🗑️ DELETE Statement Executed Successfully!\n{SEP150}\n\n"
-                    f"📊 Rows Affected: 1,000\n\nSQL Statement:\nDELETE FROM t\n\n{'─' * 150}\n"),
-            "error": (lambda s, d: s.on_query_error("bad", d),
-                      f"❌ QUERY ERROR\n{SEP150}\n\nError: bad\n\n"),
+            "select": (
+                lambda s, d: s.on_query_success(pd.DataFrame({"a": [1]}), "SELECT 1", d),
+                "✅ Query executed successfully!\n📊 Total Rows: 1\n📋 Total Columns: 1\n\n"
+                "Opening results in new window...\n",
+            ),
+            "dml": (
+                lambda s, d: s.on_modification_success(1000, "DELETE FROM t", d),
+                f"{SEP150}\n✅ 🗑️ DELETE Statement Executed Successfully!\n{SEP150}\n\n"
+                f"📊 Rows Affected: 1,000\n\nSQL Statement:\nDELETE FROM t\n\n{'─' * 150}\n",
+            ),
+            "error": (
+                lambda s, d: s.on_query_error("bad", d),
+                f"❌ QUERY ERROR\n{SEP150}\n\nError: bad\n\n",
+            ),
         }
         for name, (finish, expected) in cases.items():
             with self.subTest(path=name):
@@ -539,10 +579,14 @@ class NoStopUnchangedTests(_Base):
                 dialog.winfo_exists.return_value = 1 if is_open else 0
                 dialog.button_frame.winfo_children.return_value = []
                 with mock.patch.object(app.tk, "Button"):
-                    stub.on_query_error_enhanced({"type": "T", "message": "M", "traceback": ""},
-                                                 dialog)
-                expected = (f"❌ QUERY ERROR\n{SEP150}\n\nError Type: T\nError Message: M\n\n"
-                            if is_open else f"❌ QUERY ERROR\n{SEP150}\n\nError: M\n\n")
+                    stub.on_query_error_enhanced(
+                        {"type": "T", "message": "M", "traceback": ""}, dialog
+                    )
+                expected = (
+                    f"❌ QUERY ERROR\n{SEP150}\n\nError Type: T\nError Message: M\n\n"
+                    if is_open
+                    else f"❌ QUERY ERROR\n{SEP150}\n\nError: M\n\n"
+                )
                 self.assertEqual(logs(stub), expected)
 
     def test_tables_paths(self):
@@ -551,8 +595,9 @@ class NoStopUnchangedTests(_Base):
         self.assertEqual(logs(stub), TABLES_OK)
         stub = make_stub()
         self.finish_tables(stub, self.start_tables(stub), error=RuntimeError("boom"))
-        self.assertEqual(logs(stub),
-                         "Fetching database schema information...\n\n❌ Error: boom\n\n")
+        self.assertEqual(
+            logs(stub), "Fetching database schema information...\n\n❌ Error: boom\n\n"
+        )
 
     def test_no_stop_no_extra_insert_calls(self):
         """Replay writes nothing when there was no Stop (only the delete)."""
@@ -581,8 +626,9 @@ class PreviousRunStopNotCarriedTests(_Base):
         self.assertEqual(logs(stub), "⏳ Running: B ...\n")  # start does not replay
         self.assertEqual(stub._stop_lines, [])
         self.finish_job(stub, threads)
-        self.assertEqual(logs(stub), job_block("B", "Success", rows=1, cols=1)
-                         + total_block(1, 1, 0))
+        self.assertEqual(
+            logs(stub), job_block("B", "Success", rows=1, cols=1) + total_block(1, 1, 0)
+        )
 
     def test_b_execute_query(self):
         stub = self._job_a_stopped()
@@ -704,8 +750,9 @@ class BatchUnchangedTests(_Base):
         with tempfile.TemporaryDirectory() as folder:
             out = os.path.join(folder, "out.xlsx")
             threads = _ThreadCapture()
-            with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                    mock.patch.object(app, "filedialog") as fd:
+            with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+                app, "filedialog"
+            ) as fd:
                 fd.asksaveasfilename.return_value = out
                 stub.export_jobs_to_excel(jobs_override=jobs)
             threads.run()
@@ -727,8 +774,9 @@ class HelperAndStubSafetyTests(_Base):
         self.assertIn("self._stop_lines", src)
         self.assertIn("self._install_run_log_hook()", src)
         self.assertNotIn("_insert_and_log", src)  # wrapper moved to the method
-        self.assertLess(src.index("self._init_run_log()"),
-                        src.index("self._install_run_log_hook()"))
+        self.assertLess(
+            src.index("self._init_run_log()"), src.index("self._install_run_log_hook()")
+        )
 
     def test_hook_keeps_raw_insert_and_logs_strings_only(self):
         stub = make_stub()

@@ -51,8 +51,10 @@ class ScriptGroupsNoSilentLossTests(unittest.TestCase):
     def test_malformed_group_entry_keeps_copy_of_original(self):
         with tempfile.TemporaryDirectory() as d:
             stub, path = _groups_stub(d)
-            original = {"version": 1, "groups": [
-                {"name": "ok", "scripts": []}, "bad-entry", {"scripts": []}]}
+            original = {
+                "version": 1,
+                "groups": [{"name": "ok", "scripts": []}, "bad-entry", {"scripts": []}],
+            }
             _write(path, original)
             with mock.patch.object(app, "messagebox") as mb:
                 groups = stub.load_script_groups()
@@ -84,8 +86,9 @@ class ScriptGroupsNoSilentLossTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             stub, path = _groups_stub(d)
             _write(path, {"groups": {"a": 1}})
-            with mock.patch.object(app, "messagebox"), \
-                    mock.patch.object(app, "preserve_unreadable_file", return_value=None):
+            with mock.patch.object(app, "messagebox"), mock.patch.object(
+                app, "preserve_unreadable_file", return_value=None
+            ):
                 stub.load_script_groups()
             self.assertIs(stub._script_groups_save_blocked, True)
 
@@ -128,8 +131,9 @@ class LastUsedProfileMalformedTests(unittest.TestCase):
             _write(src, {"profiles": {"p": {"db_type": "oracle"}, "last_used_profile": "p"}})
             stub._block_if_busy = lambda *_a, **_k: False
             stub._show_import_preview_dialog = mock.Mock()
-            with mock.patch.object(app.filedialog, "askopenfilename", return_value=src), \
-                    mock.patch.object(app, "messagebox") as mb:
+            with mock.patch.object(
+                app.filedialog, "askopenfilename", return_value=src
+            ), mock.patch.object(app, "messagebox") as mb:
                 stub.import_profiles_dialog()
             mb.showerror.assert_not_called()
             shown = stub._show_import_preview_dialog.call_args[0][0]
@@ -217,6 +221,7 @@ class ActiveProfileClearedTests(unittest.TestCase):
 
     def test_import_source_clears_active_before_refresh(self):
         import inspect
+
         src = inspect.getsource(GUI._show_import_preview_dialog)
         marker = "self._active_profile = None"
         self.assertIn(marker, src)

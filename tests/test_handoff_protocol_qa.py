@@ -40,11 +40,15 @@ def raw(data, **dump_kw):
 
 def groups():
     return [
-        {"profile": "P1", "name": "Daily", "scripts": [
-            {"name": "Check A", "query": "SELECT 1"},
-            {"name": "check a", "query": "SELECT 2"},
-            {"name": "Check B", "query": "SELECT 3"},
-        ]},
+        {
+            "profile": "P1",
+            "name": "Daily",
+            "scripts": [
+                {"name": "Check A", "query": "SELECT 1"},
+                {"name": "check a", "query": "SELECT 2"},
+                {"name": "Check B", "query": "SELECT 3"},
+            ],
+        },
         {"profile": "P2", "name": "Only P2", "scripts": [{"name": "X", "query": "SELECT 4"}]},
         {"profile": "P2", "name": "Daily", "scripts": [{"name": "Check A", "query": "SELECT 5"}]},
         {"profile": "P1", "name": "daily", "scripts": [{"name": "Check A", "query": "SELECT 6"}]},
@@ -64,14 +68,36 @@ class ParseExtraTests(unittest.TestCase):
 
     # ---- forbidden / unknown fields (AC-13, AC-20)
     def test_forbidden_field_variants_rejected(self):
-        variants = ["Run", "RUN", "SQL", "Sql", " sql", "sql ", "\tsql", "run\n",
-                    "Query", "PASSWORD", "Auto_Run", "auto-run", "execute ",
-                    "sql_text", "statement", "command", "cmd", "connection_string ",
-                    "", " ", "request_id ", " version", "Profile_Name"]
+        variants = [
+            "Run",
+            "RUN",
+            "SQL",
+            "Sql",
+            " sql",
+            "sql ",
+            "\tsql",
+            "run\n",
+            "Query",
+            "PASSWORD",
+            "Auto_Run",
+            "auto-run",
+            "execute ",
+            "sql_text",
+            "statement",
+            "command",
+            "cmd",
+            "connection_string ",
+            "",
+            " ",
+            "request_id ",
+            " version",
+            "Profile_Name",
+        ]
         for key in variants:
             with self.subTest(key=repr(key)):
-                self.assert_invalid(raw(body(**{key: "SELECT 1"})),
-                                    {"forbidden_field", "unknown_field"})
+                self.assert_invalid(
+                    raw(body(**{key: "SELECT 1"})), {"forbidden_field", "unknown_field"}
+                )
 
     def test_forbidden_exact_names_use_forbidden_reason(self):
         for key in sorted(hp.FORBIDDEN_FIELDS):
@@ -84,13 +110,20 @@ class ParseExtraTests(unittest.TestCase):
                 self.assert_invalid(raw(body(run=value)), {"forbidden_field"})
 
     def test_nested_run_inside_name_is_not_accepted(self):
-        self.assert_invalid(raw(body(script_name={"name": "Check A", "run": True})),
-                            {"bad_name"})
+        self.assert_invalid(raw(body(script_name={"name": "Check A", "run": True})), {"bad_name"})
 
     # ---- top level / version
     def test_non_object_top_level(self):
-        for payload in (b"[]", b'["version", 1]', b'"text"', b"1", b"1.5", b"true",
-                        b"null", raw([body()])):
+        for payload in (
+            b"[]",
+            b'["version", 1]',
+            b'"text"',
+            b"1",
+            b"1.5",
+            b"true",
+            b"null",
+            raw([body()]),
+        ):
             with self.subTest(payload=payload[:20]):
                 self.assert_invalid(payload, {"not_object"})
 
@@ -100,8 +133,10 @@ class ParseExtraTests(unittest.TestCase):
                 self.assert_invalid(raw(body(version=version)), {"bad_version"})
 
     def test_huge_int_version_is_invalid_not_crash(self):
-        payload = b'{"version": ' + b"9" * 5000 + b', "request_id": "r", ' \
+        payload = (
+            b'{"version": ' + b"9" * 5000 + b', "request_id": "r", '
             b'"profile_name": "P1", "group_name": "G", "script_name": "S"}'
+        )
         self.assert_invalid(payload)
 
     def test_empty_and_whitespace_payload(self):
@@ -119,18 +154,23 @@ class ParseExtraTests(unittest.TestCase):
         self.assert_invalid(b"\xef\xbb\xbf" + raw(body()), {"bad_json"})
 
     def test_non_utf8_bytes(self):
-        self.assert_invalid(json.dumps(body(group_name="กลุ่ม"), ensure_ascii=False)
-                            .encode("cp874"), {"bad_json"})
+        self.assert_invalid(
+            json.dumps(body(group_name="กลุ่ม"), ensure_ascii=False).encode("cp874"), {"bad_json"}
+        )
         self.assert_invalid(json.dumps(body()).encode("utf-16"), {"bad_json"})
 
     def test_unicode_names_accepted_exactly(self):
-        names = {"profile_name": "โปรไฟล์ 1", "group_name": "กลุ่ม 日次 ✓",
-                 "script_name": "スクリプト 😀"}
+        names = {
+            "profile_name": "โปรไฟล์ 1",
+            "group_name": "กลุ่ม 日次 ✓",
+            "script_name": "スクリプト 😀",
+        }
         for ensure_ascii in (True, False):
             with self.subTest(ensure_ascii=ensure_ascii):
                 req = hp.parse_handoff_request(raw(body(**names), ensure_ascii=ensure_ascii))
-                self.assertEqual((req.profile_name, req.group_name, req.script_name),
-                                 tuple(names.values()))
+                self.assertEqual(
+                    (req.profile_name, req.group_name, req.script_name), tuple(names.values())
+                )
 
     def test_infinity_and_nan_rejected(self):
         for token in (b"NaN", b"Infinity", b"-Infinity"):
@@ -142,11 +182,11 @@ class ParseExtraTests(unittest.TestCase):
     def test_name_256_ok_257_rejected_in_chars(self):
         for ch in ("a", "ก", "😀"):  # 1-, 3- and 4-byte UTF-8
             with self.subTest(ch=ch):
-                req = hp.parse_handoff_request(raw(body(group_name=ch * 256),
-                                                   ensure_ascii=False))
+                req = hp.parse_handoff_request(raw(body(group_name=ch * 256), ensure_ascii=False))
                 self.assertEqual(len(req.group_name), 256)
-                self.assert_invalid(raw(body(group_name=ch * 257), ensure_ascii=False),
-                                    {"bad_name"})
+                self.assert_invalid(
+                    raw(body(group_name=ch * 257), ensure_ascii=False), {"bad_name"}
+                )
 
     def test_every_name_field_has_limit(self):
         for field in hp.NAME_FIELDS:
@@ -171,8 +211,7 @@ class ParseExtraTests(unittest.TestCase):
                 self.assert_invalid(raw(body(request_id=rid)), {"bad_request_id"})
 
     def test_names_with_control_or_blank(self):
-        for name in ("", " ", "　", "a\x00b", "a\nb", "a\tb", "a\x7fb", 5, None,
-                     ["x"]):
+        for name in ("", " ", "　", "a\x00b", "a\nb", "a\tb", "a\x7fb", 5, None, ["x"]):
             with self.subTest(name=repr(name)):
                 self.assert_invalid(raw(body(script_name=name)), {"bad_name"})
 
@@ -206,8 +245,16 @@ class ParseExtraTests(unittest.TestCase):
 class AckExtraTests(unittest.TestCase):
 
     def test_ack_never_echoes_unsafe_ids(self):
-        for rid in (f"{MARK} x", f'{MARK}","status":"ok', "a" * 65, "", 123, b"req-1",
-                    "req-1\n", "รหัส"):
+        for rid in (
+            f"{MARK} x",
+            f'{MARK}","status":"ok',
+            "a" * 65,
+            "",
+            123,
+            b"req-1",
+            "req-1\n",
+            "รหัส",
+        ):
             with self.subTest(rid=rid):
                 ack = hp.encode_ack(rid, hp.HandoffStatus.NOT_FOUND)
                 self.assertEqual(json.loads(ack), {"request_id": None, "status": "not_found"})
@@ -226,8 +273,9 @@ class AckExtraTests(unittest.TestCase):
 
 class ResolveExtraTests(unittest.TestCase):
 
-    def resolve(self, data, profile="P1", group="Daily", script="Check A", current="P1",
-                known=("P1", "P2")):
+    def resolve(
+        self, data, profile="P1", group="Daily", script="Check A", current="P1", known=("P1", "P2")
+    ):
         return hp.resolve_handoff_target(data, profile, group, script, known, current)
 
     def assert_unchanged_after(self, exc_type, **kw):
@@ -242,14 +290,18 @@ class ResolveExtraTests(unittest.TestCase):
         # Round 23: a target in another (known) Profile resolves with switch_profile
         data = groups()
         before = copy.deepcopy(data)
-        target = self.resolve(data, profile="P2", group="Only P2", script="X",
-                              current="P1")
+        target = self.resolve(data, profile="P2", group="Only P2", script="X", current="P1")
         self.assertEqual(target, hp.ResolvedTarget("P2", "Only P2", 0, True))
         self.assertEqual(data, before)
         # profile_mismatch is now only for a Profile the Connector does not know
-        err = self.assert_unchanged_after(hp.HandoffProfileMismatch, profile="P2",
-                                          group="Only P2", script="X", current="P1",
-                                          known=("P1",))
+        err = self.assert_unchanged_after(
+            hp.HandoffProfileMismatch,
+            profile="P2",
+            group="Only P2",
+            script="X",
+            current="P1",
+            known=("P1",),
+        )
         self.assertEqual(err.reason, "profile_unknown")
         self.assertIs(err.status, hp.HandoffStatus.PROFILE_MISMATCH)
 
@@ -257,8 +309,7 @@ class ResolveExtraTests(unittest.TestCase):
         # exact match against known Profiles: no case/space guessing
         for profile in ("p1", "P1 ", " P1"):
             with self.subTest(profile=repr(profile)):
-                err = self.assert_unchanged_after(hp.HandoffProfileMismatch,
-                                                  profile=profile)
+                err = self.assert_unchanged_after(hp.HandoffProfileMismatch, profile=profile)
                 self.assertEqual(err.reason, "profile_unknown")
 
     def test_current_profile_empty_is_mismatch(self):
@@ -290,10 +341,19 @@ class ResolveExtraTests(unittest.TestCase):
             self.resolve(data, group="G", script=nfd)
 
     def test_thai_names_resolve(self):
-        data = [{"profile": "โปรไฟล์", "name": "กลุ่ม", "scripts": [
-            {"name": "อื่น", "query": "SELECT 0"}, {"name": "สคริปต์", "query": "SELECT 1"}]}]
-        target = hp.resolve_handoff_target(data, "โปรไฟล์", "กลุ่ม", "สคริปต์",
-                                           ("โปรไฟล์",), "โปรไฟล์")
+        data = [
+            {
+                "profile": "โปรไฟล์",
+                "name": "กลุ่ม",
+                "scripts": [
+                    {"name": "อื่น", "query": "SELECT 0"},
+                    {"name": "สคริปต์", "query": "SELECT 1"},
+                ],
+            }
+        ]
+        target = hp.resolve_handoff_target(
+            data, "โปรไฟล์", "กลุ่ม", "สคริปต์", ("โปรไฟล์",), "โปรไฟล์"
+        )
         self.assertEqual(target, hp.ResolvedTarget("โปรไฟล์", "กลุ่ม", 1, False))
 
     def test_same_group_in_other_profile_is_not_ambiguous(self):  # AC-7
@@ -304,8 +364,11 @@ class ResolveExtraTests(unittest.TestCase):
             (hp.HandoffNotFound, {"group": "Nope"}, "group_not_found"),
             (hp.HandoffNotFound, {"script": "Nope"}, "script_not_found"),
             (hp.HandoffProfileMismatch, {"profile": "P3", "current": "P1"}, "profile_unknown"),
-            (hp.HandoffNotFound, {"profile": "P2", "current": "P1", "group": "Nope"},
-             "group_not_found"),
+            (
+                hp.HandoffNotFound,
+                {"profile": "P2", "current": "P1", "group": "Nope"},
+                "group_not_found",
+            ),
             (hp.HandoffInvalid, {"script": ""}, "bad_name"),
             (hp.HandoffInvalid, {"script": "x" * 257}, "bad_name"),
         )
@@ -324,8 +387,7 @@ class ResolveExtraTests(unittest.TestCase):
         self.assertEqual(data, before)
 
     def test_resolve_error_text_never_echoes_names(self):
-        for kw in ({"group": MARK}, {"script": MARK}, {"profile": MARK},
-                   {"script": MARK + "\x00"}):
+        for kw in ({"group": MARK}, {"script": MARK}, {"profile": MARK}, {"script": MARK + "\x00"}):
             with self.subTest(kw=kw):
                 with self.assertRaises(hp.HandoffError) as ctx:
                     self.resolve(groups(), **kw)
@@ -336,14 +398,17 @@ class ResolveExtraTests(unittest.TestCase):
     def test_parse_then_resolve_rejects_other_profile_target(self):  # AC-9 flow
         # Round 23 (D23-6): another known Profile -> resolved + switch_profile;
         # a Profile unknown to the Connector -> profile_mismatch
-        req = hp.parse_handoff_request(raw(body(profile_name="P2", group_name="Only P2",
-                                                script_name="X")))
-        target = hp.resolve_handoff_target(groups(), req.profile_name, req.group_name,
-                                           req.script_name, ("P1", "P2"), "P1")
+        req = hp.parse_handoff_request(
+            raw(body(profile_name="P2", group_name="Only P2", script_name="X"))
+        )
+        target = hp.resolve_handoff_target(
+            groups(), req.profile_name, req.group_name, req.script_name, ("P1", "P2"), "P1"
+        )
         self.assertEqual(target, hp.ResolvedTarget("P2", "Only P2", 0, True))
         with self.assertRaises(hp.HandoffProfileMismatch):
-            hp.resolve_handoff_target(groups(), req.profile_name, req.group_name,
-                                      req.script_name, ("P1",), "P1")
+            hp.resolve_handoff_target(
+                groups(), req.profile_name, req.group_name, req.script_name, ("P1",), "P1"
+            )
 
 
 if __name__ == "__main__":

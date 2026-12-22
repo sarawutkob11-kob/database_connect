@@ -3,6 +3,7 @@ handoff log instead of print, not_found-after-switch note, switched helper,
 close-pending note, host:port cleaning, stop()/design.md invariants.
 
 Fake data only; temp dirs; no database, no real files, no external calls."""
+
 import gc
 import logging
 import os
@@ -36,8 +37,9 @@ class DefaultPasswordTests(unittest.TestCase):
         root.withdraw()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        with mock.patch.object(app, "APP_DIR", tmp.name), \
-                mock.patch.object(app, "messagebox", mock.Mock()):
+        with mock.patch.object(app, "APP_DIR", tmp.name), mock.patch.object(
+            app, "messagebox", mock.Mock()
+        ):
             gui = app.DatabaseConnectorGUI(root)
             try:
                 root.update_idletasks()
@@ -65,6 +67,7 @@ class LogSuppressedTests(unittest.TestCase):
     def test_custom_exception_name_used(self):
         class MyFancyError(Exception):
             pass
+
         lines = []
         with mock.patch.object(app, "_suppressed_log_sink", lines.append):
             app.log_suppressed("X", MyFancyError("pw=zzz"))
@@ -73,6 +76,7 @@ class LogSuppressedTests(unittest.TestCase):
     def test_sink_that_raises_never_propagates(self):
         def bad(_line):
             raise RuntimeError("sink broke")
+
         with mock.patch.object(app, "_suppressed_log_sink", bad):
             app.log_suppressed("X", ValueError("v"))  # must not raise
 
@@ -94,6 +98,7 @@ class LogSuppressedTests(unittest.TestCase):
         def worker():
             app.log_suppressed("Thr", OSError("SECRETPW"))
             done.set()
+
         with mock.patch.object(app, "_suppressed_log_sink", sink):
             with self.assertLogs(LOGGER, level="WARNING") as cm:
                 thread = threading.Thread(target=worker)
@@ -105,15 +110,17 @@ class LogSuppressedTests(unittest.TestCase):
 
     def test_main_thread_uses_sink_not_logging(self):
         sink = mock.Mock()
-        with mock.patch.object(app, "_suppressed_log_sink", sink), \
-                mock.patch.object(logging, "getLogger") as get_logger:
+        with mock.patch.object(app, "_suppressed_log_sink", sink), mock.patch.object(
+            logging, "getLogger"
+        ) as get_logger:
             app.log_suppressed("Main", OSError("x"))
         sink.assert_called_once_with("⚠ Main: OSError")
         get_logger.assert_not_called()
 
     def test_logging_failure_never_propagates(self):
-        with mock.patch.object(app, "_suppressed_log_sink", None), \
-                mock.patch.object(logging, "getLogger", side_effect=RuntimeError("no log")):
+        with mock.patch.object(app, "_suppressed_log_sink", None), mock.patch.object(
+            logging, "getLogger", side_effect=RuntimeError("no log")
+        ):
             app.log_suppressed("X", ValueError("v"))
 
     def test_sink_default_is_none(self):
@@ -194,14 +201,20 @@ class DisposeCallSiteTests(_EngineSites):
         stub._replace_engine = mock.Mock()
         stub._block_if_busy = mock.Mock(return_value=False)
         # drive connect_database via its field getters
-        for name, value in (("db_type", "MySQL"), ("db_user", "u"), ("db_password", "p"),
-                            ("db_host", "h"), ("db_port", "1"), ("db_name", "d")):
+        for name, value in (
+            ("db_type", "MySQL"),
+            ("db_user", "u"),
+            ("db_password", "p"),
+            ("db_host", "h"),
+            ("db_port", "1"),
+            ("db_name", "d"),
+        ):
             setattr(stub, name, mock.Mock(get=mock.Mock(return_value=value)))
         bad.connect.side_effect = RuntimeError("connect failed SECRETPW")
         lines = []
-        with mock.patch.object(app, "_suppressed_log_sink", lines.append), \
-                mock.patch.object(app, "create_engine", return_value=bad), \
-                mock.patch.object(app, "messagebox", mock.Mock()):
+        with mock.patch.object(app, "_suppressed_log_sink", lines.append), mock.patch.object(
+            app, "create_engine", return_value=bad
+        ), mock.patch.object(app, "messagebox", mock.Mock()):
             stub.connect_database()
         bad.dispose.assert_called_once()
         stub._replace_engine.assert_called_once_with(None)
@@ -216,8 +229,9 @@ class ExportCleanupSiteTests(te._ExportCase):
     def test_cleanup_failure_logged_export_still_succeeds(self):
         frame = te._frame(["A", "B"], [["x", "y"], ["z", "w"]])
         lines = []
-        with mock.patch.object(app, "_suppressed_log_sink", lines.append), \
-                mock.patch.object(app, "excel_db_value", side_effect=RuntimeError("SECRETPW")):
+        with mock.patch.object(app, "_suppressed_log_sink", lines.append), mock.patch.object(
+            app, "excel_db_value", side_effect=RuntimeError("SECRETPW")
+        ):
             sheet = self.export_preloaded(frame)  # asserts no EXPORT EXCEL FAILED
         cleanup = [l for l in lines if l == "⚠ Export cell cleanup skipped: RuntimeError"]
         self.assertEqual(len(cleanup), 2)  # one per column
@@ -241,10 +255,11 @@ class _Gui(tg.GroupHandoffGuiTests):
     def test_poll_failure_logs_exception_name_only_no_print(self):
         server = mock.Mock(running=True)
         self.gui._handoff_server = server
-        with mock.patch.object(self.gui, "_drain_handoff",
-                               side_effect=ValueError("SECRETPAYLOAD")), \
-                mock.patch.object(self.gui, "_poll_root", return_value=mock.Mock()), \
-                mock.patch("builtins.print") as printed:
+        with mock.patch.object(
+            self.gui, "_drain_handoff", side_effect=ValueError("SECRETPAYLOAD")
+        ), mock.patch.object(self.gui, "_poll_root", return_value=mock.Mock()), mock.patch(
+            "builtins.print"
+        ) as printed:
             self.gui._poll_handoff()
         printed.assert_not_called()
         log = self._log()
@@ -252,9 +267,9 @@ class _Gui(tg.GroupHandoffGuiTests):
         self.assertNotIn("SECRETPAYLOAD", log)
 
     def test_apply_failure_logs_exception_name_only_busy_ack(self):
-        with mock.patch.object(self.gui, "_apply_handoff_request",
-                               side_effect=KeyError("SECRETPAYLOAD FAKE_GRP_1")), \
-                mock.patch("builtins.print") as printed:
+        with mock.patch.object(
+            self.gui, "_apply_handoff_request", side_effect=KeyError("SECRETPAYLOAD FAKE_GRP_1")
+        ), mock.patch("builtins.print") as printed:
             reply = self.send(self.request())
         self.assertEqual(reply["status"], "busy")
         printed.assert_not_called()
@@ -270,6 +285,7 @@ class _Gui(tg.GroupHandoffGuiTests):
         def show():
             real()
             self.gui._script_groups_select = lambda group, index: False
+
         return mock.patch.object(self.gui, "show_script_groups_dialog", side_effect=show)
 
     def test_not_found_after_switch_logs_switched_note(self):
@@ -279,7 +295,9 @@ class _Gui(tg.GroupHandoffGuiTests):
         self.assertEqual(self.gui.profile_combo.get(), P_B)  # it did switch
         line = self.handoff_lines()[0]
         self.assertIn("[req-g] not_found:", line)
-        self.assertIn(app.DatabaseConnectorGUI._HANDOFF_NOT_FOUND_SWITCHED.format(profile=P_B), line)
+        self.assertIn(
+            app.DatabaseConnectorGUI._HANDOFF_NOT_FOUND_SWITCHED.format(profile=P_B), line
+        )
         self.assertIn(f"'{P_B}'", line)
         self.assertNotIn("FAKE_GRP_B", line)
 
@@ -310,9 +328,10 @@ class _Gui(tg.GroupHandoffGuiTests):
             if text == "b.fake.invalid":
                 raise RuntimeError("FAKE_SECRET_DETAIL")
             return real_insert(entry, index, text)
-        with mock.patch.object(app.ttk.Entry, "insert", autospec=True, side_effect=insert), \
-                mock.patch.object(self.gui, "_handoff_restore_profile",
-                                  side_effect=restore_effect):
+
+        with mock.patch.object(
+            app.ttk.Entry, "insert", autospec=True, side_effect=insert
+        ), mock.patch.object(self.gui, "_handoff_restore_profile", side_effect=restore_effect):
             return self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
 
     def test_restore_failed_with_str_timer_logs_close_pending(self):
@@ -321,14 +340,16 @@ class _Gui(tg.GroupHandoffGuiTests):
 
         def restore(previous, snapshot):
             self.assertIsInstance(self.gui._reset_after_id, str)
+
         reply = self._fail_switch_with(restore)
         self.assertEqual(reply["status"], "busy")
         self.assertIs(self.gui.engine, engine)
         self.assertTrue(self.gui._handoff_close_pending)
         self.assertFalse(self.gui._handoff_connection_closed)
         line = self.handoff_lines()[0]
-        self.assertIn(app.DatabaseConnectorGUI._HANDOFF_SWITCH_FAILED_CLOSE_PENDING
-                      .format(profile=P_B), line)
+        self.assertIn(
+            app.DatabaseConnectorGUI._HANDOFF_SWITCH_FAILED_CLOSE_PENDING.format(profile=P_B), line
+        )
         self.assertNotIn("FAKE_SECRET_DETAIL", line)
         self.assertEqual(engine.disposed, 0)  # timer behaviour unchanged (still queued)
 
@@ -337,6 +358,7 @@ class _Gui(tg.GroupHandoffGuiTests):
 
         def restore(previous, snapshot):
             self.gui._reset_after_id = None
+
         self._fail_switch_with(restore)
         self.assertFalse(self.gui._handoff_close_pending)
         line = self.handoff_lines()[0]
@@ -348,6 +370,7 @@ class _Gui(tg.GroupHandoffGuiTests):
 
         def restore(previous, snapshot):
             self.gui._reset_after_id = mock.Mock()
+
         self._fail_switch_with(restore)
         self.assertIs(self.gui._handoff_close_pending, False)
         self.assertNotIn("อาจถูกปิดภายหลัง", self.handoff_lines()[0])
@@ -357,6 +380,7 @@ class _Gui(tg.GroupHandoffGuiTests):
 
         def restore(previous, snapshot):
             self.gui._reset_after_id = "after#999"
+
         self._fail_switch_with(restore)
         self.assertTrue(self.gui._handoff_connection_closed)
         self.assertFalse(self.gui._handoff_close_pending)
@@ -381,6 +405,7 @@ class _Gui(tg.GroupHandoffGuiTests):
             if text == "b.fake.invalid":
                 raise RuntimeError("x")
             return real_insert(entry, index, text)
+
         with mock.patch.object(app.ttk.Entry, "insert", autospec=True, side_effect=insert):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
@@ -407,15 +432,16 @@ class SwitchTookEffectTests(unittest.TestCase):
             (True, "P", "Q", False),
             (True, "Q", "P", False),
             (False, "P", "P", False),
-            (None, "P", "P", False),     # attribute missing
-            (1, "P", "P", False),        # truthy but not `is True`
+            (None, "P", "P", False),  # attribute missing
+            (1, "P", "P", False),  # truthy but not `is True`
             ("yes", "P", "P", False),
-            (True, "P", None, False),    # _active_profile missing
+            (True, "P", None, False),  # _active_profile missing
         ]
         for load_ok, combo, active, expected in cases:
             with self.subTest(load_ok=load_ok, combo=combo, active=active):
-                self.assertIs(self.stub(load_ok, combo, active)
-                              ._handoff_switch_took_effect("P"), expected)
+                self.assertIs(
+                    self.stub(load_ok, combo, active)._handoff_switch_took_effect("P"), expected
+                )
 
     def test_short_circuit_order(self):
         stub = self.stub(False, "P", "P")
@@ -440,8 +466,10 @@ class ConnectionStringHostPortTests(unittest.TestCase):
     def test_host_with_port_and_port_field_postgres_mysql(self):
         for db_type, prefix in (("PostgreSQL", "postgresql+pg8000"), ("MySQL", "mysql+pymysql")):
             with self.subTest(db_type=db_type):
-                self.assertEqual(self.url(db_type, "db.fake.invalid:5432", "6543"),
-                                 f"{prefix}://u:p@db.fake.invalid:6543/d")
+                self.assertEqual(
+                    self.url(db_type, "db.fake.invalid:5432", "6543"),
+                    f"{prefix}://u:p@db.fake.invalid:6543/d",
+                )
 
     def test_host_with_port_and_empty_port_keeps_default_url(self):
         # empty Port field: nothing cut here (host:port is left as typed, as before)
@@ -469,16 +497,22 @@ class ConnectionStringHostPortTests(unittest.TestCase):
                 self.assertIn(host, result)
 
     def test_normal_values_unchanged(self):
-        self.assertEqual(self.url("PostgreSQL", "h.fake.invalid", "5432"),
-                         "postgresql+pg8000://u:p@h.fake.invalid:5432/d")
-        self.assertEqual(self.url("MySQL", "h.fake.invalid", "3306"),
-                         "mysql+pymysql://u:p@h.fake.invalid:3306/d")
-        self.assertEqual(self.url("MySQL", "h.fake.invalid", ""),
-                         "mysql+pymysql://u:p@h.fake.invalid/d")
+        self.assertEqual(
+            self.url("PostgreSQL", "h.fake.invalid", "5432"),
+            "postgresql+pg8000://u:p@h.fake.invalid:5432/d",
+        )
+        self.assertEqual(
+            self.url("MySQL", "h.fake.invalid", "3306"), "mysql+pymysql://u:p@h.fake.invalid:3306/d"
+        )
+        self.assertEqual(
+            self.url("MySQL", "h.fake.invalid", ""), "mysql+pymysql://u:p@h.fake.invalid/d"
+        )
 
     def test_port_field_with_colon_still_first_part(self):
-        self.assertEqual(self.url("PostgreSQL", "h.fake.invalid", "5432:99"),
-                         "postgresql+pg8000://u:p@h.fake.invalid:5432/d")
+        self.assertEqual(
+            self.url("PostgreSQL", "h.fake.invalid", "5432:99"),
+            "postgresql+pg8000://u:p@h.fake.invalid:5432/d",
+        )
 
     def test_non_numeric_port_still_value_error(self):
         with self.assertRaises(ValueError):
@@ -517,22 +551,32 @@ class StopAndDesignDocTests(unittest.TestCase):
         with open(os.path.join(ROOT, "docs", "design.md"), encoding="utf-8") as handle:
             text = handle.read()
         for needle in (
-            "URL.create", "ValueError(\"Port must be a number\")", "log_suppressed",
-            "_HANDOFF_NOT_FOUND_SWITCHED", "STOP_TIMEOUT_SECONDS",
+            "URL.create",
+            'ValueError("Port must be a number")',
+            "log_suppressed",
+            "_HANDOFF_NOT_FOUND_SWITCHED",
+            "STOP_TIMEOUT_SECONDS",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         self.assertIn(str(int(hw.STOP_TIMEOUT_SECONDS)) + " วินาที", text)
         # every constant the doc names exists with that name
         cls = app.DatabaseConnectorGUI
-        for name in ("_HANDOFF_NOT_FOUND_SWITCHED", "_HANDOFF_SWITCHED", "_HANDOFF_RESTORED",
-                     "_HANDOFF_SWITCH_FAILED", "_HANDOFF_SWITCH_FAILED_CLOSE_PENDING"):
+        for name in (
+            "_HANDOFF_NOT_FOUND_SWITCHED",
+            "_HANDOFF_SWITCHED",
+            "_HANDOFF_RESTORED",
+            "_HANDOFF_SWITCH_FAILED",
+            "_HANDOFF_SWITCH_FAILED_CLOSE_PENDING",
+        ):
             self.assertTrue(hasattr(cls, name), name)
         self.assertTrue(callable(app.log_suppressed))
         # Port empty: URL has no "host:" and password None does not fail
         stub = cls.__new__(cls)
-        self.assertNotIn("h.fake.invalid:", stub.get_connection_string(
-            "MySQL", "u", "p", "h.fake.invalid", "", "d"))
+        self.assertNotIn(
+            "h.fake.invalid:",
+            stub.get_connection_string("MySQL", "u", "p", "h.fake.invalid", "", "d"),
+        )
         self.assertNotIn("None", cls._render_db_url("mysql+pymysql", "u", None, "h", "1", "d"))
 
 

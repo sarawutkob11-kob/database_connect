@@ -260,8 +260,7 @@ class AllowedWriteResetTests(InvariantMixin, unittest.TestCase):
                 "BEGIN UPDATE acct SET flag = 'Y' WHERE 1=0; END;",
             ),
             (
-                "BEGIN INSERT INTO tgt SELECT acc_no FROM acct WHERE status IN "
-                "('A', 'B'); END;",
+                "BEGIN INSERT INTO tgt SELECT acc_no FROM acct WHERE status IN " "('A', 'B'); END;",
                 "status",
                 "BEGIN INSERT INTO tgt SELECT acc_no FROM acct WHERE 1=0; END;",
             ),
@@ -332,15 +331,18 @@ class ResetWordingTests(unittest.TestCase):
         tk_mock.END = "end"
         tk_mock.StringVar.return_value.get.return_value = ""
         pair = lambda *args, **kwargs: (mock.MagicMock(), mock.MagicMock())
-        with mock.patch.object(nested.app, "tk", tk_mock), \
-                mock.patch.object(nested.app, "ui_button", pair), \
-                mock.patch.object(nested.app, "ui_round_frame", pair), \
-                mock.patch.object(nested.app, "messagebox") as messagebox:
+        with mock.patch.object(nested.app, "tk", tk_mock), mock.patch.object(
+            nested.app, "ui_button", pair
+        ), mock.patch.object(nested.app, "ui_round_frame", pair), mock.patch.object(
+            nested.app, "messagebox"
+        ) as messagebox:
             stub.show_reset_parameter_dialog()
 
         self.assertFalse(messagebox.showwarning.called)
         texts = [call.kwargs.get("text") for call in tk_mock.Label.call_args_list]
-        header = next(text for text in texts if text and text.startswith("เลือกคอลัมน์ แล้วติ๊กค่า"))
+        header = next(
+            text for text in texts if text and text.startswith("เลือกคอลัมน์ แล้วติ๊กค่า")
+        )
         footer = next(text for text in texts if text and text.startswith("ค่าจาก IN (...) ใน SQL"))
         warning = "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE จะ Reset ไม่ได้"
         self.assertIn(warning, header)
@@ -348,7 +350,9 @@ class ResetWordingTests(unittest.TestCase):
         self.assertNotIn("ไม่กระทบแถวใด", header)
         self.assertNotIn("ไม่กระทบแถวใด", footer)
 
-        readme = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")
+        readme = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md"
+        )
         with open(readme, encoding="utf-8") as handle:
             readme_text = handle.read()
         self.assertIn(warning, readme_text)

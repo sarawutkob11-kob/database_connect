@@ -219,8 +219,7 @@ class DuplicateColumnTypeTests(_ExportCase):
                 self.assertEqual(self.header(ws, 2), ["TS", "TS"])
                 expected = [
                     [dt.datetime(2026, 1, 2, 3, 4, 5), dt.datetime(2025, 6, 15, 12, 0, 0)],
-                    [dt.datetime(2026, 12, 31, 23, 59, 58),
-                     dt.datetime(2024, 2, 29, 0, 0, 1)],
+                    [dt.datetime(2026, 12, 31, 23, 59, 58), dt.datetime(2024, 2, 29, 0, 0, 1)],
                 ]
                 for r, values in enumerate(expected, start=2):
                     for c, value in enumerate(values, start=1):
@@ -246,10 +245,10 @@ class DuplicateColumnTypeTests(_ExportCase):
 
                 self.assert_success_sheet(ws)
                 self.assertEqual(self.header(ws, 2), ["V", "V"])
-                self.assertEqual([ws.cell(row=r, column=1).value for r in (2, 3, 4)],
-                                 ["ab", "cd", "plain"])
-                self.assertEqual([ws.cell(row=r, column=2).value for r in (2, 3, 4)],
-                                 [10, 20, 30])
+                self.assertEqual(
+                    [ws.cell(row=r, column=1).value for r in (2, 3, 4)], ["ab", "cd", "plain"]
+                )
+                self.assertEqual([ws.cell(row=r, column=2).value for r in (2, 3, 4)], [10, 20, 30])
                 for r in (2, 3, 4):
                     self.assertIsInstance(ws.cell(row=r, column=2).value, int)
 

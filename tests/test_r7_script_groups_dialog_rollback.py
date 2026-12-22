@@ -23,11 +23,11 @@ PROFILE = "P1"
 
 BTN_NEW = "＋ New Group"
 BTN_RENAME = "✎  Rename"
-BTN_DELETE_GROUP = "\U0001F5D1  Delete"
+BTN_DELETE_GROUP = "\U0001f5d1  Delete"
 BTN_ADD_SQL = "＋ Add SQL"
-BTN_FROM_JOBS = "\U0001F558  From Saved Jobs"
+BTN_FROM_JOBS = "\U0001f558  From Saved Jobs"
 BTN_EDIT = "✎ Edit"
-BTN_REMOVE = "\U0001F5D1 Remove"
+BTN_REMOVE = "\U0001f5d1 Remove"
 BTN_UP = "↑"
 BTN_DOWN = "↓"
 
@@ -128,8 +128,14 @@ class _DialogCase(unittest.TestCase):
         self.new_script = {"name": "new script", "query": "SELECT 'new'"}
         self.edit_result = {"name": "edited", "query": "SELECT 'edited'"}
         self.picked_jobs = [
-            {"name": "job one", "query": "SELECT 'j1'", "profile": PROFILE, "run_index": 4,
-             "_export_dataframe": object(), "_private": 1},
+            {
+                "name": "job one",
+                "query": "SELECT 'j1'",
+                "profile": PROFILE,
+                "run_index": 4,
+                "_export_dataframe": object(),
+                "_private": 1,
+            },
             {"name": "job two", "query": "SELECT 'j2'", "profile": PROFILE},
         ]
         self.gui._ask_group_text = mock.Mock(return_value="Delta")
@@ -171,7 +177,8 @@ class _DialogCase(unittest.TestCase):
 
     def button(self, text):
         found = [
-            w for w in self._walk(self.dialog)
+            w
+            for w in self._walk(self.dialog)
             if isinstance(w, app.ttk.Button) and w.cget("text") == text
         ]
         self.assertEqual(len(found), 1, "button not found exactly once")
@@ -242,9 +249,7 @@ class _DialogCase(unittest.TestCase):
         self.assertEqual(self.groups_box.get(0, app.tk.END), self.group_rows(groups))
         names = [g["name"] for g in self.profile_groups(groups)]
         self.assertEqual(self.groups_box.curselection(), (names.index(group_name),))
-        self.assertEqual(
-            self.scripts_box.get(0, app.tk.END), self.script_rows(groups, group_name)
-        )
+        self.assertEqual(self.scripts_box.get(0, app.tk.END), self.script_rows(groups, group_name))
         expected = () if script_index is None else (script_index,)
         self.assertEqual(self.scripts_box.curselection(), expected)
 
@@ -261,9 +266,7 @@ class _DialogCase(unittest.TestCase):
                 self.gui._script_groups_save_blocked = False
 
             return release
-        patcher = mock.patch.object(
-            app, "write_json_atomic", side_effect=OSError("disk is full")
-        )
+        patcher = mock.patch.object(app, "write_json_atomic", side_effect=OSError("disk is full"))
         patcher.start()
         self.addCleanup(patcher.stop)
         return patcher.stop
@@ -457,8 +460,9 @@ class FailedSaveSelectionEdgeTests(_DialogCase):
 class ActionAfterRollbackTests(_DialogCase):
     def assert_added_to_beta(self):
         beta_file = self.group("Beta", self.file_groups())
-        self.assertEqual([s["name"] for s in beta_file["scripts"]],
-                         ["b1", "b2", "b3", "new script"])
+        self.assertEqual(
+            [s["name"] for s in beta_file["scripts"]], ["b1", "b2", "b3", "new script"]
+        )
         beta_live = self.group("Beta")
         self.assertTrue(any(g is beta_live for g in self.gui.script_groups))
         self.assertEqual(beta_live["scripts"][-1]["query"], "SELECT 'new'")
@@ -526,8 +530,9 @@ class ActionAfterRollbackTests(_DialogCase):
 
         self.messagebox.showerror.assert_not_called()
         self.assertEqual([g["name"] for g in self.profile_groups()], ["Alpha", "Delta", "Gamma"])
-        self.assertEqual([g["name"] for g in self.file_groups()],
-                         ["Alpha", "Foreign", "Delta", "Gamma"])
+        self.assertEqual(
+            [g["name"] for g in self.file_groups()], ["Alpha", "Foreign", "Delta", "Gamma"]
+        )
         self.assert_memory_equals_file()
         self.assertEqual(self.selected_group_name(), "Delta")
 
@@ -567,8 +572,9 @@ class SuccessfulSaveTests(_DialogCase):
 
         self.assert_saved_once()
         added = self.gui.script_groups[-1]
-        self.assertEqual((added["name"], added["profile"], added["scripts"]),
-                         ("Delta", PROFILE, []))
+        self.assertEqual(
+            (added["name"], added["profile"], added["scripts"]), ("Delta", PROFILE, [])
+        )
         self.assertIn("created", added)
         self.assertEqual(self.file_groups()[-1]["name"], "Delta")
         self.assert_window_shows(self.gui.script_groups, "Delta", None)
@@ -577,8 +583,9 @@ class SuccessfulSaveTests(_DialogCase):
         self.press(BTN_RENAME)
 
         self.assert_saved_once()
-        self.assertEqual([g["name"] for g in self.file_groups()],
-                         ["Alpha", "Foreign", "Delta", "Gamma"])
+        self.assertEqual(
+            [g["name"] for g in self.file_groups()], ["Alpha", "Foreign", "Delta", "Gamma"]
+        )
         self.assertEqual(len(self.group("Delta")["scripts"]), 3)
         self.assert_window_shows(self.gui.script_groups, "Delta", 0)
 
@@ -644,15 +651,24 @@ class SuccessfulSaveTests(_DialogCase):
     def test_other_profile_group_is_never_touched(self):
         # Rename turns Beta into Delta, New Group then adds Epsilon
         self.gui._ask_group_text = mock.Mock(side_effect=["Delta", "Epsilon"])
-        for text in (BTN_ADD_SQL, BTN_FROM_JOBS, BTN_EDIT, BTN_REMOVE, BTN_UP, BTN_DOWN,
-                     BTN_RENAME, BTN_NEW):
+        for text in (
+            BTN_ADD_SQL,
+            BTN_FROM_JOBS,
+            BTN_EDIT,
+            BTN_REMOVE,
+            BTN_UP,
+            BTN_DOWN,
+            BTN_RENAME,
+            BTN_NEW,
+        ):
             self.press(text)
         self.select("Delta", 0)
         self.press(BTN_DELETE_GROUP)
 
         self.assertEqual(self.save_spy.call_count, 9)
-        self.assertEqual([g["name"] for g in self.file_groups()],
-                         ["Alpha", "Foreign", "Gamma", "Epsilon"])
+        self.assertEqual(
+            [g["name"] for g in self.file_groups()], ["Alpha", "Foreign", "Gamma", "Epsilon"]
+        )
         foreign = [g for g in self.file_groups() if g["profile"] == "P2"]
         self.assertEqual(foreign, [_initial_groups()[1]])
         self.assertEqual(self.group("Alpha", self.file_groups()), _initial_groups()[0])
@@ -680,15 +696,17 @@ class TruthySaveResultTests(_DialogCase):
                 self.press(text)
                 self.assertEqual(self.gui.save_script_groups.call_count, 1)
                 self.assert_window_shows(self.gui.script_groups, group_name, script_index)
-        self.assertEqual([s["name"] for s in self.group("Delta")["scripts"]],
-                         ["new script", "job one"])
+        self.assertEqual(
+            [s["name"] for s in self.group("Delta")["scripts"]], ["new script", "job one"]
+        )
 
         self.gui._ask_group_text.return_value = "Epsilon"
         self.press(BTN_RENAME)
         self.assertEqual(self.selected_group_name(), "Epsilon")
         self.press(BTN_DELETE_GROUP)
-        self.assertEqual(self.groups_box.get(0, app.tk.END),
-                         ("Alpha  (1)", "Beta  (3)", "Gamma  (0)"))
+        self.assertEqual(
+            self.groups_box.get(0, app.tk.END), ("Alpha  (1)", "Beta  (3)", "Gamma  (0)")
+        )
         self.messagebox.showerror.assert_not_called()
         self.assertEqual(self.file_groups(), _initial_groups())  # the mock never wrote
 

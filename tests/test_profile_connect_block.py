@@ -106,7 +106,9 @@ def make_stub(*, busy_by: str = "", profiles=None):
     stub.db_name = _FakeEntry("db")
     stub.profile_combo = _FakeEntry("")
     stub.saved_profiles = copy.deepcopy(
-        profiles if profiles is not None else {
+        profiles
+        if profiles is not None
+        else {
             "P1": {"db_type": "PostgreSQL", "db_host": "h1"},
             "P2": {"db_type": "MySQL", "db_host": "h2"},
         }
@@ -125,8 +127,15 @@ def assert_blocked_log(test: unittest.TestCase, stub, action: str) -> None:
 
 
 def assert_no_popup(test: unittest.TestCase, mb: mock.Mock) -> None:
-    for name in ("showinfo", "showwarning", "showerror", "askyesno", "askokcancel",
-                 "askyesnocancel", "askquestion"):
+    for name in (
+        "showinfo",
+        "showwarning",
+        "showerror",
+        "askyesno",
+        "askokcancel",
+        "askyesnocancel",
+        "askquestion",
+    ):
         getattr(mb, name).assert_not_called()
 
 
@@ -147,9 +156,9 @@ class ConnectBlockedTests(unittest.TestCase):
                 stub = make_stub(busy_by=source)
                 engine_a = mock.Mock(name="engine_A")
                 stub.engine = engine_a
-                with mock.patch.object(app, "create_engine") as ce, \
-                        mock.patch.object(app, "messagebox") as mb, \
-                        mock.patch.object(app, "ui_dialog") as dlg:
+                with mock.patch.object(app, "create_engine") as ce, mock.patch.object(
+                    app, "messagebox"
+                ) as mb, mock.patch.object(app, "ui_dialog") as dlg:
                     self.assertIsNone(stub.connect_database())
                 ce.assert_not_called()
                 self.assertIs(stub.engine, engine_a)
@@ -176,8 +185,9 @@ class ConnectIdleTests(unittest.TestCase):
         stub.engine = old_engine
         new_engine = real_create_engine("sqlite://")
         self.addCleanup(new_engine.dispose)
-        with mock.patch.object(app, "create_engine", return_value=new_engine) as ce, \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(
+            app, "create_engine", return_value=new_engine
+        ) as ce, mock.patch.object(app, "messagebox") as mb:
             stub.connect_database()
         ce.assert_called_once()
         self.assertIs(stub.engine, new_engine)
@@ -214,8 +224,14 @@ class ProfileSwitchBlockedTests(unittest.TestCase):
                 self.assertEqual(stub.profile_combo.get(), "P1")
                 self.assertIs(stub.engine, engine)
                 engine.dispose.assert_not_called()
-                for field in (stub.db_type, stub.db_user, stub.db_password,
-                              stub.db_host, stub.db_port, stub.db_name):
+                for field in (
+                    stub.db_type,
+                    stub.db_user,
+                    stub.db_password,
+                    stub.db_host,
+                    stub.db_port,
+                    stub.db_name,
+                ):
                     self.assertEqual(field.calls, [])
                 self.assertEqual(stub.sql_context.inserted, [])
                 self.assertEqual(stub.sql_context.other_calls, [])
@@ -292,8 +308,9 @@ class ImportProfilesBlockedTests(unittest.TestCase):
                 before_file = file_state(profiles_file)
                 stub.save_profiles = mock.Mock(name="save_profiles")
                 stub.update_profile_list = mock.Mock(name="update_profile_list")
-                with mock.patch.object(app, "filedialog") as fd, \
-                        mock.patch.object(app, "messagebox") as mb:
+                with mock.patch.object(app, "filedialog") as fd, mock.patch.object(
+                    app, "messagebox"
+                ) as mb:
                     self.assertIsNone(stub.import_profiles_dialog())
                 fd.askopenfilename.assert_not_called()
                 self.assertEqual(fd.mock_calls, [])
@@ -311,8 +328,14 @@ class ImportRecheckAfterFileDialogTests(unittest.TestCase):
     def _profile_file(self, tmp):
         path = os.path.join(tmp, "export.json")
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"profiles": {"P9": {"db_type": "Oracle", "db_host": "h9"}},
-                       "exported_date": "2026-01-01", "total_profiles": 1}, fh)
+            json.dump(
+                {
+                    "profiles": {"P9": {"db_type": "Oracle", "db_host": "h9"}},
+                    "exported_date": "2026-01-01",
+                    "total_profiles": 1,
+                },
+                fh,
+            )
         return path
 
     def _run(self, tmp, *, become_busy: str):
@@ -337,9 +360,9 @@ class ImportRecheckAfterFileDialogTests(unittest.TestCase):
             opened.append(os.path.abspath(str(file)))
             return real_open(file, *a, **k)
 
-        with mock.patch.object(app, "filedialog") as fd, \
-                mock.patch.object(app, "messagebox") as mb, \
-                mock.patch("builtins.open", side_effect=tracking_open):
+        with mock.patch.object(app, "filedialog") as fd, mock.patch.object(
+            app, "messagebox"
+        ) as mb, mock.patch("builtins.open", side_effect=tracking_open):
             fd.askopenfilename.side_effect = pick_file
             stub.import_profiles_dialog()
         return stub, before, path, opened, fd, mb
@@ -369,8 +392,7 @@ class ImportRecheckAfterFileDialogTests(unittest.TestCase):
     def test_cancelled_file_dialog_does_nothing(self):
         stub = make_stub()
         stub._show_import_preview_dialog = mock.Mock()
-        with mock.patch.object(app, "filedialog") as fd, \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app, "filedialog") as fd, mock.patch.object(app, "messagebox") as mb:
             fd.askopenfilename.return_value = ""
             stub.import_profiles_dialog()
         stub._show_import_preview_dialog.assert_not_called()
@@ -423,8 +445,9 @@ class SaveNewProfileBlockedTests(unittest.TestCase):
         stub._create_centered_dialog = mock.Mock(name="_create_centered_dialog")
         stub.save_profiles = mock.Mock(name="save_profiles")
         stub.load_profile_data = mock.Mock(name="load_profile_data")
-        with mock.patch.object(app.tk, "Toplevel") as toplevel, \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app.tk, "Toplevel") as toplevel, mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             self.assertIsNone(getattr(stub, method_name)())
         toplevel.assert_not_called()
         stub._create_centered_dialog.assert_not_called()
@@ -467,8 +490,11 @@ class GuardIsFirstLineTests(unittest.TestCase):
             with self.subTest(method=name):
                 src = textwrap.dedent(inspect.getsource(getattr(app.DatabaseConnectorGUI, name)))
                 body = ast.parse(src).body[0].body
-                if (isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
-                        and isinstance(body[0].value.value, str)):
+                if (
+                    isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)
+                ):
                     body = body[1:]  # skip docstring
                 first = body[0]
                 self.assertIsInstance(first, ast.If)

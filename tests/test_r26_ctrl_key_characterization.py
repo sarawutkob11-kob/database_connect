@@ -59,8 +59,8 @@ def dispatch(widget, keycode, keysym=None, state=None):
                 raise
             # keysym -> keycode mapping depends on the active keyboard layout
             raise unittest.SkipTest(
-                "keysym %r has no keycode on the active keyboard layout: %s"
-                % (keysym, exc))
+                "keysym %r has no keycode on the active keyboard layout: %s" % (keysym, exc)
+            )
         widget.update()
     finally:
         widget.bindtags(old)
@@ -212,7 +212,6 @@ class EntryCtrlKeyTests(_MainWindowBase):
             self.assertEqual(w.index(tk.INSERT), 1, name)
             w.delete(0, tk.END)
 
-
     def test_english_keysym_pastes_once(self):
         self.set_clip("XYZ")
         dispatch(self.w, KC_V, keysym="v")
@@ -312,7 +311,6 @@ class TextCtrlKeyTests(_MainWindowBase):
     def test_other_keys_not_handled(self):
         self.assertIsNone(dispatch(self.t, KC_F))
 
-
     def test_english_keysym_pastes_once(self):
         self._fill("")
         self.set_clip("XYZ")
@@ -387,7 +385,9 @@ class SearchCtrlKeyTests(unittest.TestCase):
         with mock.patch.object(app.filedialog, "askopenfilename", return_value=xlsx):
             cls.gui.load_excel_template_dialog(wait=False)
         cls.root.update()
-        new = [w for w in cls.root.winfo_children() if w not in before and isinstance(w, tk.Toplevel)]
+        new = [
+            w for w in cls.root.winfo_children() if w not in before and isinstance(w, tk.Toplevel)
+        ]
         if not new:
             raise unittest.SkipTest("Excel dialog did not open")
         cls.dialog = new[-1]
@@ -474,7 +474,6 @@ class SearchCtrlKeyTests(unittest.TestCase):
         for kc in (KC_Z, KC_Y, KC_F):
             self.assertIsNone(dispatch(self.w, kc), kc)
 
-
     def test_copy_without_selection_still_breaks_and_clears_clipboard(self):
         """QUIRK (current behaviour, differs from Entry/Text handlers): the
         clipboard is cleared BEFORE selection_get() raises, so Ctrl+C with no
@@ -512,8 +511,10 @@ class ThaiLayoutBindingTests(unittest.TestCase):
 
     def test_installs_once_for_all_classes_and_is_idempotent(self):
         app.install_thai_layout_clipboard_bindings(self.root)
-        first = {c: self.root.bind_class(c, "<Control-KeyPress>")
-                 for c in ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox", "Text")}
+        first = {
+            c: self.root.bind_class(c, "<Control-KeyPress>")
+            for c in ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox", "Text")
+        }
         for script in first.values():
             self.assertTrue(script)
             self.assertEqual(script.count("_thai_layout_ctrl_key"), 1)
@@ -523,10 +524,11 @@ class ThaiLayoutBindingTests(unittest.TestCase):
         self.assertTrue(self.root._thai_layout_clipboard_installed)
 
     def test_main_window_installs_it(self):
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(app, "APP_DIR", tmp), \
-                mock.patch.object(app, "messagebox"), \
-                mock.patch.object(app, "install_thai_layout_clipboard_bindings") as inst:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            app, "APP_DIR", tmp
+        ), mock.patch.object(app, "messagebox"), mock.patch.object(
+            app, "install_thai_layout_clipboard_bindings"
+        ) as inst:
             root = tk.Tk()
             try:
                 app.DatabaseConnectorGUI(root)
@@ -539,8 +541,14 @@ class ThaiLayoutBindingTests(unittest.TestCase):
             def __init__(self, w, kc, ks="Thai_sarau", state=0):
                 self.widget, self.keycode, self.keysym, self.state = w, kc, ks, state
 
-        expected = {67: "<<Copy>>", 88: "<<Cut>>", 86: "<<Paste>>",
-                    65: "<<SelectAll>>", 90: "<<Undo>>", 89: "<<Redo>>"}
+        expected = {
+            67: "<<Copy>>",
+            88: "<<Cut>>",
+            86: "<<Paste>>",
+            65: "<<SelectAll>>",
+            90: "<<Undo>>",
+            89: "<<Redo>>",
+        }
         for kc, virtual in expected.items():
             widget = mock.Mock()
             self.assertEqual(app._thai_layout_ctrl_key(Ev(widget, kc)), "break")

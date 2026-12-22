@@ -12,8 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database_connect_gui as m  # noqa: E402
 from database_connect_gui import DatabaseConnectorGUI as G  # noqa: E402
 
-SRC_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "database_connect_gui.py")
+SRC_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database_connect_gui.py"
+)
 
 
 def old_format(value):
@@ -55,11 +56,14 @@ class MysqlInjectionTests(unittest.TestCase):
                 body, out, i = lit[1:-1], [], 0
                 while i < len(body):
                     if body[i] == "\\":
-                        out.append(body[i + 1]); i += 2
+                        out.append(body[i + 1])
+                        i += 2
                     elif body[i] == "'":
-                        out.append("'"); i += 2
+                        out.append("'")
+                        i += 2
                     else:
-                        out.append(body[i]); i += 1
+                        out.append(body[i])
+                        i += 1
                 self.assertEqual("".join(out), p)
 
     def test_list_in_sql_scanner_one_statement(self):
@@ -99,7 +103,10 @@ class EquivalenceTests(unittest.TestCase):
 
     def test_non_strings_same_for_mysql(self):
         for v in (None, float("nan"), 3, 3.0, 2.5, True, False):
-            self.assertEqual(m.format_sql_value(v, "MySQL"), old_format(v) if not isinstance(v, bool) else ("1" if v else "0"))
+            self.assertEqual(
+                m.format_sql_value(v, "MySQL"),
+                old_format(v) if not isinstance(v, bool) else ("1" if v else "0"),
+            )
 
 
 class LiteralDbTypeTests(unittest.TestCase):
@@ -110,6 +117,7 @@ class LiteralDbTypeTests(unittest.TestCase):
         class F:
             def _sql_identifier_db_type(self):
                 return "MySQL"
+
         self.assertEqual(m.literal_db_type(F()), "MySQL")
 
 
@@ -131,8 +139,12 @@ class CallSiteTests(unittest.TestCase):
 
     def test_all_callers_pass_db_type(self):
         # (function, minimum positional args that include db_type)
-        need = {"format_sql_value": 2, "format_sql_value_list": 2,
-                "render_table_variables": 3, "_format_excel_sql_values": 2}
+        need = {
+            "format_sql_value": 2,
+            "format_sql_value_list": 2,
+            "render_table_variables": 3,
+            "_format_excel_sql_values": 2,
+        }
         bad = []
         src = open(SRC_PATH, encoding="utf-8").read()
         self.assertEqual(len(re.findall(r"\bshow_table_data_selection_dialog\b", src)), 0)
@@ -147,15 +159,19 @@ class CallSiteTests(unittest.TestCase):
 
 class NotInVariantTests(unittest.TestCase):
     def test_spacing_case_newline(self):
-        for sql in ("SELECT 1 WHERE a  NOT   IN (1) AND a IN (2)",
-                    "SELECT 1 WHERE a not\nin (1) AND a in (2)",
-                    "SELECT 1 WHERE a NOT\tIN (1) AND a IN (2)"):
+        for sql in (
+            "SELECT 1 WHERE a  NOT   IN (1) AND a IN (2)",
+            "SELECT 1 WHERE a not\nin (1) AND a in (2)",
+            "SELECT 1 WHERE a NOT\tIN (1) AND a IN (2)",
+        ):
             found = G._detect_sql_in_lists_ex(sql)
             self.assertEqual([i["negated"] for i in found], [True, False], sql)
             self.assertEqual(found[0]["column"], "a")
             neg = G._replace_column_in_list(sql, "a", "9", True)
             pos = G._replace_column_in_list(sql, "a", "9", False)
-            self.assertIn("(9)", neg); self.assertIn("(2)", neg); self.assertIn("(1)", pos)
+            self.assertIn("(9)", neg)
+            self.assertIn("(2)", neg)
+            self.assertIn("(1)", pos)
             self.assertNotEqual(neg, pos)
 
     def test_detect_wrapper_has_no_negated_key(self):
@@ -167,10 +183,12 @@ class NotInVariantTests(unittest.TestCase):
         gui = G.__new__(G)
         gui.sql_template = sql
         gui._excel_parameter_values = {}
-        both = gui._render_sql_template({
-            "IN acc": (G.IN_COLUMN_PARAMETER, "'A'"),
-            "NOT IN acc": (G.IN_COLUMN_PARAMETER, "'B'"),
-        })
+        both = gui._render_sql_template(
+            {
+                "IN acc": (G.IN_COLUMN_PARAMETER, "'A'"),
+                "NOT IN acc": (G.IN_COLUMN_PARAMETER, "'B'"),
+            }
+        )
         self.assertEqual(both, "SELECT * FROM t WHERE acc NOT IN ('B') AND acc IN ('A')")
 
     def test_first_in_list_not_in_subquery_leading(self):
@@ -199,7 +217,7 @@ class NotInVariantTests(unittest.TestCase):
 
     def test_key_parts_edge(self):
         self.assertEqual(G._in_list_key_parts('IN "my col"'), ('"my col"', False))
-        self.assertEqual(G._in_list_key_parts('NOT IN t.c'), ("t.c", True))
+        self.assertEqual(G._in_list_key_parts("NOT IN t.c"), ("t.c", True))
 
 
 class _V:
@@ -221,9 +239,13 @@ class SelectColumnRealCodeTests(unittest.TestCase):
     def _select(self, start_choice, clicked):
         import inspect
         import textwrap
+
         tree = ast.parse(textwrap.dedent(inspect.getsource(G.load_excel_template_dialog)))
-        fn = next(n for n in ast.walk(tree)
-                  if isinstance(n, ast.FunctionDef) and n.name == "select_column")
+        fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "select_column"
+        )
         choices = {}
         for item in G._detect_sql_in_lists_ex(self.SQL):
             kind = "NOT IN" if item["negated"] else "IN"
@@ -231,15 +253,24 @@ class SelectColumnRealCodeTests(unittest.TestCase):
         param, col = _V(start_choice), _V("")
         calls = []
         search = _V("")
-        factory = ast.parse("def _f(column_var, load_column_values, values_search, "
-                            "parameter_var, in_list_choices, render_values, re):\n"
-                            "    return select_column\n")
+        factory = ast.parse(
+            "def _f(column_var, load_column_values, values_search, "
+            "parameter_var, in_list_choices, render_values, re):\n"
+            "    return select_column\n"
+        )
         factory.body[0].body.insert(0, fn)
         ast.fix_missing_locations(factory)
         ns = {}
         exec(compile(factory, "<sc>", "exec"), vars(m).copy(), ns)
-        sc = ns["_f"](col, lambda c: calls.append(c), search, param, choices,
-                      lambda: calls.append("render"), re)
+        sc = ns["_f"](
+            col,
+            lambda c: calls.append(c),
+            search,
+            param,
+            choices,
+            lambda: calls.append("render"),
+            re,
+        )
         sc(clicked)
         return param.get(), choices, calls
 
@@ -265,14 +296,18 @@ class SelectColumnRealCodeTests(unittest.TestCase):
         sql = "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN (1,2,3)"
         _, choices, _ = self._select("acc NOT IN (...)", "acc")
         col, neg = choices["acc NOT IN (...)"]
-        self.assertEqual(G._replace_column_in_list(sql, col, "'A'", neg),
-                         "SELECT * FROM t WHERE acc NOT IN ('A') AND acc IN (1,2,3)")
+        self.assertEqual(
+            G._replace_column_in_list(sql, col, "'A'", neg),
+            "SELECT * FROM t WHERE acc NOT IN ('A') AND acc IN (1,2,3)",
+        )
         col, neg = choices["acc IN (...)"]
-        self.assertEqual(G._replace_column_in_list(sql, col, "'A'", neg),
-                         "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN ('A')")
+        self.assertEqual(
+            G._replace_column_in_list(sql, col, "'A'", neg),
+            "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN ('A')",
+        )
 
     def test_quoted_and_dotted_columns(self):
-        for col in ('t.acc', '"Acc"'):
+        for col in ("t.acc", '"Acc"'):
             ch = {f"{col} IN (...)": (col, False)}
             self.assertEqual(m.pick_in_list_choice(ch, "x", "acc"), f"{col} IN (...)")
 

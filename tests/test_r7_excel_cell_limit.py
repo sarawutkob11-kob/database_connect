@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database_connect_gui as app  # noqa: E402
 
 LIMIT = 32767
-EMOJI = "\U0001F600"  # 2 UTF-16 units
+EMOJI = "\U0001f600"  # 2 UTF-16 units
 THAI = "ก"  # 1 UTF-16 unit (BMP)
 COLUMN_WARNING = "is over Excel's 32,767-character limit; the cell was left blank."
 
@@ -157,8 +157,18 @@ class ExcelTextTooLongHelperTests(unittest.TestCase):
         self.assertEqual(app.EXCEL_MAX_CELL_CHARS, 32767)
 
     def test_non_strings_are_never_too_long(self):
-        for value in (None, 0, 10 ** 40000, 1.5, True, b"x" * 40000, ["a" * 40000],
-                      float("nan"), app.pd.NaT, app.pd.Timestamp("2026-01-01")):
+        for value in (
+            None,
+            0,
+            10**40000,
+            1.5,
+            True,
+            b"x" * 40000,
+            ["a" * 40000],
+            float("nan"),
+            app.pd.NaT,
+            app.pd.Timestamp("2026-01-01"),
+        ):
             with self.subTest(kind=type(value).__name__):
                 self.assertIs(app._excel_text_too_long(value), False)
 
@@ -198,8 +208,15 @@ class ExcelTextTooLongHelperTests(unittest.TestCase):
         self.assertIs(app._excel_text_too_long("\udc00" + "a" * 20000), False)
 
     def test_matches_spec_definition(self):
-        for value in ("a" * 20000, THAI * 30000, EMOJI * 16384, EMOJI * 16000 + "a" * 767,
-                      EMOJI * 16000 + "a" * 768, THAI * LIMIT, THAI * (LIMIT + 1)):
+        for value in (
+            "a" * 20000,
+            THAI * 30000,
+            EMOJI * 16384,
+            EMOJI * 16000 + "a" * 767,
+            EMOJI * 16000 + "a" * 768,
+            THAI * LIMIT,
+            THAI * (LIMIT + 1),
+        ):
             with self.subTest(length=len(value)):
                 expected = len(value.encode("utf-16-le")) // 2 > 32767
                 self.assertIs(app._excel_text_too_long(value), expected)
@@ -211,8 +228,7 @@ class ResultCellLimitTests(_ExportCase):
 
     def export_values(self, values):
         frame = app.pd.DataFrame({"payload": values, "other": ["x"] * len(values)})
-        job = {"name": self.JOB, "query": "SELECT payload FROM results",
-               "_export_dataframe": frame}
+        job = {"name": self.JOB, "query": "SELECT payload FROM results", "_export_dataframe": frame}
         return self.run_export([job])[self.JOB]
 
     def test_emoji_over_limit_is_blank_and_counted_as_warning(self):
@@ -405,8 +421,11 @@ class NoDataSheetLimitTests(_ExportCase):
         self.assert_counts(warnings=1)
 
     def test_line_exactly_at_limit_is_written_and_job_is_a_success(self):
-        for label, line in (("ascii", "a" * LIMIT), ("thai", THAI * LIMIT),
-                            ("emoji", EMOJI * 16383 + "a")):
+        for label, line in (
+            ("ascii", "a" * LIMIT),
+            ("thai", THAI * LIMIT),
+            ("emoji", EMOJI * 16383 + "a"),
+        ):
             with self.subTest(text=label):
                 ws = self.export_lines(["SELECT c", line, "FROM t"])
 
@@ -482,8 +501,11 @@ class SqlAnnotationLimitTests(_ExportCase):
         self.assert_counts(warnings=1)
 
     def test_line_exactly_at_limit_is_written_and_job_is_a_success(self):
-        for label, line in (("ascii", "a" * LIMIT), ("thai", THAI * LIMIT),
-                            ("emoji", EMOJI * 16383 + "a")):
+        for label, line in (
+            ("ascii", "a" * LIMIT),
+            ("thai", THAI * LIMIT),
+            ("emoji", EMOJI * 16383 + "a"),
+        ):
             with self.subTest(text=label):
                 ws = self.export_lines(["SELECT payload", line, "FROM t"])
 
@@ -513,14 +535,22 @@ class MixedExportCounterTests(_ExportCase):
         frame = app.pd.DataFrame({"payload": ["v1"]})
         self.read_sql = mock.Mock(side_effect=RuntimeError("e" * (LIMIT + 1)))
         jobs = [
-            {"name": "ok data", "query": "SELECT payload FROM t",
-             "_export_dataframe": frame},
-            {"name": "ok empty", "query": "SELECT c FROM t",
-             "_export_dataframe": app.pd.DataFrame(columns=["c"])},
-            {"name": "warn annotation", "query": "SELECT payload\n" + long_line,
-             "_export_dataframe": frame},
-            {"name": "warn empty", "query": long_line + "\nSELECT c FROM t",
-             "_export_dataframe": app.pd.DataFrame(columns=["c"])},
+            {"name": "ok data", "query": "SELECT payload FROM t", "_export_dataframe": frame},
+            {
+                "name": "ok empty",
+                "query": "SELECT c FROM t",
+                "_export_dataframe": app.pd.DataFrame(columns=["c"]),
+            },
+            {
+                "name": "warn annotation",
+                "query": "SELECT payload\n" + long_line,
+                "_export_dataframe": frame,
+            },
+            {
+                "name": "warn empty",
+                "query": long_line + "\nSELECT c FROM t",
+                "_export_dataframe": app.pd.DataFrame(columns=["c"]),
+            },
             {"name": "skipped long", "query": _pad("DELETE FROM t -- ", LIMIT + 1)},
             {"name": "skipped short", "query": "DELETE FROM t"},
             {"name": "failed long", "query": "SELECT c FROM t"},

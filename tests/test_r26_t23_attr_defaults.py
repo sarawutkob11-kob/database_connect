@@ -27,17 +27,46 @@ GROUP_C = {"script_groups", "_log_lock", "_rg_tree"}
 # Names first assigned outside __init__ today (AST scan of the current file).
 # Design says 39; the scan finds 40 (see report).
 FOUND_OUTSIDE_INIT = {
-    "_active_profile", "_batch_popups", "_batch_running", "_dbg_details_btn",
-    "_excel_selected_values", "_job_run_buttons", "_jobs_save_blocked",
-    "_last_run_results", "_log_buffer", "_log_dir", "_log_lock", "_popup_cascade",
-    "_profile_load_ok", "_profiles_save_blocked", "_reset_after_id",
-    "_results_grid_state", "_results_text_raw_insert", "_rg_export_csv_btn",
-    "_rg_export_xlsx_btn", "_rg_info", "_rg_next_btn", "_rg_page_label",
-    "_rg_prev_btn", "_rg_set_box", "_rg_set_btn", "_rg_set_menu", "_rg_set_var",
-    "_rg_tree", "_run_lock_extra", "_run_target", "_script_groups_backup_done",
-    "_script_groups_refresh", "_script_groups_save_blocked", "_script_groups_select",
-    "_script_groups_window", "_table_mappings_unreadable", "current_widget",
-    "script_groups", "sqlserver_odbc_driver", "sync_status_label",
+    "_active_profile",
+    "_batch_popups",
+    "_batch_running",
+    "_dbg_details_btn",
+    "_excel_selected_values",
+    "_job_run_buttons",
+    "_jobs_save_blocked",
+    "_last_run_results",
+    "_log_buffer",
+    "_log_dir",
+    "_log_lock",
+    "_popup_cascade",
+    "_profile_load_ok",
+    "_profiles_save_blocked",
+    "_reset_after_id",
+    "_results_grid_state",
+    "_results_text_raw_insert",
+    "_rg_export_csv_btn",
+    "_rg_export_xlsx_btn",
+    "_rg_info",
+    "_rg_next_btn",
+    "_rg_page_label",
+    "_rg_prev_btn",
+    "_rg_set_box",
+    "_rg_set_btn",
+    "_rg_set_menu",
+    "_rg_set_var",
+    "_rg_tree",
+    "_run_lock_extra",
+    "_run_target",
+    "_script_groups_backup_done",
+    "_script_groups_refresh",
+    "_script_groups_save_blocked",
+    "_script_groups_select",
+    "_script_groups_window",
+    "_table_mappings_unreadable",
+    "current_widget",
+    "script_groups",
+    "sqlserver_odbc_driver",
+    "sync_status_label",
 }
 
 # Defaults = the fallbacks the code uses today (getattr(self, X, <default>)).
@@ -94,9 +123,7 @@ def _self_assigns(func):
 
 
 def _method(cls, name):
-    return next(
-        (n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == name), None
-    )
+    return next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
 
 
 def _class_level_defaults(cls):
@@ -196,7 +223,11 @@ class AfterFixTests(unittest.TestCase):
         cls = _class_node()
         self.assertIsNotNone(_method(cls, "_init_runtime_state"), "missing _init_runtime_state")
         init = _method(cls, "__init__")
-        body = [s for s in init.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+        body = [
+            s
+            for s in init.body
+            if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+        ]
         first = body[0]
         self.assertTrue(
             isinstance(first, ast.Expr)

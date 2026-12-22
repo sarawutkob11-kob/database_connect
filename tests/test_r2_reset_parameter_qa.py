@@ -68,8 +68,9 @@ def reset_column(sql: str, column: str = "acc_no") -> str:
 def compile_nested(outer, wanted: tuple, env: dict) -> dict:
     """Compile nested functions `wanted` of method `outer` with `env` as closure."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(outer)))
-    funcs = {n.name: n for n in ast.walk(tree)
-             if isinstance(n, ast.FunctionDef) and n.name in wanted}
+    funcs = {
+        n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in wanted
+    }
     assert set(funcs) == set(wanted), sorted(funcs)
     names = sorted(env)
     factory = ast.parse(
@@ -122,14 +123,18 @@ class _Var:
 # Fix A — detected mode
 # ======================================================================
 class FixAAdversarialTests(unittest.TestCase):
-    def assert_becomes_1_eq_0(self, sql: str, expected: Optional[str] = None,
-                              column: str = "acc_no") -> str:
+    def assert_becomes_1_eq_0(
+        self, sql: str, expected: Optional[str] = None, column: str = "acc_no"
+    ) -> str:
         out = reset_column(sql, column)
         self.assertIn("1=0", out)
         if expected is not None:
             self.assertEqual(norm(out), norm(expected))
-        self.assertLessEqual(affected(self, out), affected(self, sql),
-                             f"{sql!r} -> {out!r} touches more rows than the original")
+        self.assertLessEqual(
+            affected(self, out),
+            affected(self, sql),
+            f"{sql!r} -> {out!r} touches more rows than the original",
+        )
         return out
 
     def assert_rejected(self, sql: str, column: str = "acc_no") -> None:
@@ -152,14 +157,20 @@ class FixAAdversarialTests(unittest.TestCase):
 
     def test_mixed_case_plain_in_becomes_1_eq_0(self):
         for sql, expected in (
-            ("delete from acct where status is not null and acc_no\nIn\n('1001')",
-             "delete from acct where status is not null and 1=0"),
-            ("DELETE FROM acct WHERE status Is\nNot\nNull AND acc_no in('1001')",
-             "DELETE FROM acct WHERE status Is Not Null AND 1=0"),
-            ("update acct set flag='Y' where not exists (select 1 from acct b where b.status='Q')\n"
-             " and acc_no IN ('1001','1002')",
-             "update acct set flag='Y' where not exists (select 1 from acct b where b.status='Q') "
-             "and 1=0"),
+            (
+                "delete from acct where status is not null and acc_no\nIn\n('1001')",
+                "delete from acct where status is not null and 1=0",
+            ),
+            (
+                "DELETE FROM acct WHERE status Is\nNot\nNull AND acc_no in('1001')",
+                "DELETE FROM acct WHERE status Is Not Null AND 1=0",
+            ),
+            (
+                "update acct set flag='Y' where not exists (select 1 from acct b where b.status='Q')\n"
+                " and acc_no IN ('1001','1002')",
+                "update acct set flag='Y' where not exists (select 1 from acct b where b.status='Q') "
+                "and 1=0",
+            ),
         ):
             with self.subTest(sql=sql):
                 self.assert_becomes_1_eq_0(sql, expected)
@@ -209,22 +220,34 @@ class FixAAdversarialTests(unittest.TestCase):
                 except ValueError:
                     continue  # refusing is safe
                 self.assertLessEqual(
-                    affected(self, out), affected(self, sql),
-                    f"{sql!r} -> {out!r} touches more rows than the original")
+                    affected(self, out),
+                    affected(self, sql),
+                    f"{sql!r} -> {out!r} touches more rows than the original",
+                )
 
     # --- nested parentheses ---
     def test_nested_group_becomes_1_eq_0(self):
         for sql, expected in (
-            ("DELETE FROM acct WHERE status='A' AND (flag='Z' OR acc_no IN ('1001'))",
-             "DELETE FROM acct WHERE status='A' AND (flag='Z' OR 1=0)"),
-            ("DELETE FROM acct WHERE status='A' AND ((flag='Z') OR (acc_no IN ('1001')))",
-             "DELETE FROM acct WHERE status='A' AND ((flag='Z') OR (1=0))"),
-            ("DELETE FROM acct WHERE NOT (status='B') AND (flag='Z' OR acc_no IN ('1001'))",
-             "DELETE FROM acct WHERE NOT (status='B') AND (flag='Z' OR 1=0)"),
-            ("DELETE FROM acct WHERE (status IN ('A') OR (flag NOT IN ('q') AND acc_no IN ('1001')))",
-             "DELETE FROM acct WHERE (status IN ('A') OR (flag NOT IN ('q') AND 1=0))"),
-            ("SELECT * FROM acct WHERE status='A' AND (flag='Z' OR acc_no IN ('1001'))",
-             "SELECT * FROM acct WHERE status='A' AND (flag='Z' OR 1=0)"),
+            (
+                "DELETE FROM acct WHERE status='A' AND (flag='Z' OR acc_no IN ('1001'))",
+                "DELETE FROM acct WHERE status='A' AND (flag='Z' OR 1=0)",
+            ),
+            (
+                "DELETE FROM acct WHERE status='A' AND ((flag='Z') OR (acc_no IN ('1001')))",
+                "DELETE FROM acct WHERE status='A' AND ((flag='Z') OR (1=0))",
+            ),
+            (
+                "DELETE FROM acct WHERE NOT (status='B') AND (flag='Z' OR acc_no IN ('1001'))",
+                "DELETE FROM acct WHERE NOT (status='B') AND (flag='Z' OR 1=0)",
+            ),
+            (
+                "DELETE FROM acct WHERE (status IN ('A') OR (flag NOT IN ('q') AND acc_no IN ('1001')))",
+                "DELETE FROM acct WHERE (status IN ('A') OR (flag NOT IN ('q') AND 1=0))",
+            ),
+            (
+                "SELECT * FROM acct WHERE status='A' AND (flag='Z' OR acc_no IN ('1001'))",
+                "SELECT * FROM acct WHERE status='A' AND (flag='Z' OR 1=0)",
+            ),
         ):
             with self.subTest(sql=sql):
                 self.assert_becomes_1_eq_0(sql, expected)
@@ -242,26 +265,33 @@ class FixAAdversarialTests(unittest.TestCase):
     def test_closed_function_call_before_list_is_skipped(self):
         self.assert_becomes_1_eq_0(
             "DELETE FROM acct WHERE NOT (UPPER(status) = 'B') AND acc_no IN ('1001')",
-            "DELETE FROM acct WHERE NOT (UPPER(status) = 'B') AND 1=0")
+            "DELETE FROM acct WHERE NOT (UPPER(status) = 'B') AND 1=0",
+        )
 
     # --- several IN lists, only one negated ---
     def test_multiple_lists_only_one_negated(self):
         sql = "DELETE FROM acct WHERE status NOT IN ('B') AND acc_no IN ('1001','1003') AND flag IN ('N')"
         out = self.assert_becomes_1_eq_0(sql, column="acc_no")
-        self.assertEqual(out, "DELETE FROM acct WHERE status NOT IN ('B') AND 1=0 AND flag IN ('N')")
+        self.assertEqual(
+            out, "DELETE FROM acct WHERE status NOT IN ('B') AND 1=0 AND flag IN ('N')"
+        )
         self.assert_becomes_1_eq_0(sql, column="flag")
         self.assert_rejected(sql, column="status")
 
     def test_multiple_lists_negated_one_partly_and_others_emptied(self):
-        sql = "DELETE FROM acct WHERE status NOT IN ('B','C') OR acc_no IN ('1001') OR flag IN ('Z')"
+        sql = (
+            "DELETE FROM acct WHERE status NOT IN ('B','C') OR acc_no IN ('1001') OR flag IN ('Z')"
+        )
         lists = GUI._detect_sql_in_lists(sql)
         out = GUI._reset_sql_in_lists(sql, lists, {0: {"'C'"}, 1: {"'1001'"}, 2: {"'Z'"}})
         self.assertEqual(out, "DELETE FROM acct WHERE status NOT IN ('B') OR 1=0 OR 1=0")
         self.assertLessEqual(affected(self, out), affected(self, sql))
 
     def test_multiple_lists_negation_scoped_to_its_group(self):
-        sql = ("DELETE FROM acct WHERE NOT (status IN ('B')) AND (acc_no IN ('1001') "
-               "OR NOT (flag IN ('Q')))")
+        sql = (
+            "DELETE FROM acct WHERE NOT (status IN ('B')) AND (acc_no IN ('1001') "
+            "OR NOT (flag IN ('Q')))"
+        )
         lists = GUI._detect_sql_in_lists(sql)
         self.assertEqual([i["column"] for i in lists], ["status", "acc_no", "flag"])
         self.assert_becomes_1_eq_0(sql, column="acc_no")
@@ -278,8 +308,10 @@ class FixAAdversarialTests(unittest.TestCase):
         """Review 🔴: `NOT x IN (SELECT ... WHERE col IN (...))` — emptying the inner
         list would make the outer NOT match every row, so the reset is refused
         (was wrongly pinned as a known limit: 1 row -> 3 rows)."""
-        sql = ("DELETE FROM acct WHERE NOT status IN "
-               "(SELECT status FROM acct WHERE acc_no IN ('1001'))")
+        sql = (
+            "DELETE FROM acct WHERE NOT status IN "
+            "(SELECT status FROM acct WHERE acc_no IN ('1001'))"
+        )
         self.assert_rejected(sql)
 
     def test_nested_negation_without_not_paren_rejected(self):
@@ -349,9 +381,17 @@ class _TrackedBase(unittest.TestCase):
         self.env = env
         funcs = compile_nested(
             GUI.show_reset_parameter_dialog,
-            ("load_tokens", "selected_of", "build_reset_values", "render_sql",
-             "build_detected_sql", "refresh_sql_preview", "write_sql", "reset_selected",
-             "reset_all"),
+            (
+                "load_tokens",
+                "selected_of",
+                "build_reset_values",
+                "render_sql",
+                "build_detected_sql",
+                "refresh_sql_preview",
+                "write_sql",
+                "reset_selected",
+                "reset_all",
+            ),
             env,
         )
         funcs["load_tokens"]()
@@ -376,10 +416,13 @@ class FixBTwoColumnsTests(_TrackedBase):
             self.reset_column(stub, "WHERE status")
             second = stub.sql_context.content
         mb.showerror.assert_not_called()
-        self.assertEqual(norm(first), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND status IN ('A', 'B')")
+        self.assertEqual(
+            norm(first), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND status IN ('A', 'B')"
+        )
         self.assertEqual(norm(second), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND 1=0")
-        self.assertEqual(stub._excel_parameter_values,
-                         {"WHERE acc_no": (AUTO, ""), "WHERE status": (AUTO, "")})
+        self.assertEqual(
+            stub._excel_parameter_values, {"WHERE acc_no": (AUTO, ""), "WHERE status": (AUTO, "")}
+        )
         self.assertEqual(stub._excel_parameterized_sql, second)
         self.assertEqual(affected(self, first), 0)
         self.assertEqual(affected(self, second), 0)
@@ -413,7 +456,9 @@ class FixBTwoColumnsTests(_TrackedBase):
             second = stub.sql_context.content
         mb.showerror.assert_not_called()
         mb.showwarning.assert_not_called()
-        self.assertEqual(norm(first), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND status IN ('A', 'B')")
+        self.assertEqual(
+            norm(first), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND status IN ('A', 'B')"
+        )
         self.assertEqual(norm(second), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND 1=0")
         self.assertEqual(affected(self, first), 0)
         self.assertEqual(affected(self, second), 0)
@@ -427,8 +472,10 @@ class FixBTwoColumnsTests(_TrackedBase):
         with mock.patch.object(app, "messagebox"):
             f["reset_selected"]()
         out = stub.sql_context.content
-        self.assertEqual(norm(out), "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1001') "
-                                    "AND status IN ('A', 'B')")
+        self.assertEqual(
+            norm(out),
+            "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1001') " "AND status IN ('A', 'B')",
+        )
         self.assertEqual(affected(self, out), 1)
         self.dialog.destroy.assert_not_called()
         self.assertEqual(self.column_tokens["WHERE acc_no"], ["'1001'"])
@@ -460,7 +507,9 @@ class FixBTwoColumnsTests(_TrackedBase):
         with mock.patch.object(app, "messagebox") as mb:
             f["reset_selected"]()
         mb.showwarning.assert_called_once()
-        self.assertEqual(norm(stub.sql_context.content), "DELETE FROM acct WHERE (flag='N') AND 1=0")
+        self.assertEqual(
+            norm(stub.sql_context.content), "DELETE FROM acct WHERE (flag='N') AND 1=0"
+        )
 
     def test_dialog_render_error_keeps_state(self):
         # emptied Auto WHERE where the statement type cannot be told -> kept, layout raises
@@ -527,8 +576,13 @@ class FixBReimportTests(_TrackedBase):
         }
         funcs = compile_nested(
             GUI.load_excel_template_dialog,
-            ("is_auto_where", "selected_of", "columns_with_selection", "build_pending_values",
-             "apply_parameters"),
+            (
+                "is_auto_where",
+                "selected_of",
+                "columns_with_selection",
+                "build_pending_values",
+                "apply_parameters",
+            ),
             env,
         )
         with mock.patch.object(app, "messagebox") as mb:
@@ -543,8 +597,10 @@ class FixBReimportTests(_TrackedBase):
         self.assertIn("1=0", stub.sql_context.content)
         dialog = self.import_values(stub, "acc_no", ["1003"])
         out = stub.sql_context.content
-        self.assertEqual(norm(out), "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1003') "
-                                    "AND status IN ('A', 'B')")
+        self.assertEqual(
+            norm(out),
+            "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1003') " "AND status IN ('A', 'B')",
+        )
         self.assertNotIn("1=0", out)
         self.assertEqual(stub._excel_parameter_values["WHERE acc_no"], (AUTO, "'1003'"))
         self.assertEqual(stub._excel_parameterized_sql, out)
@@ -563,8 +619,11 @@ class FixBReimportTests(_TrackedBase):
         self.assertEqual(affected(self, out), 0)
         self.import_values(stub, "acc_no", ["1001", "1002"])
         out = stub.sql_context.content
-        self.assertEqual(norm(out), "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1001', '1002') "
-                                    "AND status IN ('A')")
+        self.assertEqual(
+            norm(out),
+            "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1001', '1002') "
+            "AND status IN ('A')",
+        )
         self.assertEqual(affected(self, out), 1)
 
 
@@ -577,9 +636,14 @@ class FixBPersistenceTests(_TrackedBase):
             self.reset_column(stub, "WHERE acc_no")
         query = stub.sql_context.content
         job = {"name": "j", "profile": "P", "query": query}
-        job.update(stub._excel_state_for_job(query, stub.sql_template,
-                                             stub._excel_parameter_values,
-                                             stub._excel_parameterized_sql))
+        job.update(
+            stub._excel_state_for_job(
+                query,
+                stub.sql_template,
+                stub._excel_parameter_values,
+                stub._excel_parameterized_sql,
+            )
+        )
         self.assertEqual(job["excel_parameters"]["WHERE acc_no"], [AUTO, ""])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -598,8 +662,10 @@ class FixBPersistenceTests(_TrackedBase):
         fresh = GUI.__new__(GUI)
         fresh._apply_job_excel_state(loaded[0])
         self.assertEqual(fresh.sql_template, self.TEMPLATE)
-        self.assertEqual(fresh._excel_parameter_values,
-                         {"WHERE acc_no": (AUTO, ""), "WHERE status": (AUTO, "'A', 'B'")})
+        self.assertEqual(
+            fresh._excel_parameter_values,
+            {"WHERE acc_no": (AUTO, ""), "WHERE status": (AUTO, "'A', 'B'")},
+        )
         self.assertEqual(fresh._excel_parameterized_sql, query)
         # the reloaded state renders to exactly the saved query, and the job runs as 0 rows
         self.assertEqual(fresh._render_sql_template(), query)
@@ -612,8 +678,9 @@ class FixBPersistenceTests(_TrackedBase):
             self.reset_column(stub, "WHERE acc_no")
         query = stub.sql_context.content
         self.assertEqual(norm(query), "DELETE FROM acct WHERE (flag='N') AND 1=0")
-        state = GUI._excel_state_for_job(query, stub.sql_template, stub._excel_parameter_values,
-                                         stub._excel_parameterized_sql)
+        state = GUI._excel_state_for_job(
+            query, stub.sql_template, stub._excel_parameter_values, stub._excel_parameterized_sql
+        )
         self.assertEqual(state["excel_parameters"], {"WHERE acc_no": [AUTO, ""]})
 
 
@@ -621,14 +688,22 @@ class FixBRenderingUnchangedTests(unittest.TestCase):
     def test_append_where_with_values_unchanged(self):
         cases = [
             ("SELECT * FROM t", [("C", "'x'")], "SELECT * FROM t WHERE C IN ('x')"),
-            ("DELETE FROM acct WHERE status='A' OR flag='Z'", [("acc_no", "'1001', '1003'")],
-             "DELETE FROM acct WHERE (status='A' OR flag='Z') AND acc_no IN ('1001', '1003')"),
-            ("SELECT status, COUNT(*) FROM acct GROUP BY status ORDER BY status;",
-             [("acc_no", "'1001'"), ("flag", "'N'")],
-             "SELECT status, COUNT(*) FROM acct WHERE acc_no IN ('1001') AND flag IN ('N') "
-             "GROUP BY status ORDER BY status;"),
-            ("UPDATE acct SET flag='Y'", [("acc_no", "1001")],
-             "UPDATE acct SET flag='Y' WHERE acc_no IN (1001)"),
+            (
+                "DELETE FROM acct WHERE status='A' OR flag='Z'",
+                [("acc_no", "'1001', '1003'")],
+                "DELETE FROM acct WHERE (status='A' OR flag='Z') AND acc_no IN ('1001', '1003')",
+            ),
+            (
+                "SELECT status, COUNT(*) FROM acct GROUP BY status ORDER BY status;",
+                [("acc_no", "'1001'"), ("flag", "'N'")],
+                "SELECT status, COUNT(*) FROM acct WHERE acc_no IN ('1001') AND flag IN ('N') "
+                "GROUP BY status ORDER BY status;",
+            ),
+            (
+                "UPDATE acct SET flag='Y'",
+                [("acc_no", "1001")],
+                "UPDATE acct SET flag='Y' WHERE acc_no IN (1001)",
+            ),
         ]
         for sql, conditions, expected in cases:
             with self.subTest(sql=sql):
@@ -640,19 +715,25 @@ class FixBRenderingUnchangedTests(unittest.TestCase):
             with self.subTest(blank=repr(blank)):
                 self.assertEqual(
                     norm(GUI._append_where_conditions("DELETE FROM acct", [("acc_no", blank)])),
-                    "DELETE FROM acct WHERE 1=0")
+                    "DELETE FROM acct WHERE 1=0",
+                )
 
     def test_run_export_values_on_sqlite(self):
         stub = GUI.__new__(GUI)
         stub.sql_template = "UPDATE acct SET flag='Y' WHERE status='A'"
         stub._excel_parameter_values = {"WHERE acc_no": (AUTO, "'1001', '1002'")}
         out = stub._render_sql_template()
-        self.assertEqual(norm(out), "UPDATE acct SET flag='Y' WHERE (status='A') AND acc_no IN ('1001', '1002')")
+        self.assertEqual(
+            norm(out), "UPDATE acct SET flag='Y' WHERE (status='A') AND acc_no IN ('1001', '1002')"
+        )
         con = acct_db(self)
         self.assertEqual(con.execute(out).rowcount, 1)
 
     def test_other_parameter_kinds_return_to_placeholder(self):
-        for template in ("DELETE FROM acct WHERE acc_no = :ACC", "SELECT * FROM acct WHERE acc_no = :ACC"):
+        for template in (
+            "DELETE FROM acct WHERE acc_no = :ACC",
+            "SELECT * FROM acct WHERE acc_no = :ACC",
+        ):
             with self.subTest(template=template):
                 self.assertIsNone(GUI._reset_parameter_value(template, ":ACC", []))
                 self.assertIsNone(GUI._reset_parameter_value(template, "__FIRST_IN_LIST__", []))

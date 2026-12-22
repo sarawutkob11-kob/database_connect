@@ -86,12 +86,17 @@ class DialogHarness:
 
     @contextlib.contextmanager
     def patched(self):
-        with mock.patch.object(app, "tk", self.tk), \
-                mock.patch.object(app, "ttk", mock.MagicMock(name="ttk")), \
-                mock.patch.object(app, "scrolledtext", mock.MagicMock(name="scrolledtext")), \
-                mock.patch.object(app, "ui_button", self.ui_button), \
-                mock.patch.object(app, "ui_round_frame", self.ui_round_frame), \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app, "tk", self.tk), mock.patch.object(
+            app, "ttk", mock.MagicMock(name="ttk")
+        ), mock.patch.object(
+            app, "scrolledtext", mock.MagicMock(name="scrolledtext")
+        ), mock.patch.object(
+            app, "ui_button", self.ui_button
+        ), mock.patch.object(
+            app, "ui_round_frame", self.ui_round_frame
+        ), mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             self.mb = mb
             yield self
 
@@ -101,10 +106,10 @@ class DialogHarness:
 
     def tick(self, display: str) -> None:
         """Tick the most recently rendered checkbox whose text is `display`."""
-        calls = [c for c in self.tk.Checkbutton.call_args_list
-                 if c.kwargs.get("text") == display]
+        calls = [c for c in self.tk.Checkbutton.call_args_list if c.kwargs.get("text") == display]
         assert calls, f"no checkbox {display!r}: " + repr(
-            [c.kwargs.get("text") for c in self.tk.Checkbutton.call_args_list])
+            [c.kwargs.get("text") for c in self.tk.Checkbutton.call_args_list]
+        )
         kwargs = calls[-1].kwargs
         kwargs["variable"].set(True)
         kwargs["command"]()
@@ -134,9 +139,18 @@ def branch_db(test: unittest.TestCase) -> sqlite3.Connection:
     con = sqlite3.connect(":memory:")
     test.addCleanup(con.close)
     con.execute("CREATE TABLE t (id INTEGER, branch TEXT)")
-    con.executemany("INSERT INTO t VALUES (?, ?)", [
-        (1, "BKK"), (1, "CNX"), (2, "BKK"), (2, "CNX"), (3, "BKK"), (3, "CNX"), (4, "BKK"),
-    ])
+    con.executemany(
+        "INSERT INTO t VALUES (?, ?)",
+        [
+            (1, "BKK"),
+            (1, "CNX"),
+            (2, "BKK"),
+            (2, "CNX"),
+            (3, "BKK"),
+            (3, "CNX"),
+            (4, "BKK"),
+        ],
+    )
     con.commit()
     return con
 
@@ -191,8 +205,9 @@ class AC1EditedAfterLoadTests(unittest.TestCase):
         self.assertIn(CONFIRM, buttons)
         for value in ("1", "2", "3"):
             self.assertIn(value, h.checkbox_texts())
-        self.assertEqual(stub.sql_context.content,
-                         "DELETE FROM t WHERE id IN (1, 3) AND branch='BKK'")
+        self.assertEqual(
+            stub.sql_context.content, "DELETE FROM t WHERE id IN (1, 3) AND branch='BKK'"
+        )
         self.assertEqual(stub.sql_template, EDITED)
         self.assertEqual(stub._excel_parameter_values, {})
         self.assertIsNone(stub._excel_parameterized_sql)
@@ -201,8 +216,9 @@ class AC1EditedAfterLoadTests(unittest.TestCase):
         stub, _h, state, buttons, _mb = self.run_reset(EDITED + "\n")
         self.assertEqual(state["template"], EDITED)
         self.assertNotIn(RESET_ALL, buttons)
-        self.assertEqual(stub.sql_context.content,
-                         "DELETE FROM t WHERE id IN (1, 3) AND branch='BKK'")
+        self.assertEqual(
+            stub.sql_context.content, "DELETE FROM t WHERE id IN (1, 3) AND branch='BKK'"
+        )
 
     def test_sqlite_delete_never_wider_than_edited_sql(self):
         stub, *_ = self.run_reset(EDITED)
@@ -220,8 +236,9 @@ class AC1EditedAfterLoadTests(unittest.TestCase):
         stub, _h, state, buttons, _mb = self.run_reset(edited)
         self.assertEqual(state["template"], edited)
         self.assertNotIn(RESET_ALL, buttons)
-        self.assertEqual(stub.sql_context.content,
-                         "DELETE FROM t WHERE branch='BKK' AND id IN (1, 3)")
+        self.assertEqual(
+            stub.sql_context.content, "DELETE FROM t WHERE branch='BKK' AND id IN (1, 3)"
+        )
 
     def test_cancel_after_sync_leaves_editor_unchanged(self):
         stub = loaded_main(EDITED)
@@ -244,7 +261,8 @@ class AC2NoInListTests(unittest.TestCase):
         with h.patched():
             stub.show_reset_parameter_dialog()
         h.mb.showwarning.assert_called_once_with(
-            "Reset Parameter", NO_LIST_WARNING, parent=stub.root)
+            "Reset Parameter", NO_LIST_WARNING, parent=stub.root
+        )
         self.assertFalse(h.dialog_opened)
         self.assertEqual(h.buttons, {})
         self.assertEqual(stub.sql_context.content, sql)
@@ -261,7 +279,8 @@ class AC2NoInListTests(unittest.TestCase):
         with h.patched():
             stub.show_reset_parameter_dialog()
         h.mb.showwarning.assert_called_once_with(
-            "Reset Parameter", NO_LIST_WARNING, parent=stub.root)
+            "Reset Parameter", NO_LIST_WARNING, parent=stub.root
+        )
         self.assertFalse(h.dialog_opened)
         self.assertEqual(stub.sql_context.content, "")
 
@@ -295,8 +314,10 @@ class AC3UnchangedEditorTests(unittest.TestCase):
                 stub, h = self.open(editor)
                 with h.patched():
                     stub.show_reset_parameter_dialog()
-                    self.assertEqual(h.state_at_toplevel, {
-                        "template": T, "values": {"IDS": ("{IDS}", "1, 2, 3")}, "rendered": R})
+                    self.assertEqual(
+                        h.state_at_toplevel,
+                        {"template": T, "values": {"IDS": ("{IDS}", "1, 2, 3")}, "rendered": R},
+                    )
                     self.assertIn(RESET_ALL, h.buttons)
                     h.tick("2")
                     h.buttons[CONFIRM]()
@@ -304,8 +325,7 @@ class AC3UnchangedEditorTests(unittest.TestCase):
                 self.assertEqual(stub.sql_context.content, "DELETE FROM t WHERE id IN (1, 3)")
                 self.assertEqual(stub.sql_template, T)
                 self.assertEqual(stub._excel_parameter_values, {"IDS": ("{IDS}", "1, 3")})
-                self.assertEqual(stub._excel_parameterized_sql,
-                                 "DELETE FROM t WHERE id IN (1, 3)")
+                self.assertEqual(stub._excel_parameterized_sql, "DELETE FROM t WHERE id IN (1, 3)")
 
     def test_tracked_mode_reset_all(self):
         for editor in self.EDITORS:
@@ -349,15 +369,23 @@ class AC4NoExcelTests(unittest.TestCase):
         stub = make_main(editor)
         h = DialogHarness()
         h.stub = stub
-        patcher = (mock.patch.object(GUI, "_sync_parameter_state_with_editor", _noop_sync)
-                   if baseline else contextlib.nullcontext())
+        patcher = (
+            mock.patch.object(GUI, "_sync_parameter_state_with_editor", _noop_sync)
+            if baseline
+            else contextlib.nullcontext()
+        )
         with patcher, h.patched():
             stub.show_reset_parameter_dialog()
             buttons = sorted(h.buttons)
             h.tick("2")
             h.buttons[CONFIRM]()
-        return (stub.sql_context.content, stub.sql_template, dict(stub._excel_parameter_values),
-                stub._excel_parameterized_sql, buttons)
+        return (
+            stub.sql_context.content,
+            stub.sql_template,
+            dict(stub._excel_parameter_values),
+            stub._excel_parameterized_sql,
+            buttons,
+        )
 
     def test_detected_mode_same_as_before(self):
         editor = "DELETE FROM t WHERE id IN (1, 2, 3)"
@@ -373,7 +401,7 @@ class AC4NoExcelTests(unittest.TestCase):
     def test_sync_does_nothing_without_values(self):
         cases = [
             (None, None),
-            ("SELECT 1", None),          # stale template, values empty
+            ("SELECT 1", None),  # stale template, values empty
             ("SELECT 1", "SELECT 2"),
         ]
         for template, rendered in cases:
@@ -396,8 +424,12 @@ class AC4EditDialogsTests(unittest.TestCase):
     """reset_parameter_for_edit (Edit Job) and run_excel_tool (Edit Script):
     query_text / edit state / main state must equal the pre-fix result."""
 
-    MAIN = ("SELECT * FROM main WHERE x IN ('a')", "SELECT * FROM main WHERE x IN ({X})",
-            {"X": ("{X}", "'a'")}, "SELECT * FROM main WHERE x IN ('a')")
+    MAIN = (
+        "SELECT * FROM main WHERE x IN ('a')",
+        "SELECT * FROM main WHERE x IN ({X})",
+        {"X": ("{X}", "'a'")},
+        "SELECT * FROM main WHERE x IN ('a')",
+    )
 
     # (query in the edit box, edit state template, values, rendered)
     CASES = [
@@ -412,8 +444,12 @@ class AC4EditDialogsTests(unittest.TestCase):
         return make_main(editor, template, values, rendered)
 
     def main_state(self, stub):
-        return (stub.sql_context.content, stub.sql_template,
-                dict(stub._excel_parameter_values), stub._excel_parameterized_sql)
+        return (
+            stub.sql_context.content,
+            stub.sql_template,
+            dict(stub._excel_parameter_values),
+            stub._excel_parameterized_sql,
+        )
 
     def run_edit_job(self, query, template, values, rendered, baseline):
         stub = self.make_self()
@@ -422,10 +458,11 @@ class AC4EditDialogsTests(unittest.TestCase):
         query_text = _Text(query)
         state = {"template": template, "values": dict(values), "rendered": rendered}
         dialog = mock.MagicMock(name="edit_dialog")
-        funcs = compile_nested(GUI.edit_job, ("sync_edit_parameter_state",
-                                              "reset_parameter_for_edit"),
-                               {"query_text": query_text, "edit_excel_state": state,
-                                "self": stub, "dialog": dialog})
+        funcs = compile_nested(
+            GUI.edit_job,
+            ("sync_edit_parameter_state", "reset_parameter_for_edit"),
+            {"query_text": query_text, "edit_excel_state": state, "self": stub, "dialog": dialog},
+        )
         h = DialogHarness()
         h.stub = stub
 
@@ -436,15 +473,25 @@ class AC4EditDialogsTests(unittest.TestCase):
             return result
 
         original = GUI.show_reset_parameter_dialog
-        patcher = (mock.patch.object(GUI, "_sync_parameter_state_with_editor", _noop_sync)
-                   if baseline else contextlib.nullcontext())
-        with patcher, h.patched(), \
-                mock.patch.object(stub, "show_reset_parameter_dialog", side_effect=show):
+        patcher = (
+            mock.patch.object(GUI, "_sync_parameter_state_with_editor", _noop_sync)
+            if baseline
+            else contextlib.nullcontext()
+        )
+        with patcher, h.patched(), mock.patch.object(
+            stub, "show_reset_parameter_dialog", side_effect=show
+        ):
             funcs["reset_parameter_for_edit"]()
         self.assertIs(stub.sql_context, main_context)
         self.assertIs(stub.root, main_root)
-        return (query_text.content, state["template"], dict(state["values"]),
-                state["rendered"], sorted(h.buttons), self.main_state(stub))
+        return (
+            query_text.content,
+            state["template"],
+            dict(state["values"]),
+            state["rendered"],
+            sorted(h.buttons),
+            self.main_state(stub),
+        )
 
     def run_edit_script(self, query, template, values, rendered, baseline):
         stub = self.make_self()
@@ -452,10 +499,11 @@ class AC4EditDialogsTests(unittest.TestCase):
         query_text = _Text(query)
         state = {"template": template, "values": dict(values), "rendered": rendered}
         dialog = mock.MagicMock(name="script_dialog")
-        funcs = compile_nested(GUI._edit_group_script_dialog,
-                               ("sync_parameter_state", "run_excel_tool"),
-                               {"query_text": query_text, "excel_state": state,
-                                "self": stub, "dialog": dialog})
+        funcs = compile_nested(
+            GUI._edit_group_script_dialog,
+            ("sync_parameter_state", "run_excel_tool"),
+            {"query_text": query_text, "excel_state": state, "self": stub, "dialog": dialog},
+        )
         h = DialogHarness()
         h.stub = stub
 
@@ -464,13 +512,22 @@ class AC4EditDialogsTests(unittest.TestCase):
             h.tick("2")
             h.buttons[CONFIRM]()
 
-        patcher = (mock.patch.object(GUI, "_sync_parameter_state_with_editor", _noop_sync)
-                   if baseline else contextlib.nullcontext())
+        patcher = (
+            mock.patch.object(GUI, "_sync_parameter_state_with_editor", _noop_sync)
+            if baseline
+            else contextlib.nullcontext()
+        )
         with patcher, h.patched():
             funcs["run_excel_tool"](tool)
         self.assertIs(stub.sql_context, main_context)
-        return (query_text.content, state["template"], dict(state["values"]),
-                state["rendered"], sorted(h.buttons), self.main_state(stub))
+        return (
+            query_text.content,
+            state["template"],
+            dict(state["values"]),
+            state["rendered"],
+            sorted(h.buttons),
+            self.main_state(stub),
+        )
 
     def test_edit_job_same_as_before_fix(self):
         for name, query, template, values, rendered in self.CASES:
@@ -492,8 +549,9 @@ class AC4EditDialogsTests(unittest.TestCase):
         # unchanged -> tracked mode, value 2 removed via template
         out = self.run_edit_job(R, T, {"IDS": ("{IDS}", "1, 2, 3")}, R, baseline=False)
         self.assertEqual(out[0], "DELETE FROM t WHERE id IN (1, 3)")
-        self.assertEqual(out[1:4], (T, {"IDS": ("{IDS}", "1, 3")},
-                                    "DELETE FROM t WHERE id IN (1, 3)"))
+        self.assertEqual(
+            out[1:4], (T, {"IDS": ("{IDS}", "1, 3")}, "DELETE FROM t WHERE id IN (1, 3)")
+        )
         self.assertIn(RESET_ALL, out[4])
         # edited -> detected mode, condition kept
         out = self.run_edit_job(EDITED, T, {"IDS": ("{IDS}", "1, 2, 3")}, R, baseline=False)

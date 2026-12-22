@@ -91,9 +91,7 @@ class ErrorLogSummaryExtraTests(unittest.TestCase):
         self.assert_no_leak(summary)
 
     def test_pymysql_errno_in_args(self):
-        summary = app._error_log_summary(
-            _PymysqlError(1146, "Table 'db.FAKE_T' doesn't exist")
-        )
+        summary = app._error_log_summary(_PymysqlError(1146, "Table 'db.FAKE_T' doesn't exist"))
         self.assertTrue(summary.startswith("_PymysqlError "), summary)
         self.assert_no_leak(summary)
 
@@ -328,7 +326,9 @@ class RunLogExtraTests(unittest.TestCase):
     def test_run_password_shaped_like_code_masked_in_worker(self):
         stub = self.make_logging_stub()
         stub._connected_password_for = mock.Mock(return_value="ORA-12345")
-        stub.read_sql_dataframe.side_effect = RuntimeError("bad login ORA-12345 SELECT * FROM FAKE_T")
+        stub.read_sql_dataframe.side_effect = RuntimeError(
+            "bad login ORA-12345 SELECT * FROM FAKE_T"
+        )
         run_script(stub)
         text = self.run_log(stub)
         self.assertIn("Error       : RuntimeError code=-", text)
@@ -359,8 +359,9 @@ class BusyAndTargetTests(unittest.TestCase):
         return stub
 
     def press(self, stub, group, index=1):
-        with mock.patch.object(app.threading, "Thread", self.threads), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app.threading, "Thread", self.threads), mock.patch.object(
+            app, "messagebox"
+        ):
             stub.run_group_script(group, index, "P1")
 
     def test_second_press_while_running_is_refused(self):

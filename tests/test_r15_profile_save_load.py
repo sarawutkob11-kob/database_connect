@@ -3,6 +3,7 @@ reserved name guard, and load_profile_data clearing missing text fields.
 
 Covers R15-AC-21..25. Uses stubs only: no real Tk window, no real files.
 """
+
 import copy
 import os
 import sys
@@ -52,12 +53,24 @@ class _FakeLog:
 
 def _profiles():
     return {
-        "A": {"db_type": "PostgreSQL", "db_user": "ua", "db_password": "pa",
-              "db_host": "ha", "db_port": "5432", "db_name": "da",
-              "sql_query": "SELECT a"},
-        "B": {"db_type": "MySQL", "db_user": "ub", "db_password": "pb",
-              "db_host": "hb", "db_port": "3306", "db_name": "db",
-              "sql_query": "SELECT b"},
+        "A": {
+            "db_type": "PostgreSQL",
+            "db_user": "ua",
+            "db_password": "pa",
+            "db_host": "ha",
+            "db_port": "5432",
+            "db_name": "da",
+            "sql_query": "SELECT a",
+        },
+        "B": {
+            "db_type": "MySQL",
+            "db_user": "ub",
+            "db_password": "pb",
+            "db_host": "hb",
+            "db_port": "3306",
+            "db_name": "db",
+            "sql_query": "SELECT b",
+        },
     }
 
 
@@ -96,13 +109,15 @@ class SaveProfileDialogTests(unittest.TestCase):
         fake_ttk = mock.MagicMock()
         fake_ttk.Button.side_effect = button
         fake_ttk.Entry.return_value.get.return_value = typed_name
-        with mock.patch.object(app, "tk", fake_tk), \
-                mock.patch.object(app, "ttk", fake_ttk), \
-                mock.patch.object(app.messagebox, "showinfo"), \
-                mock.patch.object(app.messagebox, "showerror"), \
-                mock.patch.object(app.messagebox, "showwarning") as showwarning, \
-                mock.patch.object(app.messagebox, "askyesno",
-                                  return_value=answer) as askyesno:
+        with mock.patch.object(app, "tk", fake_tk), mock.patch.object(
+            app, "ttk", fake_ttk
+        ), mock.patch.object(app.messagebox, "showinfo"), mock.patch.object(
+            app.messagebox, "showerror"
+        ), mock.patch.object(
+            app.messagebox, "showwarning"
+        ) as showwarning, mock.patch.object(
+            app.messagebox, "askyesno", return_value=answer
+        ) as askyesno:
             GUI.save_profile_dialog(stub)
             commands["Save"]()
         return dialog, askyesno, showwarning
@@ -223,9 +238,7 @@ class SaveProfileDialogTests(unittest.TestCase):
                     stub = self.make_stub(current)
                     before = copy.deepcopy(stub.saved_profiles)
                     dialog, askyesno, showwarning = self.run_save(stub, typed)
-                    showwarning.assert_called_once_with(
-                        "Warning", RESERVED_MSG, parent=dialog
-                    )
+                    showwarning.assert_called_once_with("Warning", RESERVED_MSG, parent=dialog)
                     askyesno.assert_not_called()
                     self.assertEqual(stub.saved_profiles, before)
                     self.assertNotIn("last_used_profile", stub.saved_profiles)
@@ -236,6 +249,7 @@ class SaveProfileDialogTests(unittest.TestCase):
     def test_ac23_same_message_as_new_profile(self):
         # New Profile dialog uses exactly this text for the reserved name
         import inspect
+
         src = inspect.getsource(GUI)
         self.assertGreaterEqual(
             src.count(f'messagebox.showwarning("Warning", "{RESERVED_MSG}", parent=dialog)'),
@@ -297,18 +311,27 @@ class LoadProfileDataTests(unittest.TestCase):
 
     def fields(self, stub):
         return {
-            "db_type": stub.db_type.get(), "db_user": stub.db_user.get(),
-            "db_password": stub.db_password.get(), "db_host": stub.db_host.get(),
-            "db_port": stub.db_port.get(), "db_name": stub.db_name.get(),
+            "db_type": stub.db_type.get(),
+            "db_user": stub.db_user.get(),
+            "db_password": stub.db_password.get(),
+            "db_host": stub.db_host.get(),
+            "db_port": stub.db_port.get(),
+            "db_name": stub.db_name.get(),
             "sql": stub.sql_context.get(),
         }
 
     # R15-AC-24 ------------------------------------------------------------
     def test_ac24_missing_text_keys_cleared_after_full_profile(self):
         profiles = {
-            "A": {"db_type": "Oracle", "db_user": "ua", "db_password": "pa",
-                  "db_host": "ha", "db_port": "1521", "db_name": "da",
-                  "sql_query": "SELECT a"},
+            "A": {
+                "db_type": "Oracle",
+                "db_user": "ua",
+                "db_password": "pa",
+                "db_host": "ha",
+                "db_port": "1521",
+                "db_name": "da",
+                "sql_query": "SELECT a",
+            },
             "B": {"db_type": "PostgreSQL", "db_host": "hb"},
         }
         stub = self.make_stub(profiles)
@@ -346,16 +369,32 @@ class LoadProfileDataTests(unittest.TestCase):
         self.assertEqual(f["db_user"], "un")
 
     def test_ac25_full_profile_same_as_before_with_port_cleanup(self):
-        stub = self.make_stub({
-            "F": {"db_type": "MySQL", "db_user": "uf", "db_password": "pf",
-                  "db_host": "hf", "db_port": "3802:3802", "db_name": "df",
-                  "sql_query": "  SELECT f  "},
-        })
+        stub = self.make_stub(
+            {
+                "F": {
+                    "db_type": "MySQL",
+                    "db_user": "uf",
+                    "db_password": "pf",
+                    "db_host": "hf",
+                    "db_port": "3802:3802",
+                    "db_name": "df",
+                    "sql_query": "  SELECT f  ",
+                },
+            }
+        )
         self.load(stub, "F")
-        self.assertEqual(self.fields(stub), {
-            "db_type": "MySQL", "db_user": "uf", "db_password": "pf",
-            "db_host": "hf", "db_port": "3802", "db_name": "df", "sql": "SELECT f",
-        })
+        self.assertEqual(
+            self.fields(stub),
+            {
+                "db_type": "MySQL",
+                "db_user": "uf",
+                "db_password": "pf",
+                "db_host": "hf",
+                "db_port": "3802",
+                "db_name": "df",
+                "sql": "SELECT f",
+            },
+        )
 
     def test_ac25_legacy_or_empty_sql_uses_default(self):
         legacy = next(iter(GUI.LEGACY_DEFAULT_SQL_QUERIES))

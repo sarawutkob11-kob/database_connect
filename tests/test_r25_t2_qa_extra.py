@@ -37,8 +37,16 @@ class GroupsExtraTests(unittest.TestCase):
     def test_mixed_entries_good_ones_load_one_copy_and_save_keeps_copy(self):
         with tempfile.TemporaryDirectory() as d:
             stub, path = _groups_stub(d)
-            original = {"version": 1, "groups": [
-                {"name": "g1", "scripts": []}, 7, None, {"name": "g2", "scripts": []}, []]}
+            original = {
+                "version": 1,
+                "groups": [
+                    {"name": "g1", "scripts": []},
+                    7,
+                    None,
+                    {"name": "g2", "scripts": []},
+                    [],
+                ],
+            }
             _write(path, original)
             with mock.patch.object(app, "messagebox"):
                 groups = stub.load_script_groups()
@@ -54,8 +62,9 @@ class GroupsExtraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             stub, path = _groups_stub(d)
             _write(path, {"groups": {"a": {"name": "x"}}})
-            with mock.patch.object(app, "messagebox"), \
-                    mock.patch.object(app, "preserve_unreadable_file", return_value=None):
+            with mock.patch.object(app, "messagebox"), mock.patch.object(
+                app, "preserve_unreadable_file", return_value=None
+            ):
                 stub.load_script_groups()
                 self.assertFalse(stub.save_script_groups())
             self.assertEqual(_read(path), {"groups": {"a": {"name": "x"}}})
@@ -64,8 +73,9 @@ class GroupsExtraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             stub, path = _groups_stub(d)
             _write(path, {"groups": [{"name": "ok"}, "bad"]})
-            with mock.patch.object(app, "messagebox"), \
-                    mock.patch.object(app, "preserve_unreadable_file", return_value=None):
+            with mock.patch.object(app, "messagebox"), mock.patch.object(
+                app, "preserve_unreadable_file", return_value=None
+            ):
                 stub.load_script_groups()
             self.assertIs(stub._script_groups_save_blocked, True)
 
@@ -101,8 +111,11 @@ class SaveLastUsedExtraTests(unittest.TestCase):
     def test_other_fields_and_password_untouched(self):
         with tempfile.TemporaryDirectory() as d:
             stub = self._stub(d)
-            disk = {"a": {"db_user": "u", "db_password": "pw!x", "extra": [1, 2]},
-                    "new": {"db_type": "mysql"}, "last_used_profile": "old"}
+            disk = {
+                "a": {"db_user": "u", "db_password": "pw!x", "extra": [1, 2]},
+                "new": {"db_type": "mysql"},
+                "last_used_profile": "old",
+            }
             _write(stub.config_file, disk)
             stub.save_last_used_profile("new")
             data = _read(stub.config_file)
@@ -135,14 +148,23 @@ class ImportExtraTests(unittest.TestCase):
             _write(src, payload)
             stub._block_if_busy = lambda *_a, **_k: False
             stub._show_import_preview_dialog = mock.Mock()
-            with mock.patch.object(app.filedialog, "askopenfilename", return_value=src), \
-                    mock.patch.object(app, "messagebox") as mb:
+            with mock.patch.object(
+                app.filedialog, "askopenfilename", return_value=src
+            ), mock.patch.object(app, "messagebox") as mb:
                 stub.import_profiles_dialog()
             return stub, mb
 
     def test_non_dict_values_filtered(self):
-        stub, mb = self._run({"profiles": {"p": {"db_type": "oracle"}, "q": "str", "r": 5,
-                                            "last_used_profile": {"x": 1}}})
+        stub, mb = self._run(
+            {
+                "profiles": {
+                    "p": {"db_type": "oracle"},
+                    "q": "str",
+                    "r": 5,
+                    "last_used_profile": {"x": 1},
+                }
+            }
+        )
         shown = stub._show_import_preview_dialog.call_args[0][0]
         self.assertEqual(list(shown), ["p"])
 
@@ -167,18 +189,18 @@ class ReselectEdgeTests(unittest.TestCase):
         """Delete the active (only) profile, recreate same name, select it -> must load."""
         # Simulate real flow using real update_profile_list + on_profile_selected
         g = self._gui()
-        g._active_profile = "a"          # loaded by load_profile_data earlier
-        g.saved_profiles = {}            # profile deleted
+        g._active_profile = "a"  # loaded by load_profile_data earlier
+        g.saved_profiles = {}  # profile deleted
         combo_state = {"v": "a"}
         g.profile_combo.get.side_effect = lambda: combo_state["v"]
         g.profile_combo.set.side_effect = lambda v: combo_state.__setitem__("v", v)
         g.profile_combo.__setitem__ = mock.Mock()
         g.engine = None
         g._reset_profile_connection_state = mock.Mock()
-        g.update_profile_list()          # after delete: combo cleared
+        g.update_profile_list()  # after delete: combo cleared
         self.assertEqual(combo_state["v"], "")
-        g.saved_profiles = {"a": {"db_user": "NEW"}}   # re-created / imported
-        combo_state["v"] = "a"           # user picks it
+        g.saved_profiles = {"a": {"db_user": "NEW"}}  # re-created / imported
+        combo_state["v"] = "a"  # user picks it
         g.on_profile_selected()
         g.load_profile_data.assert_called_once_with("a")
 

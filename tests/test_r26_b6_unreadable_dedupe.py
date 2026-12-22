@@ -325,7 +325,9 @@ class QaExtraTests(_Case):
                 fh.write(BROKEN_A)
             for _ in range(2):
                 self.gui.load_script_groups()
-        self.assertEqual(len(glob.glob(os.path.join(glob.escape(sub), "script_groups_unreadable_*.json"))), 1)
+        self.assertEqual(
+            len(glob.glob(os.path.join(glob.escape(sub), "script_groups_unreadable_*.json"))), 1
+        )
 
 
 if __name__ == "__main__":

@@ -128,13 +128,13 @@ class _T2Text:
 T2_JOBS: List[Any] = [
     {"name": "j1", "profile": "P"},
     {"name": "j2", "profile": "Q"},
-    {"name": "j3"},                       # no profile key
-    "P",                                  # str, not a dict
-    None,                                 # not a dict
-    ["profile", "P"],                     # list, not a dict
+    {"name": "j3"},  # no profile key
+    "P",  # str, not a dict
+    None,  # not a dict
+    ["profile", "P"],  # list, not a dict
     {"name": "j4", "profile": "P"},
-    {"name": "j5", "profile": " P"},      # leading space
-    {"name": "j6", "profile": "p"},       # different case
+    {"name": "j5", "profile": " P"},  # leading space
+    {"name": "j6", "profile": "p"},  # different case
     {"name": "j7", "profile": None},
 ]
 T2_GROUPS: List[Any] = [
@@ -172,14 +172,14 @@ def _t2_stub(
     stub.update_profile_list = mock.Mock()
     stub._refresh_script_groups_window = mock.Mock()
     stub.load_script_groups = mock.Mock(
-        side_effect=AssertionError("must not read script_groups.json"))
+        side_effect=AssertionError("must not read script_groups.json")
+    )
     stub._script_groups_path = mock.Mock(
-        side_effect=AssertionError("must not touch script_groups.json"))
+        side_effect=AssertionError("must not touch script_groups.json")
+    )
     stub.save_profiles = mock.Mock(return_value=True)
-    stub.save_jobs = mock.Mock(
-        side_effect=AssertionError("T2 tests must not save jobs"))
-    stub.save_script_groups = mock.Mock(
-        side_effect=AssertionError("T2 tests must not save groups"))
+    stub.save_jobs = mock.Mock(side_effect=AssertionError("T2 tests must not save jobs"))
+    stub.save_script_groups = mock.Mock(side_effect=AssertionError("T2 tests must not save groups"))
     # T3 territory: never run the real deletion step from T2 tests.
     stub._delete_profile_jobs_and_groups = mock.Mock(return_value=[])
     return stub
@@ -187,16 +187,17 @@ def _t2_stub(
 
 def _named(names: Any) -> Any:
     """Predicate stand-in: True only for dicts whose "name" is in `names`."""
+
     def predicate(item: Any, _profile_name: str) -> bool:
         return isinstance(item, dict) and item.get("name") in names
+
     return predicate
 
 
 def _patch_predicate(predicate: Any = None) -> Any:
     """Patch `_belongs_to_profile`: wrap the real one, or use `predicate`."""
     kwargs = (
-        {"side_effect": predicate} if predicate is not None
-        else {"wraps": app._belongs_to_profile}
+        {"side_effect": predicate} if predicate is not None else {"wraps": app._belongs_to_profile}
     )
     return mock.patch("database_connect_gui._belongs_to_profile", **kwargs)
 
@@ -206,8 +207,7 @@ class TestDeleteProfileCountsWithPredicate(unittest.TestCase):
     shared predicate for both Jobs and Script Groups."""
 
     def _run(self, stub: Any, answer: Any = None, predicate: Any = None):
-        with _patch_predicate(predicate) as spy, \
-                mock.patch.object(app, "messagebox") as mb:
+        with _patch_predicate(predicate) as spy, mock.patch.object(app, "messagebox") as mb:
             mb.askyesnocancel.return_value = answer
             mb.askyesno.return_value = answer
             stub.delete_profile()
@@ -221,8 +221,8 @@ class TestDeleteProfileCountsWithPredicate(unittest.TestCase):
 
         calls = spy.call_args_list
         self.assertEqual(len(calls), len(jobs_before) + len(groups_before))
-        job_calls = calls[:len(jobs_before)]
-        group_calls = calls[len(jobs_before):]
+        job_calls = calls[: len(jobs_before)]
+        group_calls = calls[len(jobs_before) :]
         for call, job in zip(job_calls, jobs_before):
             with self.subTest(job=job):
                 self.assertEqual(call.args, (job, "P"))
@@ -241,12 +241,10 @@ class TestDeleteProfileCountsWithPredicate(unittest.TestCase):
         message = mb.askyesnocancel.call_args[0][1]
         # Count how many times the (wrapped, real) predicate returned True.
         job_true = sum(
-            1 for c in spy.call_args_list[:len(T2_JOBS)]
-            if app._belongs_to_profile(*c.args)
+            1 for c in spy.call_args_list[: len(T2_JOBS)] if app._belongs_to_profile(*c.args)
         )
         group_true = sum(
-            1 for c in spy.call_args_list[len(T2_JOBS):]
-            if app._belongs_to_profile(*c.args)
+            1 for c in spy.call_args_list[len(T2_JOBS) :] if app._belongs_to_profile(*c.args)
         )
         self.assertEqual(job_true, 2)
         self.assertEqual(group_true, 3)
@@ -266,8 +264,7 @@ class TestDeleteProfileCountsWithPredicate(unittest.TestCase):
         self.assertIn("Profile นี้มี 1 Job และ 1 Script Group", message)
 
     def test_non_dict_items_are_not_counted(self) -> None:
-        jobs = ["P", None, ["profile", "P"], 7, ("profile", "P"),
-                {"name": "only", "profile": "P"}]
+        jobs = ["P", None, ["profile", "P"], 7, ("profile", "P"), {"name": "only", "profile": "P"}]
         groups = ["P", None, {"profile": "P"}, 3.5, {"profile": "P"}]
         stub = _t2_stub(jobs=jobs, groups=groups)
         _, mb = self._run(stub)
@@ -281,9 +278,7 @@ class TestDeleteProfileCountsWithPredicate(unittest.TestCase):
         spy, mb = self._run(stub, answer=False)
         self.assertEqual(spy.call_count, len(T2_JOBS) + len(T2_GROUPS))
         mb.askyesnocancel.assert_not_called()
-        mb.askyesno.assert_called_once_with(
-            "Confirm Delete", "ต้องการลบ Profile 'EMPTY' หรือไม่?"
-        )
+        mb.askyesno.assert_called_once_with("Confirm Delete", "ต้องการลบ Profile 'EMPTY' หรือไม่?")
         self.assertIn("EMPTY", stub.saved_profiles)
         stub.save_profiles.assert_not_called()
 
@@ -355,15 +350,11 @@ class TestDeleteStepUsesPredicate(unittest.TestCase):
         spy, notes = self._call(stub, predicate=chosen)
 
         self.assertEqual(notes, [])
-        self.assertEqual(
-            stub.saved_jobs, [j for j in jobs_before if not chosen(j, "P")])
-        self.assertEqual(
-            stub.script_groups,
-            [g for g in groups_before if not chosen(g, "P")])
+        self.assertEqual(stub.saved_jobs, [j for j in jobs_before if not chosen(j, "P")])
+        self.assertEqual(stub.script_groups, [g for g in groups_before if not chosen(g, "P")])
         # Items of profile P (old condition) are kept: predicate said no.
         self.assertIn({"name": "j1", "profile": "P"}, stub.saved_jobs)
-        self.assertIn({"name": "g1", "profile": "P", "scripts": []},
-                      stub.script_groups)
+        self.assertIn({"name": "g1", "profile": "P", "scripts": []}, stub.script_groups)
         stub.save_jobs.assert_called_once_with()
         stub.save_script_groups.assert_called_once_with()
         stub._refresh_script_groups_window.assert_called_once_with(None)
@@ -374,8 +365,7 @@ class TestDeleteStepUsesPredicate(unittest.TestCase):
         for call in spy.call_args_list:
             self.assertEqual(call.args[1], "P")
 
-    def test_predicate_false_for_every_group_skips_save_and_refresh(
-            self) -> None:
+    def test_predicate_false_for_every_group_skips_save_and_refresh(self) -> None:
         stub = _t3_stub()
         groups_before = list(stub.script_groups)
 
@@ -398,12 +388,8 @@ class TestDeleteStepUsesPredicate(unittest.TestCase):
         stub = _t3_stub()
         _, notes = self._call(stub)
         self.assertEqual(notes, [])
-        self.assertEqual(
-            stub.saved_jobs,
-            [j for j in T2_JOBS if not _old_condition(j, "P")])
-        self.assertEqual(
-            stub.script_groups,
-            [g for g in T2_GROUPS if not _old_condition(g, "P")])
+        self.assertEqual(stub.saved_jobs, [j for j in T2_JOBS if not _old_condition(j, "P")])
+        self.assertEqual(stub.script_groups, [g for g in T2_GROUPS if not _old_condition(g, "P")])
         for non_dict in ("P", None, ["profile", "P"]):
             self.assertIn(non_dict, stub.saved_jobs)
         for non_dict in ("P", 42, ("profile", "P")):
@@ -414,12 +400,10 @@ class TestDeleteStepRollbackAndChecked(unittest.TestCase):
     """AC-9: rollback, _checked_job_ids and notes keep their behaviour."""
 
     JOB_FAIL_NOTE = (
-        "⚠️ ลบ Profile แล้ว แต่ลบ Job / Script Group ของ Profile นี้"
-        "ไม่สำเร็จ — ยังอยู่ครบ"
+        "⚠️ ลบ Profile แล้ว แต่ลบ Job / Script Group ของ Profile นี้" "ไม่สำเร็จ — ยังอยู่ครบ"
     )
     GROUP_FAIL_NOTE = (
-        "⚠️ ลบ Profile และ Job แล้ว แต่ลบ Script Group ไม่สำเร็จ"
-        " — Script Group ยังอยู่"
+        "⚠️ ลบ Profile และ Job แล้ว แต่ลบ Script Group ไม่สำเร็จ" " — Script Group ยังอยู่"
     )
 
     def test_save_jobs_false_restores_jobs_and_skips_groups(self) -> None:
@@ -456,9 +440,7 @@ class TestDeleteStepRollbackAndChecked(unittest.TestCase):
         for restored, original in zip(stub.script_groups, groups_before):
             self.assertIs(restored, original)
         # Jobs stay deleted (their save succeeded).
-        self.assertEqual(
-            stub.saved_jobs,
-            [j for j in T2_JOBS if not _old_condition(j, "P")])
+        self.assertEqual(stub.saved_jobs, [j for j in T2_JOBS if not _old_condition(j, "P")])
         stub.save_script_groups.assert_called_once_with()
         stub._refresh_script_groups_window.assert_not_called()
 
@@ -475,30 +457,27 @@ class TestDeleteStepRollbackAndChecked(unittest.TestCase):
 
         removed_ids = {id(j) for j in jobs_before if chosen(j, "P")}
         self.assertEqual(len(removed_ids), 2)
-        self.assertEqual(stub._checked_job_ids,
-                         (all_ids - removed_ids) | {id(other)})
+        self.assertEqual(stub._checked_job_ids, (all_ids - removed_ids) | {id(other)})
 
 
 class TestDeleteProfileEndToEndCounts(unittest.TestCase):
     """AC-5 / AC-8: dialog numbers equal what is actually deleted (Yes)."""
 
     def _run_yes(self, stub: Any, predicate: Any = None) -> Any:
-        with _patch_predicate(predicate), \
-                mock.patch.object(app, "messagebox") as mb:
+        with _patch_predicate(predicate), mock.patch.object(app, "messagebox") as mb:
             mb.askyesnocancel.return_value = True
             stub.delete_profile()
         return mb
 
-    def _shown_and_deleted(self, stub: Any, mb: Any, jobs_before: list,
-                           groups_before: list) -> Tuple[int, int]:
+    def _shown_and_deleted(
+        self, stub: Any, mb: Any, jobs_before: list, groups_before: list
+    ) -> Tuple[int, int]:
         message = mb.askyesnocancel.call_args[0][1]
-        match = re.search(
-            r"Profile นี้มี (\d+) Job และ (\d+) Script Group", message)
+        match = re.search(r"Profile นี้มี (\d+) Job และ (\d+) Script Group", message)
         self.assertIsNotNone(match)
         shown_jobs, shown_groups = int(match.group(1)), int(match.group(2))
         self.assertEqual(shown_jobs, len(jobs_before) - len(stub.saved_jobs))
-        self.assertEqual(
-            shown_groups, len(groups_before) - len(stub.script_groups))
+        self.assertEqual(shown_groups, len(groups_before) - len(stub.script_groups))
         return shown_jobs, shown_groups
 
     def test_real_predicate_counts_match_deleted(self) -> None:
@@ -509,15 +488,10 @@ class TestDeleteProfileEndToEndCounts(unittest.TestCase):
         shown = self._shown_and_deleted(stub, mb, jobs_before, groups_before)
         self.assertEqual(shown, (2, 3))
         self.assertNotIn("P", stub.saved_profiles)
-        mb.showinfo.assert_called_once_with(
-            "Success", "ลบ Profile 'P' เรียบร้อย")
+        mb.showinfo.assert_called_once_with("Success", "ลบ Profile 'P' เรียบร้อย")
         mb.showwarning.assert_not_called()
-        self.assertEqual(
-            stub.saved_jobs,
-            [j for j in T2_JOBS if not _old_condition(j, "P")])
-        self.assertEqual(
-            stub.script_groups,
-            [g for g in T2_GROUPS if not _old_condition(g, "P")])
+        self.assertEqual(stub.saved_jobs, [j for j in T2_JOBS if not _old_condition(j, "P")])
+        self.assertEqual(stub.script_groups, [g for g in T2_GROUPS if not _old_condition(g, "P")])
         stub._refresh_script_groups_window.assert_called_once_with(None)
 
     def test_patched_predicate_counts_match_deleted(self) -> None:
@@ -554,18 +528,49 @@ class TestDeleteProfileEndToEndCounts(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 _T4_NAMES: List[Any] = [
-    "employees", "EMP", "orders", "Orders", "ORDERS", 2024, "order", "select",
-    "My Table", "a-b", 'a"b', "order_items", "", "_x", "x1", "1x", "user",
-    "my schema", "ชื่อ", "Emp$1", "a.b",
+    "employees",
+    "EMP",
+    "orders",
+    "Orders",
+    "ORDERS",
+    2024,
+    "order",
+    "select",
+    "My Table",
+    "a-b",
+    'a"b',
+    "order_items",
+    "",
+    "_x",
+    "x1",
+    "1x",
+    "user",
+    "my schema",
+    "ชื่อ",
+    "Emp$1",
+    "a.b",
 ]
 _T4_FALLBACK_TYPES = [
-    "MySQL", "Microsoft SQL Server", "", "SQLite", "Unknown DB", "oracle",
-    "postgresql", "mysql", " PostgreSQL", "Oracle ",
+    "MySQL",
+    "Microsoft SQL Server",
+    "",
+    "SQLite",
+    "Unknown DB",
+    "oracle",
+    "postgresql",
+    "mysql",
+    " PostgreSQL",
+    "Oracle ",
 ]
 # sys.modules entries that block every DB driver import (AC-16).
 _BLOCKED_DRIVERS = {
-    "oracledb": None, "cx_Oracle": None, "psycopg2": None,
-    "psycopg": None, "pymysql": None, "MySQLdb": None, "pyodbc": None,
+    "oracledb": None,
+    "cx_Oracle": None,
+    "psycopg2": None,
+    "psycopg": None,
+    "pymysql": None,
+    "MySQLdb": None,
+    "pyodbc": None,
     "pymssql": None,
 }
 
@@ -603,16 +608,12 @@ class TestQuoteIdentifierBranches(unittest.TestCase):
     def test_postgresql_matches_pgdialect(self) -> None:
         for name in _T4_NAMES:
             with self.subTest(name=name):
-                self.assertEqual(
-                    app._quote_identifier_if_needed(name, "PostgreSQL"), _pg(name)
-                )
+                self.assertEqual(app._quote_identifier_if_needed(name, "PostgreSQL"), _pg(name))
 
     def test_oracle_matches_oracledialect(self) -> None:
         for name in _T4_NAMES:
             with self.subTest(name=name):
-                self.assertEqual(
-                    app._quote_identifier_if_needed(name, "Oracle"), _ora(name)
-                )
+                self.assertEqual(app._quote_identifier_if_needed(name, "Oracle"), _ora(name))
 
     def test_fallback_types_match_postgresql(self) -> None:
         for db in _T4_FALLBACK_TYPES:
@@ -633,8 +634,21 @@ class TestQuoteIdentifierBranches(unittest.TestCase):
                     self.assertTrue(out.startswith('"') and out.endswith('"'), out)
 
     def test_oracle_and_postgresql_branches_differ_somewhere(self) -> None:
-        candidates = ["uid", "level", "rowid", "number", "size", "file", "mode",
-                      "comment", "session", "access", "_x", "x$", "x#"]
+        candidates = [
+            "uid",
+            "level",
+            "rowid",
+            "number",
+            "size",
+            "file",
+            "mode",
+            "comment",
+            "session",
+            "access",
+            "_x",
+            "x$",
+            "x#",
+        ]
         diffs = [n for n in candidates if _ora(n) != _pg(n)]
         self.assertTrue(diffs, "need names where the dialects differ")
         for n in diffs:
@@ -679,16 +693,53 @@ _T5_AC11_ROWS: List[Tuple[Any, Any, Any]] = [
     ("d", "public", "order_items"),
 ]
 _T5_UNKNOWN_TYPES = [
-    "SQLite", "", "oracle", "mysql", "Unknown DB", "Oracle ", "ORACLE",
-    "postgresql", " PostgreSQL", "MySQL ", "microsoft sql server",
+    "SQLite",
+    "",
+    "oracle",
+    "mysql",
+    "Unknown DB",
+    "Oracle ",
+    "ORACLE",
+    "postgresql",
+    " PostgreSQL",
+    "MySQL ",
+    "microsoft sql server",
     "Microsoft SQL Server ",
 ]
 # upper case, special chars, leading digit, reserved words, edge values
 _T5_NAMES: List[Any] = [
-    "employees", "EMPLOYEES", "Orders", "MixedCase", "HR", "My Table", "a-b",
-    'a"b', "a.b", "Emp$1", "x#", "ชื่อ", "Ñame", "1x", "2024", 2024, "order",
-    "select", "table", "user", "from", "uid", "level", "rowid", "number",
-    "_x", "order_items", "", "   ", None, "t]x", "a`b",
+    "employees",
+    "EMPLOYEES",
+    "Orders",
+    "MixedCase",
+    "HR",
+    "My Table",
+    "a-b",
+    'a"b',
+    "a.b",
+    "Emp$1",
+    "x#",
+    "ชื่อ",
+    "Ñame",
+    "1x",
+    "2024",
+    2024,
+    "order",
+    "select",
+    "table",
+    "user",
+    "from",
+    "uid",
+    "level",
+    "rowid",
+    "number",
+    "_x",
+    "order_items",
+    "",
+    "   ",
+    None,
+    "t]x",
+    "a`b",
 ]
 
 
@@ -765,10 +816,11 @@ class TestTablesSelectSqlMySQLAndSqlServer(unittest.TestCase):
     def test_ac13_exact_values(self) -> None:
         cases = [
             (("MySQL", "appdb", "sales", "orders"), "SELECT * FROM `sales`.`orders`"),
-            (("Microsoft SQL Server", "db1", "dbo", "Orders"),
-             "SELECT * FROM [db1].[dbo].[Orders]"),
-            (("Microsoft SQL Server", "db", "dbo", "t]x"),
-             "SELECT * FROM [db].[dbo].[t]]x]"),
+            (
+                ("Microsoft SQL Server", "db1", "dbo", "Orders"),
+                "SELECT * FROM [db1].[dbo].[Orders]",
+            ),
+            (("Microsoft SQL Server", "db", "dbo", "t]x"), "SELECT * FROM [db].[dbo].[t]]x]"),
             (("MySQL", "", "", ""), "SELECT * FROM ``.``"),
         ]
         for args, exp in cases:
@@ -777,7 +829,8 @@ class TestTablesSelectSqlMySQLAndSqlServer(unittest.TestCase):
 
     def test_mysql_sqlserver_do_not_call_quote_helper(self) -> None:
         with mock.patch.object(
-            app, "_quote_identifier_if_needed",
+            app,
+            "_quote_identifier_if_needed",
             wraps=app._quote_identifier_if_needed,
         ) as spy:
             app._tables_select_sql("MySQL", "a", "order", "Orders")

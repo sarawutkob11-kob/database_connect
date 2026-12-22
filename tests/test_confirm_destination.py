@@ -31,8 +31,9 @@ DML = [{"name": "J1", "query": "UPDATE t SET a = 1"}]
 
 def connected_stub():
     """Connected to P1 / Oracle / host1 / SVC; afterwards the screen says P2 / host2."""
-    stub = make_stub(profile="P2", db_type="MySQL", user="other", host="host2",
-                     port="3306", database="OTHERDB")
+    stub = make_stub(
+        profile="P2", db_type="MySQL", user="other", host="host2", port="3306", database="OTHERDB"
+    )
     stub.db_password.set(SECRET)
     engine = mock.Mock(name="engine_P1")
     stub.engine = engine
@@ -54,10 +55,10 @@ class ConfirmDestinationTests(unittest.TestCase):
 
     def test_destination_from_snapshot(self):
         stub = connected_stub()
-        self.assertEqual(GUI._confirm_destination(stub._run_target),
-                         ("P1", "Oracle · host1 / SVC"))
-        self.assertEqual(stub._confirm_destination(stub._run_target),
-                         ("P1", "Oracle · host1 / SVC"))
+        self.assertEqual(GUI._confirm_destination(stub._run_target), ("P1", "Oracle · host1 / SVC"))
+        self.assertEqual(
+            stub._confirm_destination(stub._run_target), ("P1", "Oracle · host1 / SVC")
+        )
 
     def test_dialog_shows_host1_never_host2_or_password(self):
         for pass_target in (True, False):
@@ -80,14 +81,22 @@ class ConfirmDestinationTests(unittest.TestCase):
 
     def test_dialog_result_is_returned(self):
         stub = connected_stub()
-        with mock.patch.object(app, "ui_dialog", return_value=True), \
-                mock.patch.object(app, "ui_round_frame", return_value=(mock.Mock(), mock.Mock())):
+        with mock.patch.object(app, "ui_dialog", return_value=True), mock.patch.object(
+            app, "ui_round_frame", return_value=(mock.Mock(), mock.Mock())
+        ):
             self.assertIs(stub._confirm_data_change(DML, target=stub._run_target), True)
 
     def test_screen_fields_not_read(self):
         stub = connected_stub()
-        for name in ("db_type", "db_user", "db_password", "db_host", "db_port", "db_name",
-                     "profile_combo"):
+        for name in (
+            "db_type",
+            "db_user",
+            "db_password",
+            "db_host",
+            "db_port",
+            "db_name",
+            "profile_combo",
+        ):
             field = mock.Mock(name=name)
             field.get.side_effect = AssertionError(f"{name} read")
             setattr(stub, name, field)
@@ -114,12 +123,14 @@ class ProfileSnapshotTests(unittest.TestCase):
     def test_real_connect_then_switch_combo(self):
         from sqlalchemy import create_engine as real_create_engine
 
-        stub = make_stub(profile="P1", db_type="PostgreSQL", user="u", host="host1",
-                         port="5432", database="db1")
+        stub = make_stub(
+            profile="P1", db_type="PostgreSQL", user="u", host="host1", port="5432", database="db1"
+        )
         engine = real_create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        with mock.patch.object(app, "create_engine", return_value=engine), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
+            app, "messagebox"
+        ):
             stub.connect_database()
         stub.profile_combo.set("P2")
         stub.db_host.set("host2")
@@ -128,8 +139,7 @@ class ProfileSnapshotTests(unittest.TestCase):
 
     def test_empty_profile_shows_dash(self):
         stub = connected_stub()
-        stub._run_target = RunTarget(stub.engine,
-                                     ConnectionInfo("", "Oracle", "u", "h", "", ""))
+        stub._run_target = RunTarget(stub.engine, ConnectionInfo("", "Oracle", "u", "h", "", ""))
         _r, labels, _c = capture_confirm_dialog(stub, DML)
         self.assertEqual(shown_destination(labels), ("-", "Oracle · h"))
 
@@ -166,8 +176,7 @@ class RunLogTests(unittest.TestCase):
         written = []
         stub._write_run_log = written.append
         stub._start_stoppable_run(target=stub._run_target)
-        self.assertEqual(written,
-                         ["\n===== RUN  profile=P1  Oracle  scott@host1:1521/SVC =====\n"])
+        self.assertEqual(written, ["\n===== RUN  profile=P1  Oracle  scott@host1:1521/SVC =====\n"])
 
     def test_given_target_wins_over_current(self):
         stub = connected_stub()
@@ -239,8 +248,10 @@ class CallersPassTargetTests(unittest.TestCase):
             with self.subTest(method=method):
                 tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(GUI, method))))
                 captures = [
-                    n for n in ast.walk(tree)
-                    if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                    n
+                    for n in ast.walk(tree)
+                    if isinstance(n, ast.Assign)
+                    and isinstance(n.value, ast.Call)
                     and isinstance(n.value.func, ast.Attribute)
                     and n.value.func.attr == "_capture_run_target"
                 ]
@@ -248,8 +259,10 @@ class CallersPassTargetTests(unittest.TestCase):
                 target_name = captures[0].targets[0].id
                 for callee in callees:
                     calls = [
-                        n for n in ast.walk(tree)
-                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        n
+                        for n in ast.walk(tree)
+                        if isinstance(n, ast.Call)
+                        and isinstance(n.func, ast.Attribute)
                         and n.func.attr == callee
                     ]
                     self.assertEqual(len(calls), 1, callee)

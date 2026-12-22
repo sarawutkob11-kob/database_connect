@@ -23,8 +23,10 @@ class ExportControlCharTests(_ExportCase):
         super().setUp()
         # T6 guard needs real widgets; this stub has none
         patch = mock.patch.object(
-            app.DatabaseConnectorGUI, "_block_if_job_profile_mismatch",
-            return_value=False, create=True,
+            app.DatabaseConnectorGUI,
+            "_block_if_job_profile_mismatch",
+            return_value=False,
+            create=True,
         )
         patch.start()
         self.addCleanup(patch.stop)
@@ -37,7 +39,11 @@ class ExportControlCharTests(_ExportCase):
     def test_failed_error_and_query_with_control_chars(self):
         self.read_sql = mock.Mock(side_effect=RuntimeError(f"bo{BAD}om"))
         jobs = [
-            {"name": "Good", "query": "SELECT 1", "_export_dataframe": app.pd.DataFrame({"a": [1]})},
+            {
+                "name": "Good",
+                "query": "SELECT 1",
+                "_export_dataframe": app.pd.DataFrame({"a": [1]}),
+            },
             {"name": "Bad", "query": f"SELECT{BAD} c FROM t"},
         ]
         wb = self.run_export(jobs)
@@ -48,10 +54,16 @@ class ExportControlCharTests(_ExportCase):
 
     def test_annotation_and_no_data_sql_lines(self):
         jobs = [
-            {"name": "Data", "query": f"SELECT{BAD} a\nFROM t",
-             "_export_dataframe": app.pd.DataFrame({"a": ["v"]})},
-            {"name": "Empty", "query": f"SELECT{BAD} a",
-             "_export_dataframe": app.pd.DataFrame(columns=["a"])},
+            {
+                "name": "Data",
+                "query": f"SELECT{BAD} a\nFROM t",
+                "_export_dataframe": app.pd.DataFrame({"a": ["v"]}),
+            },
+            {
+                "name": "Empty",
+                "query": f"SELECT{BAD} a",
+                "_export_dataframe": app.pd.DataFrame(columns=["a"]),
+            },
         ]
         wb = self.run_export(jobs)
         # R26 Q7: BAD starts with \x0b, which splits the line again
@@ -81,8 +93,10 @@ class PasteNotLoggedTests(unittest.TestCase):
         self.addCleanup(self._destroy)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        for p in (mock.patch.object(app, "APP_DIR", tmp.name),
-                  mock.patch.object(app, "messagebox")):
+        for p in (
+            mock.patch.object(app, "APP_DIR", tmp.name),
+            mock.patch.object(app, "messagebox"),
+        ):
             p.start()
             self.addCleanup(p.stop)
         self.gui = app.DatabaseConnectorGUI(self.root)

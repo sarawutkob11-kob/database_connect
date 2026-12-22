@@ -132,8 +132,7 @@ class TestRunAllJobProfileGuard(_PatchedRun):
         stub.run_selected_job(jobs_override=jobs)
 
         self.assertIn(
-            "⛔ Run all ไม่ได้เริ่มงาน: Job Profile คือ 'P2' "
-            "แต่ Profile ที่เลือกคือ 'P1'\n",
+            "⛔ Run all ไม่ได้เริ่มงาน: Job Profile คือ 'P2' " "แต่ Profile ที่เลือกคือ 'P1'\n",
             stub.results_text.inserted,
         )
         stub._prepare_run_sql.assert_not_called()
@@ -173,8 +172,7 @@ class TestExportGroupJobProfileGuard(_PatchedRun):
         dialog = self._export(stub, jobs_override=jobs, file_prefix="G")
 
         self.assertIn(
-            "⛔ Export ไม่ได้เริ่มงาน: Job Profile คือ 'P2' "
-            "แต่ Profile ที่เลือกคือ 'P1'\n",
+            "⛔ Export ไม่ได้เริ่มงาน: Job Profile คือ 'P2' " "แต่ Profile ที่เลือกคือ 'P1'\n",
             stub.results_text.inserted,
         )
         dialog.asksaveasfilename.assert_not_called()
@@ -192,9 +190,7 @@ class TestExportGroupJobProfileGuard(_PatchedRun):
 
     def test_export_without_override_is_unchanged(self) -> None:
         stub = make_stub("P1")
-        stub.get_jobs_to_run.return_value = [
-            {"name": "B", "profile": "P2", "query": "SELECT 2"}
-        ]
+        stub.get_jobs_to_run.return_value = [{"name": "B", "profile": "P2", "query": "SELECT 2"}]
 
         dialog = self._export(stub)
 

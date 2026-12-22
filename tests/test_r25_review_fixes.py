@@ -121,7 +121,9 @@ def _load_bb63fb0():
     try:
         source = subprocess.run(
             ["git", "show", "bb63fb0:database_connect_gui.py"],
-            cwd=ROOT, capture_output=True, check=True,
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -180,21 +182,19 @@ class OracleBeginBlockTests(unittest.TestCase):
     def test_same_split_as_bb63fb0(self):
         for sql in ORACLE_SAME_AS_BB63FB0:
             with self.subTest(sql=sql):
-                self.assertEqual(
-                    app.split_sql_statements(sql), self.old.split_sql_statements(sql))
+                self.assertEqual(app.split_sql_statements(sql), self.old.split_sql_statements(sql))
 
     def test_same_strip_as_bb63fb0(self):
         for sql in ORACLE_SAME_AS_BB63FB0:
             with self.subTest(sql=sql):
-                self.assertEqual(
-                    app.strip_sql_terminator(sql), self.old.strip_sql_terminator(sql))
+                self.assertEqual(app.strip_sql_terminator(sql), self.old.strip_sql_terminator(sql))
 
     def test_same_statement_count_as_bb63fb0(self):
         for sql in ORACLE_SAME_AS_BB63FB0:
             with self.subTest(sql=sql):
                 self.assertEqual(
-                    app.assess_sql(sql).statement_count,
-                    self.old.assess_sql(sql).statement_count)
+                    app.assess_sql(sql).statement_count, self.old.assess_sql(sql).statement_count
+                )
 
     def test_named_reads_are_one_block(self):
         for sql in ("BEGIN read.proc(1); END;", "BEGIN isolation.p; END;"):
@@ -203,10 +203,12 @@ class OracleBeginBlockTests(unittest.TestCase):
                 self.assertEqual(app.strip_sql_terminator(sql), sql)
 
     def test_txn_words_used_as_names_are_blocks(self):
-        for word in ("TRAN", "TRANSACTION", "WORK", "ISOLATION", "READ",
-                     "DEFERRABLE", "NOT"):
-            for sql in (f"BEGIN {word}.p; END;", f"BEGIN {word}(1); END;",
-                        f"BEGIN {word} := 1; END;"):
+        for word in ("TRAN", "TRANSACTION", "WORK", "ISOLATION", "READ", "DEFERRABLE", "NOT"):
+            for sql in (
+                f"BEGIN {word}.p; END;",
+                f"BEGIN {word}(1); END;",
+                f"BEGIN {word} := 1; END;",
+            ):
                 with self.subTest(sql=sql):
                     self.assertEqual(len(app.split_sql_statements(sql)), 1)
 
@@ -248,16 +250,35 @@ class FailedProfileLoadTests(unittest.TestCase):
         stub._handoff_switching = False
         stub._block_if_busy.return_value = False
         stub.saved_profiles = {
-            "A": {"db_type": "Oracle", "db_user": "ua", "db_password": "",
-                  "db_host": "ha", "db_port": "1521", "db_name": "da",
-                  "sql_query": "select a from dual"},
+            "A": {
+                "db_type": "Oracle",
+                "db_user": "ua",
+                "db_password": "",
+                "db_host": "ha",
+                "db_port": "1521",
+                "db_name": "da",
+                "sql_query": "select a from dual",
+            },
             # null sql_query: .strip() fails after the host field is written
-            "B": {"db_type": "PostgreSQL", "db_user": "ub", "db_password": "",
-                  "db_host": "hb", "db_port": "5432", "db_name": "db",
-                  "sql_query": None},
+            "B": {
+                "db_type": "PostgreSQL",
+                "db_user": "ub",
+                "db_password": "",
+                "db_host": "hb",
+                "db_port": "5432",
+                "db_name": "db",
+                "sql_query": None,
+            },
         }
-        for field in ("db_type", "db_user", "db_password", "db_host", "db_port",
-                      "db_name", "sql_context"):
+        for field in (
+            "db_type",
+            "db_user",
+            "db_password",
+            "db_host",
+            "db_port",
+            "db_name",
+            "sql_context",
+        ):
             setattr(stub, field, _FakeEntry())
         stub.LEGACY_DEFAULT_SQL_QUERIES = ()
         stub.DEFAULT_SQL_QUERY = "SELECT 1"

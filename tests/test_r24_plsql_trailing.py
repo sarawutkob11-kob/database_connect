@@ -32,9 +32,7 @@ def _prepare(sql):
     stub.results_text = mock.Mock()
     stub._current_table_data_tables = mock.Mock(return_value={})
     with mock.patch.object(app, "messagebox") as mb:
-        result = app.DatabaseConnectorGUI._prepare_run_sql(
-            stub, [{"name": "J", "query": sql}]
-        )
+        result = app.DatabaseConnectorGUI._prepare_run_sql(stub, [{"name": "J", "query": sql}])
     return result, mb
 
 
@@ -171,9 +169,7 @@ class Ac26Tests(unittest.TestCase):
         )
 
     def test_slash_after_pg_function(self):
-        self.assertEqual(
-            len(split_sql_statements(PG_FUNC[:-1] + "\n/\nDELETE FROM t")), 2
-        )
+        self.assertEqual(len(split_sql_statements(PG_FUNC[:-1] + "\n/\nDELETE FROM t")), 2)
 
     def test_oracle_proc_slash_delete(self):
         self.assertEqual(

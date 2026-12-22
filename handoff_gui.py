@@ -3,6 +3,7 @@
 Mixed into DatabaseConnectorGUI. Never import database_connect_gui here: the
 app runs as __main__, so an import would load a second copy of the module.
 """
+
 import tkinter as tk
 from typing import Optional
 
@@ -152,7 +153,9 @@ class HandoffGlueMixin:
             target = resolve_handoff_target(
                 # groups the window hides must not make a name ambiguous
                 self._handoff_usable_groups(groups, request.profile_name),
-                request.profile_name, request.group_name, request.script_name,
+                request.profile_name,
+                request.group_name,
+                request.script_name,
                 known_profiles=tuple(getattr(self, "saved_profiles", {}) or ()),
                 current_profile=self.profile_combo.get(),
             )
@@ -195,8 +198,8 @@ class HandoffGlueMixin:
         return {
             "db_type": self.db_type.get(),
             "entries": [
-                (w, w.get()) for w in (self.db_user, self.db_password, self.db_host,
-                                       self.db_port, self.db_name)
+                (w, w.get())
+                for w in (self.db_user, self.db_password, self.db_host, self.db_port, self.db_name)
             ],
             "sql": self.sql_context.get("1.0", "end-1c"),
             # Excel session that _reset_profile_session_state clears at the
@@ -263,9 +266,8 @@ class HandoffGlueMixin:
             # A deferred reset still queued (restore failed, so it was not
             # cancelled; fail-safe: it keeps running) closes the old
             # connection a moment later even though it is still open now.
-            self._handoff_close_pending = (
-                not self._handoff_connection_closed
-                and isinstance(getattr(self, "_reset_after_id", None), str)
+            self._handoff_close_pending = not self._handoff_connection_closed and isinstance(
+                getattr(self, "_reset_after_id", None), str
             )
         return switched
 
@@ -317,8 +319,9 @@ class HandoffGlueMixin:
         except tk.TclError:
             pass
 
-    def _report_handoff(self, request_id: Optional[str], status: HandoffStatus,
-                        note: Optional[str] = None) -> None:
+    def _report_handoff(
+        self, request_id: Optional[str], status: HandoffStatus, note: Optional[str] = None
+    ) -> None:
         """Non-blocking message: request_id + status (+ fixed note text; the
         only name it may carry is the Profile switched to). No SQL/payload."""
         message = note or self._HANDOFF_MESSAGES.get(status, status.value)

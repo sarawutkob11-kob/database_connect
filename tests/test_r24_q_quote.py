@@ -29,9 +29,21 @@ def strings(sql):
 
 
 LITERALS = [
-    "q'[x;y]'", "Q'{x;y}'", "q'<x;y>'", "q'(x;y)'", "q'!x;y!'",
-    "nq'[x;y]'", "NQ'{x;y}'", "Nq'<x;y>'", "nQ'(x;y)'",
-    "q'#x;y#'", "q'|x;y|'", "q'/x;y/'", "q'~x;y~'", "q'xx;yx'", "q'*x;y*'",
+    "q'[x;y]'",
+    "Q'{x;y}'",
+    "q'<x;y>'",
+    "q'(x;y)'",
+    "q'!x;y!'",
+    "nq'[x;y]'",
+    "NQ'{x;y}'",
+    "Nq'<x;y>'",
+    "nQ'(x;y)'",
+    "q'#x;y#'",
+    "q'|x;y|'",
+    "q'/x;y/'",
+    "q'~x;y~'",
+    "q'xx;yx'",
+    "q'*x;y*'",
 ]
 
 
@@ -96,8 +108,12 @@ class TestDelimiters(unittest.TestCase):
 
 class TestFallbackToOldBehaviour(unittest.TestCase):
     def test_q_quote_followed_by_whitespace(self):
-        for sql in ("SELECT q' [x]' FROM d", "SELECT q'\t[x]' FROM d",
-                    "SELECT q'\n[x]' FROM d", "SELECT nq' x' FROM d"):
+        for sql in (
+            "SELECT q' [x]' FROM d",
+            "SELECT q'\t[x]' FROM d",
+            "SELECT q'\n[x]' FROM d",
+            "SELECT nq' x' FROM d",
+        ):
             with self.subTest(sql=sql):
                 t = toks(sql)
                 words = [x[1] for x in t if x[0] == "word"]
@@ -126,8 +142,13 @@ class TestFallbackToOldBehaviour(unittest.TestCase):
 
 class TestUnterminated(unittest.TestCase):
     def test_ac22_unterminated_is_not_q_quote(self):
-        for sql in ("q'[abc", "SELECT q'[abc; SELECT 2", "SELECT nq'{abc",
-                    "SELECT q'!abc!", "SELECT q'[abc]"):
+        for sql in (
+            "q'[abc",
+            "SELECT q'[abc; SELECT 2",
+            "SELECT nq'{abc",
+            "SELECT q'!abc!",
+            "SELECT q'[abc]",
+        ):
             with self.subTest(sql=sql):
                 t = toks(sql)
                 # old behaviour: q/nq is a word, the quote starts a plain string
@@ -159,9 +180,7 @@ class TestUnterminated(unittest.TestCase):
                 self.assertEqual(a.risk, risk)
 
     def test_placeholder_after_non_closed_q_quote_kept(self):
-        self.assertEqual(
-            _detect_sql_placeholders("SELECT q'x' FROM t WHERE a = :id"), [":id"]
-        )
+        self.assertEqual(_detect_sql_placeholders("SELECT q'x' FROM t WHERE a = :id"), [":id"])
 
     def test_closed_q_quote_still_single_string_token(self):
         t = strings("SELECT q'xx' FROM t")
@@ -176,16 +195,18 @@ class TestUnterminated(unittest.TestCase):
 class TestNotQQuote(unittest.TestCase):
     def test_ac22_words_ending_in_q(self):
         t = toks("SELECT faq FROM t WHERE x = 'a'")
-        self.assertEqual([x[1] for x in t if x[0] == "word"],
-                         ["SELECT", "FAQ", "FROM", "T", "WHERE", "X"])
+        self.assertEqual(
+            [x[1] for x in t if x[0] == "word"], ["SELECT", "FAQ", "FROM", "T", "WHERE", "X"]
+        )
         self.assertEqual([x[1] for x in t if x[0] == "string"], ["'a'"])
 
     def test_ac22_bare_q_and_nq_columns(self):
         t = toks("SELECT nq, 'a;b' FROM t")
         self.assertEqual(t[1][:2], ("word", "NQ"))
         self.assertEqual([x[1] for x in t if x[0] == "string"], ["'a;b'"])
-        self.assertEqual(split_sql_statements("SELECT nq, 'a;b' FROM t"),
-                         ["SELECT nq, 'a;b' FROM t"])
+        self.assertEqual(
+            split_sql_statements("SELECT nq, 'a;b' FROM t"), ["SELECT nq, 'a;b' FROM t"]
+        )
 
     def test_faq_followed_by_quote_not_q_quote(self):
         # word chars glue: "faq'[a;b]'" -> word FAQ then plain string "'[a;b]'"
@@ -212,8 +233,7 @@ class TestNotQQuote(unittest.TestCase):
 
     def test_other_n_words(self):
         t = toks("SELECT n'a;b' FROM d")  # national string, not q-quote
-        self.assertEqual(split_sql_statements("SELECT n'a;b' FROM d"),
-                         ["SELECT n'a;b' FROM d"])
+        self.assertEqual(split_sql_statements("SELECT n'a;b' FROM d"), ["SELECT n'a;b' FROM d"])
         self.assertEqual(t[1][:2], ("word", "N"))
         self.assertEqual(t[2][1], "'a;b'")
 
@@ -229,9 +249,15 @@ class TestNotQQuote(unittest.TestCase):
 
 class TestInsideLiteralNotInterpreted(unittest.TestCase):
     CONTENT = [
-        ("semicolon", "a;b"), ("dash comment", "a -- b"), ("block comment", "a /* b"),
-        ("colon", "a :id b"), ("braced", "a {{x}} b"), ("single brace", "{x}"),
-        ("quote", "it's"), ("dq", 'say "hi"'), ("multi", " -- :id {{x}} ; /* '"),
+        ("semicolon", "a;b"),
+        ("dash comment", "a -- b"),
+        ("block comment", "a /* b"),
+        ("colon", "a :id b"),
+        ("braced", "a {{x}} b"),
+        ("single brace", "{x}"),
+        ("quote", "it's"),
+        ("dq", 'say "hi"'),
+        ("multi", " -- :id {{x}} ; /* '"),
         ("newline", "line1\nline2;\n"),
     ]
 
@@ -305,9 +331,7 @@ class TestSlashLines(unittest.TestCase):
 
     def test_slash_inside_and_outside(self):
         sql = "SELECT q'[x\n/\ny]' FROM d\n/\nSELECT 2"
-        self.assertEqual(
-            split_sql_statements(sql), ["SELECT q'[x\n/\ny]' FROM d", "SELECT 2"]
-        )
+        self.assertEqual(split_sql_statements(sql), ["SELECT q'[x\n/\ny]' FROM d", "SELECT 2"])
 
     def test_q_quote_containing_slash_line_in_plsql(self):
         sql = "BEGIN\n  v := q'[a\n/\nb]';\nEND;\n/\nSELECT 2"
@@ -316,10 +340,8 @@ class TestSlashLines(unittest.TestCase):
         self.assertIn("q'[a\n/\nb]'", parts[0])
 
     def test_strip_terminator_keeps_q_quote(self):
-        self.assertEqual(strip_sql_terminator("SELECT q'[a;]' FROM d;"),
-                         "SELECT q'[a;]' FROM d")
-        self.assertEqual(strip_sql_terminator("SELECT q'[a;]' FROM d\n/"),
-                         "SELECT q'[a;]' FROM d")
+        self.assertEqual(strip_sql_terminator("SELECT q'[a;]' FROM d;"), "SELECT q'[a;]' FROM d")
+        self.assertEqual(strip_sql_terminator("SELECT q'[a;]' FROM d\n/"), "SELECT q'[a;]' FROM d")
 
 
 class TestAssessAndClassify(unittest.TestCase):
@@ -368,8 +390,8 @@ class TestAutoWhere(unittest.TestCase):
     def test_existing_where_with_q_quote_condition(self):
         sql = "SELECT * FROM d WHERE a = q'[x;y]' ORDER BY 1"
         layout = _sql_where_layout(sql)
-        self.assertEqual(sql[layout.condition[0]:layout.condition[1]], "a = q'[x;y]'")
-        self.assertEqual(sql[layout.insert_at:], " ORDER BY 1")
+        self.assertEqual(sql[layout.condition[0] : layout.condition[1]], "a = q'[x;y]'")
+        self.assertEqual(sql[layout.insert_at :], " ORDER BY 1")
 
     def test_semicolon_in_literal_not_multi_statement(self):
         sql = "SELECT * FROM d WHERE a = q'[x;y]'"

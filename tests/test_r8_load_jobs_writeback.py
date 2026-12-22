@@ -105,10 +105,12 @@ _REAL_OPEN = open
 
 def _open_except_tmp() -> Callable[..., Any]:
     """`open` that refuses only *.tmp paths (a .tmp locked by another program)."""
+
     def fake_open(path: Any, *args: Any, **kwargs: Any) -> Any:
         if str(path).endswith(".tmp"):
             raise PermissionError(13, "tmp is locked")
         return _REAL_OPEN(path, *args, **kwargs)
+
     return fake_open
 
 
@@ -130,16 +132,18 @@ class WriteBackFailureTests(unittest.TestCase):
     ) -> Tuple[Any, ...]:
         """Returns (result, stub, tmp listing, bytes before, bytes after, stdout, mb, handle spy)."""
         if error is None:
-            error = PermissionError(13, "file is locked by OneDrive") if mode == "replace" \
+            error = (
+                PermissionError(13, "file is locked by OneDrive")
+                if mode == "replace"
                 else OSError(28, "No space left on device")
+            )
         out = io.StringIO() if stdout is None else stdout
         with tempfile.TemporaryDirectory() as tmp:
             stub = make_stub(tmp, profiles)
             before = write_legacy(stub.jobs_file)
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(GUI, "_handle_unreadable_file") as handle, \
-                    mock.patch("sys.stdout", out), \
-                    failure_patch(mode, error):
+            with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                GUI, "_handle_unreadable_file"
+            ) as handle, mock.patch("sys.stdout", out), failure_patch(mode, error):
                 result = stub.load_jobs()
             listing = sorted(os.listdir(tmp))
             after = read_bytes(stub.jobs_file)
@@ -173,17 +177,20 @@ class WriteBackFailureTests(unittest.TestCase):
     def test_ac1_ac3_ac4_ac5_both_failure_modes(self):
         for mode in FAIL_MODES:
             with self.subTest(mode=mode):
-                result, stub, listing, before, after, _out, mb, handle, _e = \
-                    self._run_failing_load(mode)
+                result, stub, listing, before, after, _out, mb, handle, _e = self._run_failing_load(
+                    mode
+                )
                 self._assert_ac1_to_5(result, stub, listing, before, after, mb, handle)
 
     def test_ac2_no_profiles_gives_default(self):
         for mode in FAIL_MODES:
             with self.subTest(mode=mode):
-                result, stub, listing, before, after, _out, mb, handle, _e = \
-                    self._run_failing_load(mode, profiles={})
-                self._assert_ac1_to_5(result, stub, listing, before, after, mb, handle,
-                                      first_profile="DEFAULT")
+                result, stub, listing, before, after, _out, mb, handle, _e = self._run_failing_load(
+                    mode, profiles={}
+                )
+                self._assert_ac1_to_5(
+                    result, stub, listing, before, after, mb, handle, first_profile="DEFAULT"
+                )
                 self.assertEqual(result[0]["profile"], "DEFAULT")
                 self.assertEqual(result[2]["profile"], "DEFAULT")
 
@@ -209,10 +216,11 @@ class WriteBackFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stub = make_stub(tmp)
             write_legacy(stub.jobs_file)
-            with mock.patch.object(app, "messagebox"), \
-                    mock.patch("sys.stdout", io.StringIO()), \
-                    failure_patch("replace", OSError("x")), \
-                    mock.patch.object(app.os, "remove") as remove:
+            with mock.patch.object(app, "messagebox"), mock.patch(
+                "sys.stdout", io.StringIO()
+            ), failure_patch("replace", OSError("x")), mock.patch.object(
+                app.os, "remove"
+            ) as remove:
                 stub.load_jobs()
             remove.assert_called_once_with(f"{stub.jobs_file}.tmp")
 
@@ -229,9 +237,9 @@ class WriteBackFailureTests(unittest.TestCase):
                         failing = failure_patch("atomic", OSError("x"))
                     else:
                         failing = mock.patch("builtins.open", side_effect=_open_except_tmp())
-                    with mock.patch.object(app, "messagebox"), \
-                            mock.patch("sys.stdout", io.StringIO()), failing, \
-                            mock.patch.object(app.os, "remove") as remove:
+                    with mock.patch.object(app, "messagebox"), mock.patch(
+                        "sys.stdout", io.StringIO()
+                    ), failing, mock.patch.object(app.os, "remove") as remove:
                         result = stub.load_jobs()
                     self.assertEqual(result, expected_jobs("P1"))
                     remove.assert_not_called()
@@ -245,12 +253,13 @@ class WriteBackFailureTests(unittest.TestCase):
                     stub = make_stub(tmp)
                     before = write_legacy(stub.jobs_file)
                     # os.remove patch ends before TemporaryDirectory cleanup (R8-R6)
-                    with mock.patch.object(app, "messagebox") as mb, \
-                            mock.patch.object(GUI, "_handle_unreadable_file") as handle, \
-                            mock.patch("sys.stdout", out), \
-                            failure_patch(mode, PermissionError(13, "locked")), \
-                            mock.patch.object(app.os, "remove",
-                                              side_effect=OSError(5, "Access is denied")) as remove:
+                    with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                        GUI, "_handle_unreadable_file"
+                    ) as handle, mock.patch("sys.stdout", out), failure_patch(
+                        mode, PermissionError(13, "locked")
+                    ), mock.patch.object(
+                        app.os, "remove", side_effect=OSError(5, "Access is denied")
+                    ) as remove:
                         result = stub.load_jobs()
                     if mode == "replace":
                         remove.assert_called_once_with(f"{stub.jobs_file}.tmp")
@@ -280,24 +289,28 @@ class WriteBackFailureTests(unittest.TestCase):
                 self.assertNotIn("Error loading jobs", out.getvalue())
 
     def test_ac7_cp874_console_cannot_encode_message(self):
-        error_text = "locked \U0001F512 by sync ❌"
+        error_text = "locked \U0001f512 by sync ❌"
         # precondition: this message really cannot be printed on cp874
         probe = cp874_stdout()
         with self.assertRaises(UnicodeEncodeError):
             print(f"Cannot write migrated jobs back to x: {error_text}", file=probe)
         for mode in FAIL_MODES:
             with self.subTest(mode=mode):
-                error = PermissionError(13, error_text) if mode == "replace" else OSError(error_text)
-                result, stub, listing, before, after, out, mb, handle, _e = \
-                    self._run_failing_load(mode, stdout=cp874_stdout(), error=error)
+                error = (
+                    PermissionError(13, error_text) if mode == "replace" else OSError(error_text)
+                )
+                result, stub, listing, before, after, out, mb, handle, _e = self._run_failing_load(
+                    mode, stdout=cp874_stdout(), error=error
+                )
                 self._assert_ac1_to_5(result, stub, listing, before, after, mb, handle)
                 self.assertNotIn("saved_jobs.json.tmp", listing)
 
     def test_ac7_stdout_write_raises_oserror(self):
         for mode in FAIL_MODES:
             with self.subTest(mode=mode):
-                result, stub, listing, before, after, _out, mb, handle, _e = \
-                    self._run_failing_load(mode, stdout=_ClosedPipe())
+                result, stub, listing, before, after, _out, mb, handle, _e = self._run_failing_load(
+                    mode, stdout=_ClosedPipe()
+                )
                 self._assert_ac1_to_5(result, stub, listing, before, after, mb, handle)
                 self.assertNotIn("saved_jobs.json.tmp", listing)
 
@@ -308,9 +321,9 @@ class WriteBackFailureTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     stub = make_stub(tmp)
                     write_legacy(stub.jobs_file)
-                    with mock.patch.object(app, "messagebox"), \
-                            mock.patch("sys.stdout", None), \
-                            failure_patch(mode, OSError("x")):
+                    with mock.patch.object(app, "messagebox"), mock.patch(
+                        "sys.stdout", None
+                    ), failure_patch(mode, OSError("x")):
                         self.assertEqual(stub.load_jobs(), expected_jobs("P1"))
 
     def test_base_exception_not_swallowed(self):
@@ -318,8 +331,9 @@ class WriteBackFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stub = make_stub(tmp)
             write_legacy(stub.jobs_file)
-            with mock.patch.object(app, "messagebox"), mock.patch("sys.stdout", io.StringIO()), \
-                    failure_patch("atomic", KeyboardInterrupt()):
+            with mock.patch.object(app, "messagebox"), mock.patch(
+                "sys.stdout", io.StringIO()
+            ), failure_patch("atomic", KeyboardInterrupt()):
                 with self.assertRaises(KeyboardInterrupt):
                     stub.load_jobs()
 
@@ -334,9 +348,9 @@ class NextSaveTests(unittest.TestCase):
                     stub = make_stub(tmp)
                     write_legacy(stub.jobs_file)
                     error = PermissionError(13, "locked") if mode == "replace" else OSError("x")
-                    with mock.patch.object(app, "messagebox"), \
-                            mock.patch("sys.stdout", io.StringIO()), \
-                            failure_patch(mode, error):
+                    with mock.patch.object(app, "messagebox"), mock.patch(
+                        "sys.stdout", io.StringIO()
+                    ), failure_patch(mode, error):
                         loaded = stub.load_jobs()
                     # patch released
                     stub.saved_jobs = loaded
@@ -352,9 +366,9 @@ class NextSaveTests(unittest.TestCase):
 
                     # AC-9: reload -> nothing to migrate -> no write
                     bytes_before = read_bytes(stub.jobs_file)
-                    with mock.patch.object(app, "messagebox") as mb2, \
-                            mock.patch.object(app, "write_json_atomic",
-                                              wraps=app.write_json_atomic) as spy:
+                    with mock.patch.object(app, "messagebox") as mb2, mock.patch.object(
+                        app, "write_json_atomic", wraps=app.write_json_atomic
+                    ) as spy:
                         again = stub.load_jobs()
                     spy.assert_not_called()
                     assert_no_dialog(self, mb2)
@@ -371,11 +385,11 @@ class RegressionLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stub = make_stub(tmp)
             write_legacy(stub.jobs_file)
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch.object(GUI, "_handle_unreadable_file") as handle, \
-                    mock.patch("sys.stdout", out), \
-                    mock.patch.object(app, "write_json_atomic",
-                                      wraps=app.write_json_atomic) as spy:
+            with mock.patch.object(app, "messagebox") as mb, mock.patch.object(
+                GUI, "_handle_unreadable_file"
+            ) as handle, mock.patch("sys.stdout", out), mock.patch.object(
+                app, "write_json_atomic", wraps=app.write_json_atomic
+            ) as spy:
                 result = stub.load_jobs()
             expected = expected_jobs("P1")
             self.assertEqual(result, expected)
@@ -403,10 +417,11 @@ class RegressionLockTests(unittest.TestCase):
                     write_bytes(stub.jobs_file, data)
                     old_ns = 1_500_000_000_000_000_000
                     os.utime(stub.jobs_file, ns=(old_ns, old_ns))
-                    with mock.patch.object(app, "messagebox") as mb, \
-                            mock.patch("sys.stdout", out), \
-                            mock.patch.object(app, "write_json_atomic",
-                                              wraps=app.write_json_atomic) as spy:
+                    with mock.patch.object(app, "messagebox") as mb, mock.patch(
+                        "sys.stdout", out
+                    ), mock.patch.object(
+                        app, "write_json_atomic", wraps=app.write_json_atomic
+                    ) as spy:
                         result = stub.load_jobs()
                     spy.assert_not_called()
                     self.assertEqual(result, json.loads(data.decode("utf-8")))
@@ -429,10 +444,11 @@ class RegressionLockTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     stub = make_stub(tmp)
                     write_bytes(stub.jobs_file, data)
-                    with mock.patch.object(app, "messagebox") as mb, \
-                            mock.patch("sys.stdout", out), \
-                            mock.patch.object(app, "write_json_atomic",
-                                              wraps=app.write_json_atomic) as spy:
+                    with mock.patch.object(app, "messagebox") as mb, mock.patch(
+                        "sys.stdout", out
+                    ), mock.patch.object(
+                        app, "write_json_atomic", wraps=app.write_json_atomic
+                    ) as spy:
                         result = stub.load_jobs()
                     self.assertEqual(result, [])
                     spy.assert_not_called()
@@ -442,8 +458,11 @@ class RegressionLockTests(unittest.TestCase):
                     self.assertTrue(message.startswith("Cannot read saved_jobs.json:"), message)
                     mb.showerror.assert_not_called()
                     mb.showinfo.assert_not_called()
-                    copies = [n for n in os.listdir(tmp)
-                              if n.startswith("saved_jobs_unreadable_") and n.endswith(".json")]
+                    copies = [
+                        n
+                        for n in os.listdir(tmp)
+                        if n.startswith("saved_jobs_unreadable_") and n.endswith(".json")
+                    ]
                     self.assertEqual(len(copies), 1, os.listdir(tmp))
                     self.assertEqual(read_bytes(os.path.join(tmp, copies[0])), data)
                     self.assertIs(stub._jobs_save_blocked, False)
@@ -457,9 +476,9 @@ class RegressionLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stub = make_stub(tmp)
             write_bytes(stub.jobs_file, data)
-            with mock.patch.object(app, "messagebox"), \
-                    mock.patch("sys.stdout", io.StringIO()), \
-                    mock.patch.object(app, "preserve_unreadable_file", return_value=None):
+            with mock.patch.object(app, "messagebox"), mock.patch(
+                "sys.stdout", io.StringIO()
+            ), mock.patch.object(app, "preserve_unreadable_file", return_value=None):
                 result = stub.load_jobs()
             self.assertEqual(result, [])
             self.assertIs(stub._jobs_save_blocked, True)
@@ -474,10 +493,9 @@ class RegressionLockTests(unittest.TestCase):
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
             stub = make_stub(tmp)
-            with mock.patch.object(app, "messagebox") as mb, \
-                    mock.patch("sys.stdout", out), \
-                    mock.patch.object(app, "write_json_atomic",
-                                      wraps=app.write_json_atomic) as spy:
+            with mock.patch.object(app, "messagebox") as mb, mock.patch(
+                "sys.stdout", out
+            ), mock.patch.object(app, "write_json_atomic", wraps=app.write_json_atomic) as spy:
                 result = stub.load_jobs()
             self.assertEqual(result, [])
             spy.assert_not_called()

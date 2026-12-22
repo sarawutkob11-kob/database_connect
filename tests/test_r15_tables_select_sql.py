@@ -24,12 +24,20 @@ ConnectionInfo = app.ConnectionInfo
 RunTarget = app.RunTarget
 
 ORACLE_INFO = ConnectionInfo(
-    profile="P1", db_type="Oracle", user="hr", host="ora-db", port="1521",
+    profile="P1",
+    db_type="Oracle",
+    user="hr",
+    host="ora-db",
+    port="1521",
     database="ORCLPDB",
 )
 ORACLE_SCREEN = dict(
-    db_type="Oracle", db_user="hr", db_password="pw-ora", db_host="ora-db",
-    db_port="1521", db_name="ORCLPDB",
+    db_type="Oracle",
+    db_user="hr",
+    db_password="pw-ora",
+    db_host="ora-db",
+    db_port="1521",
+    db_name="ORCLPDB",
 )
 MSSQL = "Microsoft SQL Server"
 
@@ -52,27 +60,30 @@ class TablesSelectSqlTests(unittest.TestCase):
 
     # R15-AC-12
     def test_ac12_oracle_uses_schema_not_database(self):
-        self.assertEqual(self.sql("Oracle", ("ORCLPDB", "hr", "employees")),
-                         "SELECT * FROM hr.employees")
+        self.assertEqual(
+            self.sql("Oracle", ("ORCLPDB", "hr", "employees")), "SELECT * FROM hr.employees"
+        )
 
     # R15-AC-13
     def test_ac13_mysql_uses_schema_backticks(self):
-        self.assertEqual(self.sql("MySQL", ("appdb", "sales", "orders")),
-                         "SELECT * FROM `sales`.`orders`")
+        self.assertEqual(
+            self.sql("MySQL", ("appdb", "sales", "orders")), "SELECT * FROM `sales`.`orders`"
+        )
 
     # R15-AC-14
     def test_ac14_postgresql_and_sql_server(self):
-        self.assertEqual(self.sql("PostgreSQL", ("mydb", "public", "orders")),
-                         "SELECT * FROM public.orders")
-        self.assertEqual(self.sql(MSSQL, ("db1", "dbo", "Orders")),
-                         "SELECT * FROM [db1].[dbo].[Orders]")
+        self.assertEqual(
+            self.sql("PostgreSQL", ("mydb", "public", "orders")), "SELECT * FROM public.orders"
+        )
+        self.assertEqual(
+            self.sql(MSSQL, ("db1", "dbo", "Orders")), "SELECT * FROM [db1].[dbo].[Orders]"
+        )
 
     # R15-AC-15 (every value in the spec, in order)
     def test_ac15_special_names(self):
         cases = [
             ("Oracle", ("X", "hr", "My Table"), 'SELECT * FROM hr."My Table"'),
-            ("PostgreSQL", ("d", "Sales", "Order Items"),
-             'SELECT * FROM "Sales"."Order Items"'),
+            ("PostgreSQL", ("d", "Sales", "Order Items"), 'SELECT * FROM "Sales"."Order Items"'),
             ("PostgreSQL", ("d", "public", 'a"b'), 'SELECT * FROM public."a""b"'),
             ("PostgreSQL", ("d", "public", "order"), 'SELECT * FROM public."order"'),
             ("PostgreSQL", ("d", "public", 2024), 'SELECT * FROM public."2024"'),
@@ -96,19 +107,15 @@ class TablesSelectSqlTests(unittest.TestCase):
 
     def test_oracle_case_rules(self):
         # Oracle: lower case = unquoted (case-insensitive); upper/mixed case kept
-        self.assertEqual(self.sql("Oracle", ("P", "hr", "employees")),
-                         "SELECT * FROM hr.employees")
-        self.assertEqual(self.sql("Oracle", ("P", "HR", "EMPLOYEES")),
-                         'SELECT * FROM "HR"."EMPLOYEES"')
-        self.assertEqual(self.sql("Oracle", ("P", "Hr", "Emp")),
-                         'SELECT * FROM "Hr"."Emp"')
+        self.assertEqual(self.sql("Oracle", ("P", "hr", "employees")), "SELECT * FROM hr.employees")
+        self.assertEqual(
+            self.sql("Oracle", ("P", "HR", "EMPLOYEES")), 'SELECT * FROM "HR"."EMPLOYEES"'
+        )
+        self.assertEqual(self.sql("Oracle", ("P", "Hr", "Emp")), 'SELECT * FROM "Hr"."Emp"')
         # Oracle reserved word / leading digit / special char
-        self.assertEqual(self.sql("Oracle", ("P", "hr", "select")),
-                         'SELECT * FROM hr."select"')
-        self.assertEqual(self.sql("Oracle", ("P", "hr", "1tab")),
-                         'SELECT * FROM hr."1tab"')
-        self.assertEqual(self.sql("Oracle", ("P", "hr", 'a"b')),
-                         'SELECT * FROM hr."a""b"')
+        self.assertEqual(self.sql("Oracle", ("P", "hr", "select")), 'SELECT * FROM hr."select"')
+        self.assertEqual(self.sql("Oracle", ("P", "hr", "1tab")), 'SELECT * FROM hr."1tab"')
+        self.assertEqual(self.sql("Oracle", ("P", "hr", 'a"b')), 'SELECT * FROM hr."a""b"')
 
     def test_postgresql_more_quoting(self):
         cases = [
@@ -124,12 +131,14 @@ class TablesSelectSqlTests(unittest.TestCase):
                 self.assertEqual(self.sql("PostgreSQL", row), expected)
 
     def test_sql_server_bracket_everywhere(self):
-        self.assertEqual(self.sql(MSSQL, ("a]b", "c]]d", "e f")),
-                         "SELECT * FROM [a]]b].[c]]]]d].[e f]")
+        self.assertEqual(
+            self.sql(MSSQL, ("a]b", "c]]d", "e f")), "SELECT * FROM [a]]b].[c]]]]d].[e f]"
+        )
 
     def test_mysql_ignores_database_and_doubles_every_backtick(self):
-        self.assertEqual(self.sql("MySQL", ("ignored`db", "s`", "``t")),
-                         "SELECT * FROM `s```.`````t`")
+        self.assertEqual(
+            self.sql("MySQL", ("ignored`db", "s`", "``t")), "SELECT * FROM `s```.`````t`"
+        )
 
     def test_empty_names_do_not_crash(self):
         self.assertEqual(self.sql(MSSQL, ("", "", "")), "SELECT * FROM [].[].[]")
@@ -141,15 +150,19 @@ class TablesSelectSqlTests(unittest.TestCase):
     # point 4: unknown db_type -> PostgreSQL rules
     def test_unknown_db_type_uses_postgresql_rules(self):
         rows = [
-            ("mydb", "public", "orders"), ("d", "Sales", "Order Items"),
-            ("d", "public", "order"), ("d", "public", 2024), ("d", "public", 'a"b'),
+            ("mydb", "public", "orders"),
+            ("d", "Sales", "Order Items"),
+            ("d", "public", "order"),
+            ("d", "public", 2024),
+            ("d", "public", 'a"b'),
         ]
         for db_type in ("SQLite", "", "oracle", "mysql", "Unknown DB"):
             for row in rows:
                 with self.subTest(db_type=db_type, row=row):
                     self.assertEqual(self.sql(db_type, row), self.sql("PostgreSQL", row))
-        self.assertEqual(self.sql("SQLite", ("d", "public", "order")),
-                         'SELECT * FROM public."order"')
+        self.assertEqual(
+            self.sql("SQLite", ("d", "public", "order")), 'SELECT * FROM public."order"'
+        )
 
     def test_quote_identifier_helper(self):
         q = app._quote_identifier_if_needed
@@ -164,23 +177,25 @@ class TablesSelectSqlTests(unittest.TestCase):
         # Base dialects only: works even if oracledb / psycopg2 are missing
         blocked = {"oracledb": None, "cx_Oracle": None, "psycopg2": None}
         with mock.patch.dict(sys.modules, blocked):
-            self.assertEqual(self.sql("Oracle", ("P", "hr", "employees")),
-                             "SELECT * FROM hr.employees")
-            self.assertEqual(self.sql("PostgreSQL", ("d", "public", "order")),
-                             'SELECT * FROM public."order"')
+            self.assertEqual(
+                self.sql("Oracle", ("P", "hr", "employees")), "SELECT * FROM hr.employees"
+            )
+            self.assertEqual(
+                self.sql("PostgreSQL", ("d", "public", "order")), 'SELECT * FROM public."order"'
+            )
 
 
 # ------------------------------------------------------------- callback
 class _CallbackBase(unittest.TestCase):
-    def popup_callback(self, stub: Any, rows: List[tuple], *args: Any,
-                       **kwargs: Any) -> Callable[[Any], None]:
+    def popup_callback(
+        self, stub: Any, rows: List[tuple], *args: Any, **kwargs: Any
+    ) -> Callable[[Any], None]:
         """Run the real on_list_tables_success; return the double-click callback."""
         stub.sql_context = _SqlEditor()
         stub.show_table_popup = mock.Mock()
         table_list = [{"Database": d, "Schema": s, "Table": t} for d, s, t in rows]
         with mock.patch.object(app, "messagebox"):
-            GUI.on_list_tables_success(stub, table_list, mock.Mock(name="dlg"), *args,
-                                       **kwargs)
+            GUI.on_list_tables_success(stub, table_list, mock.Mock(name="dlg"), *args, **kwargs)
         stub.show_table_popup.assert_called_once()
         return stub.show_table_popup.call_args.kwargs["on_double_click"]
 
@@ -188,12 +203,12 @@ class _CallbackBase(unittest.TestCase):
 class CallbackDbTypeTests(_CallbackBase):
     def test_db_type_keyword_wins_over_field(self):
         stub = make_stub(dict(ORACLE_SCREEN, db_type="MySQL"))
-        cb = self.popup_callback(stub, [("ORCLPDB", "hr", "employees")], True,
-                                 db_type="Oracle")
+        cb = self.popup_callback(stub, [("ORCLPDB", "hr", "employees")], True, db_type="Oracle")
         cb(("ORCLPDB", "hr", "employees"))
         self.assertEqual(stub.sql_context.value, "SELECT * FROM hr.employees")
-        self.assertIn("\n📝 Inserted query: SELECT * FROM hr.employees\n",
-                      stub.results_text.inserted)
+        self.assertIn(
+            "\n📝 Inserted query: SELECT * FROM hr.employees\n", stub.results_text.inserted
+        )
 
     # point 3: older callers (no db_type) read the field at double-click time
     def test_old_caller_without_db_type_reads_field(self):
@@ -218,8 +233,7 @@ class CallbackDbTypeTests(_CallbackBase):
 
     def test_db_type_given_field_is_not_read(self):
         stub = make_stub(dict(ORACLE_SCREEN, db_type="MySQL"))
-        cb = self.popup_callback(stub, [("ORCLPDB", "hr", "employees")], True,
-                                 db_type="Oracle")
+        cb = self.popup_callback(stub, [("ORCLPDB", "hr", "employees")], True, db_type="Oracle")
         stub.db_type.forbid_get = True
         cb(("ORCLPDB", "hr", "employees"))  # would raise if the field were read
         self.assertEqual(stub.sql_context.value, "SELECT * FROM hr.employees")
@@ -232,8 +246,7 @@ class CallbackDbTypeTests(_CallbackBase):
 
     def test_int_table_name_from_tk(self):
         stub = make_stub()
-        cb = self.popup_callback(stub, [("d", "public", "2024")], True,
-                                 db_type="PostgreSQL")
+        cb = self.popup_callback(stub, [("d", "public", "2024")], True, db_type="PostgreSQL")
         cb(("d", "public", 2024))
         self.assertEqual(stub.sql_context.value, 'SELECT * FROM public."2024"')
 
@@ -254,17 +267,17 @@ class ListTablesDbTypeSnapshotTests(_CallbackBase):
             threads.append(thread)
             return thread
 
-        with mock.patch.object(app.threading, "Thread", side_effect=make_thread), \
-                mock.patch.object(app, "messagebox"), \
-                mock.patch("builtins.print", side_effect=self._print):
+        with mock.patch.object(app.threading, "Thread", side_effect=make_thread), mock.patch.object(
+            app, "messagebox"
+        ), mock.patch("builtins.print", side_effect=self._print):
             stub.list_tables()
         self.assertEqual(len(threads), 1)
         inspector = mock.Mock(name="inspector")
         inspector.get_schema_names.return_value = ["hr"]
         inspector.get_table_names.return_value = ["employees"]
-        with mock.patch.object(app, "inspect", return_value=inspector), \
-                mock.patch.object(app, "create_engine", return_value=mock.MagicMock()), \
-                mock.patch("builtins.print", side_effect=self._print):
+        with mock.patch.object(app, "inspect", return_value=inspector), mock.patch.object(
+            app, "create_engine", return_value=mock.MagicMock()
+        ), mock.patch("builtins.print", side_effect=self._print):
             threads[0].run()
         for call in list(stub.root.after.call_args_list):
             if call.args and call.args[0] == 0:
@@ -274,10 +287,12 @@ class ListTablesDbTypeSnapshotTests(_CallbackBase):
         return stub.on_list_tables_success.call_args
 
     def double_click(self, stub: Any, call: Any) -> str:
-        self.assertEqual(call.args[0],
-                         [{"Database": "ORCLPDB", "Schema": "hr", "Table": "employees"}])
-        cb = self.popup_callback(stub, [("ORCLPDB", "hr", "employees")], *call.args[2:],
-                                 **call.kwargs)
+        self.assertEqual(
+            call.args[0], [{"Database": "ORCLPDB", "Schema": "hr", "Table": "employees"}]
+        )
+        cb = self.popup_callback(
+            stub, [("ORCLPDB", "hr", "employees")], *call.args[2:], **call.kwargs
+        )
         cb(("ORCLPDB", "hr", "employees"))
         return stub.sql_context.value
 

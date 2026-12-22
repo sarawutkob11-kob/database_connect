@@ -23,7 +23,8 @@ def _nested_source_tree():
     src = textwrap.dedent(inspect.getsource(G.show_enhanced_table_data_selection_dialog))
     tree = ast.parse(src)
     return next(
-        n for n in ast.walk(tree)
+        n
+        for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "insert_and_save_mapping"
     )
 
@@ -90,8 +91,9 @@ def run_insert(gui, values):
     tables = {"T": {"column_data": {"C": values}}}
     with mock.patch.object(m, "messagebox"):
         # module globals were copied into the exec namespace: patch there too
-        fn_obj = ns["_f"](gui, _Listbox((0,)), _Listbox((0,)), ["T"], tables, _Var("value"),
-                          mock.Mock())
+        fn_obj = ns["_f"](
+            gui, _Listbox((0,)), _Listbox((0,)), ["T"], tables, _Var("value"), mock.Mock()
+        )
         fn_obj.__globals__["messagebox"] = mock.Mock()
         fn_obj()
     return gui.sql_context.text

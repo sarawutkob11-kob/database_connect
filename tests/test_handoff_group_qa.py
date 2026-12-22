@@ -27,11 +27,13 @@ class SwitchFailureQaTests(tg.GroupHandoffGuiTests):
             if value == self.gui.saved_profiles[P_B].get(entry_name, object()):
                 raise RuntimeError("FAKE_SECRET_DETAIL")
             return real(index, value)
+
         return mock.patch.object(entry, "insert", side_effect=insert)
 
     def test_qa_midway_failure_acks_busy_without_box(self):
-        self.gui.saved_profiles[P_B] = dict(tg.fake_profile(P_B), db_user="fake_user_b",
-                                            db_host="b.fake.invalid")
+        self.gui.saved_profiles[P_B] = dict(
+            tg.fake_profile(P_B), db_user="fake_user_b", db_host="b.fake.invalid"
+        )
         with self._fail_on("db_host"):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply, {"request_id": "req-g", "status": "busy"})
@@ -55,11 +57,15 @@ class SwitchFailureQaTests(tg.GroupHandoffGuiTests):
         self.assertIn(f"คืนค่า Profile เดิม '{P_A}' แล้ว", log)
 
     def test_qa_switch_works_after_a_failed_one(self):
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
-            self.assertEqual(self.send(self.request(profile_name=P_B,
-                                                    group_name="FAKE_GRP_B"))["status"], "busy")
-        reply = self.send(self.request(request_id="req-2", profile_name=P_B, group_name="FAKE_GRP_B"))
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
+            self.assertEqual(
+                self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))["status"], "busy"
+            )
+        reply = self.send(
+            self.request(request_id="req-2", profile_name=P_B, group_name="FAKE_GRP_B")
+        )
         self.assertEqual(reply, {"request_id": "req-2", "status": "ok"})
         self.assertEqual(self.gui.profile_combo.get(), P_B)
         self.assertEqual(self.gui._active_profile, P_B)
@@ -69,8 +75,9 @@ class SwitchFailureQaTests(tg.GroupHandoffGuiTests):
 
     def test_qa_user_pick_failure_after_handoff_failure_shows_box(self):
         """The handoff flag is reset: a later user pick (combobox event) gets the normal error box."""
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
             self.messagebox.showerror.assert_not_called()
             self.gui.profile_combo.set(P_B)
@@ -78,8 +85,9 @@ class SwitchFailureQaTests(tg.GroupHandoffGuiTests):
         self.messagebox.showerror.assert_called_once()
 
     def test_qa_same_profile_request_never_loads_profile(self):
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             reply = self.send(self.request())
         self.assertEqual(reply["status"], "ok")
         self.load_profile_data.assert_not_called()
@@ -97,23 +105,30 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
             if text in hosts:
                 raise RuntimeError("FAKE_SECRET_DETAIL")
             return real_insert(entry, index, text)
+
         return mock.patch.object(tg.app.ttk.Entry, "insert", autospec=True, side_effect=insert)
 
     def _log(self):
         return self.gui.results_text.get(self.log_mark, tg.app.tk.END)
 
     def _secret_profiles(self):
-        self.gui.saved_profiles[P_A] = dict(tg.fake_profile(P_A), db_user="FAKE_USER_A",
-                                            db_password="FAKE_PW_A")
-        self.gui.saved_profiles[P_B] = dict(tg.fake_profile(P_B), db_user="FAKE_USER_B",
-                                            db_password="FAKE_PW_B", db_host="b.fake.invalid")
+        self.gui.saved_profiles[P_A] = dict(
+            tg.fake_profile(P_A), db_user="FAKE_USER_A", db_password="FAKE_PW_A"
+        )
+        self.gui.saved_profiles[P_B] = dict(
+            tg.fake_profile(P_B),
+            db_user="FAKE_USER_B",
+            db_password="FAKE_PW_B",
+            db_host="b.fake.invalid",
+        )
 
     def test_qa_t105_restore_load_also_fails(self):
         # W3/W4: restore no longer reloads; when putting the snapshot back
         # fails, the Profile selection is cleared and a warning is logged
         self._secret_profiles()
         with self._fail_hosts("b.fake.invalid"), mock.patch.object(
-                self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
+            self.gui, "_handoff_restore_form", side_effect=RuntimeError("FAKE_SECRET_DETAIL")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply, {"request_id": "req-g", "status": "busy"})
         self.load_profile_data.assert_called_once_with(self.gui, P_B)
@@ -127,20 +142,31 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
         self.assertNotIn("↩ คืนค่า Profile เดิม", log)
         self.assertIn(f"สลับเป็น Profile '{P_B}' ไม่สำเร็จ", log)
         self.assertNotIn(f"สลับเป็น Profile '{P_B}' แล้ว", log)
-        for secret in ("FAKE_SECRET_DETAIL", "FAKE_PW_A", "FAKE_PW_B", "FAKE_USER_A",
-                       "FAKE_USER_B", "b.fake.invalid"):
+        for secret in (
+            "FAKE_SECRET_DETAIL",
+            "FAKE_PW_A",
+            "FAKE_PW_B",
+            "FAKE_USER_A",
+            "FAKE_USER_B",
+            "b.fake.invalid",
+        ):
             self.assertNotIn(secret, log)
         self.assertIsNone(getattr(self.gui, "_script_groups_window", None))
         self.assert_nothing_ran()
         # app still usable: the next handoff switch works
-        reply = self.send(self.request(request_id="req-2", profile_name=P_B, group_name="FAKE_GRP_B"))
+        reply = self.send(
+            self.request(request_id="req-2", profile_name=P_B, group_name="FAKE_GRP_B")
+        )
         self.assertEqual(reply["status"], "ok")
         self.assertEqual(self.gui._active_profile, P_B)
 
     def test_qa_t105_restore_log_has_no_credentials(self):
         self._secret_profiles()
         # the form (not the saved copy) is what gets restored
-        for entry, value in ((self.gui.db_user, "FAKE_USER_A"), (self.gui.db_password, "FAKE_PW_A")):
+        for entry, value in (
+            (self.gui.db_user, "FAKE_USER_A"),
+            (self.gui.db_password, "FAKE_PW_A"),
+        ):
             entry.delete(0, tg.app.tk.END)
             entry.insert(0, value)
         with self._fail_hosts("b.fake.invalid"):
@@ -150,9 +176,17 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
         self.assertEqual(self.gui.db_user.get(), "FAKE_USER_A")
         self.assertEqual(self.gui.db_password.get(), "FAKE_PW_A")
         log = self._log()
-        self.assertIn(f"↩ คืนค่า Profile เดิม '{P_A}' แล้ว (Not Connected) — กด Connect ใหม่เอง", log)
-        for secret in ("FAKE_SECRET_DETAIL", "FAKE_PW_A", "FAKE_PW_B", "FAKE_USER_A",
-                       "FAKE_USER_B", "b.fake.invalid"):
+        self.assertIn(
+            f"↩ คืนค่า Profile เดิม '{P_A}' แล้ว (Not Connected) — กด Connect ใหม่เอง", log
+        )
+        for secret in (
+            "FAKE_SECRET_DETAIL",
+            "FAKE_PW_A",
+            "FAKE_PW_B",
+            "FAKE_USER_A",
+            "FAKE_USER_B",
+            "b.fake.invalid",
+        ):
             self.assertNotIn(secret, log)
         self.assertEqual(log.count("Failed to load profile: RuntimeError"), 1)
 
@@ -173,8 +207,9 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
 
     def test_qa_t105_connected_failure_before_reset_never_disposes_later(self):
         engine = self.connect_fake()
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         for _ in range(5):  # let pending after() callbacks run
@@ -189,8 +224,9 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
     def test_qa_t105_previous_profile_empty(self):
         self.gui._active_profile = ""
         self.gui.profile_combo.set("")
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self.gui.profile_combo.get(), "")
@@ -215,8 +251,9 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
         self.messagebox.showerror.assert_not_called()
 
     def test_qa_t105_user_pick_failure_shows_box_and_no_restore(self):
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             self.gui.profile_combo.set(P_B)
             self.gui.on_profile_selected()
         self.messagebox.showerror.assert_called_once()
@@ -227,8 +264,9 @@ class T105RestoreQaTests(tg.GroupHandoffGuiTests):
     def test_qa_t105_success_flag_tracks_last_load(self):
         self.assertIs(self.gui.load_profile_data(P_B), True)
         self.assertIs(self.gui._profile_load_ok, True)
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             self.assertIs(self.gui.load_profile_data(P_A), False)
         self.assertIs(self.gui._profile_load_ok, False)
         self.assertIs(self.gui.load_profile_data("FAKE_MISSING_PROFILE"), False)

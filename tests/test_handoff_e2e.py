@@ -30,21 +30,33 @@ SECRETS = ("FAKE_GROUP", "FAKE_SCRIPT", "FAKE_T", "FAKE_PW", "SELECT", "DELETE")
 
 
 def payload(**override):
-    body = {"version": 1, "request_id": "req-e2e", "profile_name": PROFILE,
-            "group_name": "FAKE_GROUP", "script_name": "FAKE_SCRIPT"}
+    body = {
+        "version": 1,
+        "request_id": "req-e2e",
+        "profile_name": PROFILE,
+        "group_name": "FAKE_GROUP",
+        "script_name": "FAKE_SCRIPT",
+    }
     body.update(override)
     return json.dumps(body).encode("utf-8")
 
 
 def fake_groups():
     return [
-        {"name": "FAKE_FIRST", "profile": PROFILE, "scripts": [
-            {"name": "FAKE_A", "query": "SELECT 'a'"}]},
-        {"name": "FAKE_GROUP", "profile": PROFILE, "scripts": [
-            {"name": "FAKE_OTHER_1", "query": "SELECT 'other 1' FROM FAKE_T"},
-            {"name": "FAKE_SCRIPT", "query": "SELECT 'picked' FROM FAKE_T"},
-            {"name": "FAKE_OTHER_2", "query": "DELETE FROM FAKE_T"},
-        ]},
+        {
+            "name": "FAKE_FIRST",
+            "profile": PROFILE,
+            "scripts": [{"name": "FAKE_A", "query": "SELECT 'a'"}],
+        },
+        {
+            "name": "FAKE_GROUP",
+            "profile": PROFILE,
+            "scripts": [
+                {"name": "FAKE_OTHER_1", "query": "SELECT 'other 1' FROM FAKE_T"},
+                {"name": "FAKE_SCRIPT", "query": "SELECT 'picked' FROM FAKE_T"},
+                {"name": "FAKE_OTHER_2", "query": "DELETE FROM FAKE_T"},
+            ],
+        },
     ]
 
 
@@ -56,27 +68,34 @@ class HandoffEndToEndTests(unittest.TestCase):
             self.skipTest(f"Tk not available: {error}")
         self.addCleanup(self._destroy_root)
         self.root.withdraw()
-        tmp =tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        for target, attr, value in ((app, "APP_DIR", tmp.name),
-                                    (app, "messagebox", mock.Mock())):
+        for target, attr, value in ((app, "APP_DIR", tmp.name), (app, "messagebox", mock.Mock())):
             patcher = mock.patch.object(target, attr, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        with open(os.path.join(tmp.name, "script_groups.json"), "w",
-                  encoding="utf-8") as handle:
+        with open(os.path.join(tmp.name, "script_groups.json"), "w", encoding="utf-8") as handle:
             json.dump({"version": 1, "groups": fake_groups()}, handle)
 
         self.spies = {}
-        for name in ("run_job", "run_selected_job", "execute_query",
-                     "_start_stoppable_run", "connect_database",
-                     "on_profile_selected", "load_profile_data"):
+        for name in (
+            "run_job",
+            "run_selected_job",
+            "execute_query",
+            "_start_stoppable_run",
+            "connect_database",
+            "on_profile_selected",
+            "load_profile_data",
+        ):
             patcher = mock.patch.object(app.DatabaseConnectorGUI, name, autospec=True)
             self.spies[name] = patcher.start()
             self.addCleanup(patcher.stop)
         self.run_group_script = mock.patch.object(
-            app.DatabaseConnectorGUI, "run_group_script", autospec=True,
-            side_effect=app.DatabaseConnectorGUI.run_group_script).start()
+            app.DatabaseConnectorGUI,
+            "run_group_script",
+            autospec=True,
+            side_effect=app.DatabaseConnectorGUI.run_group_script,
+        ).start()
         self.addCleanup(mock.patch.stopall)
 
         self.gui = app.DatabaseConnectorGUI(self.root)
@@ -84,9 +103,16 @@ class HandoffEndToEndTests(unittest.TestCase):
         # Round 23: requests resolve against the Connector's saved Profiles
         # (fake, in memory only - APP_DIR is a temp dir)
         self.gui.saved_profiles = {
-            name: {"db_type": "FAKE_DB", "db_user": "fake_user", "db_password": "",
-                   "db_host": "fake.invalid", "db_port": "1", "db_name": "FAKE_DB"}
-            for name in (PROFILE, "FAKE_OTHER_PROFILE")}
+            name: {
+                "db_type": "FAKE_DB",
+                "db_user": "fake_user",
+                "db_password": "",
+                "db_host": "fake.invalid",
+                "db_port": "1",
+                "db_name": "FAKE_DB",
+            }
+            for name in (PROFILE, "FAKE_OTHER_PROFILE")
+        }
         self.gui.profile_combo.set(PROFILE)
         self.gui._handoff_dispatcher = hw.HandoffDispatcher()
 
@@ -112,7 +138,8 @@ class HandoffEndToEndTests(unittest.TestCase):
         replies = []
         worker = threading.Thread(
             target=lambda: replies.append(self.gui._handoff_dispatcher.handle_message(data)),
-            daemon=True)
+            daemon=True,
+        )
         worker.start()
         deadline = time.monotonic() + 5
         while not replies and time.monotonic() < deadline:
@@ -133,8 +160,11 @@ class HandoffEndToEndTests(unittest.TestCase):
         boxes = [w for w in self._walk(dialog) if isinstance(w, app.tk.Listbox)]
         scripts_box = next(w for w in boxes if int(w.cget("height")) == 9)
         groups_box = next(w for w in boxes if w is not scripts_box)
-        run_script = next(w for w in self._walk(dialog)
-                          if isinstance(w, app.ttk.Button) and w.cget("text") == RUN_SCRIPT)
+        run_script = next(
+            w
+            for w in self._walk(dialog)
+            if isinstance(w, app.ttk.Button) and w.cget("text") == RUN_SCRIPT
+        )
         return groups_box, scripts_box, run_script
 
     def selection(self):
@@ -170,8 +200,10 @@ class HandoffEndToEndTests(unittest.TestCase):
         self.run_group_script.assert_called_once()
         self.spies["run_job"].assert_called_once()
         job = self.spies["run_job"].call_args.args[1]
-        self.assertEqual((job["name"], job["query"], job["profile"]),
-                         ("FAKE_SCRIPT", "SELECT 'picked' FROM FAKE_T", PROFILE))
+        self.assertEqual(
+            (job["name"], job["query"], job["profile"]),
+            ("FAKE_SCRIPT", "SELECT 'picked' FROM FAKE_T", PROFILE),
+        )
         self.spies["run_selected_job"].assert_not_called()
 
     def test_existing_window_is_reused(self):
@@ -185,8 +217,13 @@ class HandoffEndToEndTests(unittest.TestCase):
 
     def test_run_or_sql_fields_rejected_and_selection_kept(self):
         self.send(payload())
-        for extra in ({"run": True}, {"auto_run": 1}, {"sql": "DELETE FROM FAKE_T"},
-                      {"query": "SELECT 1"}, {"password": "FAKE_PW"}):
+        for extra in (
+            {"run": True},
+            {"auto_run": 1},
+            {"sql": "DELETE FROM FAKE_T"},
+            {"query": "SELECT 1"},
+            {"password": "FAKE_PW"},
+        ):
             with self.subTest(extra=list(extra)):
                 reply = self.send(payload(script_name="FAKE_OTHER_1", **extra))
                 self.assertEqual(reply["status"], "invalid")
@@ -222,8 +259,7 @@ class HandoffEndToEndTests(unittest.TestCase):
         self.send(payload(request_id="req-bad", sql="DELETE FROM FAKE_T", password="FAKE_PW"))
         self.send(payload(request_id="req-pm", profile_name="FAKE_UNKNOWN_PROFILE"))
         log = self.log_text()
-        for expected in ("req-e2e", "req-bad", "req-pm", "ok", "invalid",
-                         "profile_mismatch"):
+        for expected in ("req-e2e", "req-bad", "req-pm", "ok", "invalid", "profile_mismatch"):
             self.assertIn(expected, log)
         handoff_lines = [line for line in log.splitlines() if "handoff" in line]
         for secret in SECRETS + (PROFILE,):
@@ -237,12 +273,14 @@ class RealPipeIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.api = hw.WinPipeApi()
         sid = self.api.current_user_sid()
-        self.name = (hw.pipe_name(sid, self.api.current_session_id())
-                     + "_unittest_" + secrets.token_hex(4))
+        self.name = (
+            hw.pipe_name(sid, self.api.current_session_id()) + "_unittest_" + secrets.token_hex(4)
+        )
         self.sddl = hw.pipe_sddl(sid)
         self.dispatcher = hw.HandoffDispatcher()
-        self.server = hw.HandoffPipeServer(self.api, self.name, self.sddl,
-                                           self.dispatcher.handle_message)
+        self.server = hw.HandoffPipeServer(
+            self.api, self.name, self.sddl, self.dispatcher.handle_message
+        )
         self.assertEqual(self.server.start(), 0)
         self.addCleanup(self.server.stop)
         self.stop_main = threading.Event()
@@ -266,8 +304,7 @@ class RealPipeIntegrationTests(unittest.TestCase):
 
     def test_invalid_and_oversized(self):
         self.assertEqual(self.send(payload(run=True))["status"], "invalid")
-        self.assertEqual(self.send(b"x" * (70 * 1024)),
-                         {"request_id": None, "status": "invalid"})
+        self.assertEqual(self.send(b"x" * (70 * 1024)), {"request_id": None, "status": "invalid"})
 
     def test_second_server_with_same_name_fails_closed(self):
         other = hw.HandoffPipeServer(self.api, self.name, self.sddl, lambda d: b"")
@@ -279,8 +316,7 @@ class RealPipeIntegrationTests(unittest.TestCase):
         self.assertEqual(error, 0)
         try:
             self.assertEqual(self.api.pipe_owner_sid(handle), self.api.current_user_sid())
-            self.assertEqual(self.api.server_session_id(handle),
-                             self.api.current_session_id())
+            self.assertEqual(self.api.server_session_id(handle), self.api.current_session_id())
         finally:
             self.api.close(handle)
 

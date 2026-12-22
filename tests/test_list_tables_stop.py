@@ -113,8 +113,9 @@ class LoadingDialogTests(unittest.TestCase):
         params = list(args) + list(kwargs.values())
         self.assertIs(args[0], p.dialog)
         self.assertIn(stub.stop_running_queries, params)
-        self.assertEqual(args[2] if len(args) > 2 else kwargs.get("command"),
-                         stub.stop_running_queries)
+        self.assertEqual(
+            args[2] if len(args) > 2 else kwargs.get("command"), stub.stop_running_queries
+        )
         self.assertTrue(any("Stop" in str(a) for a in params))
         p.button.pack.assert_called_once()
         stub._register_stop_button.assert_called_once_with(p.button)
@@ -129,10 +130,11 @@ class LoadingDialogTests(unittest.TestCase):
     def test_list_tables_uses_new_dialog_and_starts_thread(self):
         stub = make_stub()
         dialog = mock.Mock(name="dialog")
-        with mock.patch.object(GUI, "_create_list_tables_loading_dialog",
-                               return_value=dialog) as create, \
-                mock.patch.object(app.threading, "Thread") as thread, \
-                mock.patch.object(app.tk, "Toplevel") as toplevel:
+        with mock.patch.object(
+            GUI, "_create_list_tables_loading_dialog", return_value=dialog
+        ) as create, mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(
+            app.tk, "Toplevel"
+        ) as toplevel:
             stub.list_tables()
         create.assert_called_once_with()
         toplevel.assert_not_called()  # the window is built only by the new method
@@ -150,11 +152,15 @@ class LoadingDialogTests(unittest.TestCase):
         stub.on_list_tables_success = mock.Mock()
         inspector = mock.Mock()
         inspector.get_schema_names.return_value = []
-        with mock.patch.object(GUI, "_create_list_tables_loading_dialog", return_value=dialog), \
-                mock.patch.object(app.threading, "Thread",
-                                  side_effect=lambda target=None, **k: targets.append(target)
-                                  or mock.Mock()), \
-                mock.patch.object(app, "inspect", return_value=inspector):
+        with mock.patch.object(
+            GUI, "_create_list_tables_loading_dialog", return_value=dialog
+        ), mock.patch.object(
+            app.threading,
+            "Thread",
+            side_effect=lambda target=None, **k: targets.append(target) or mock.Mock(),
+        ), mock.patch.object(
+            app, "inspect", return_value=inspector
+        ):
             stub.list_tables()
             targets[0]()
         self.assertIs(stub.on_list_tables_success.call_args.args[1], dialog)
@@ -171,8 +177,9 @@ class AfterFinishTests(unittest.TestCase):
                 with mock.patch.object(app, "messagebox"):
                     stub.on_list_tables_success(table_list, dialog, True)
                 dialog.destroy.assert_called_once_with()
-                self.assertEqual((stub.inspect_btn.state, stub.inspect_btn.text),
-                                 ("normal", "▦  Tables"))
+                self.assertEqual(
+                    (stub.inspect_btn.state, stub.inspect_btn.text), ("normal", "▦  Tables")
+                )
 
     def test_error_closes_window_and_resets_tables(self):
         stub = make_stub()

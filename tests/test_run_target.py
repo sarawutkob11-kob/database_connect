@@ -22,8 +22,9 @@ PASSWORD = "S3cr3t-P@ss!"
 
 
 def info(**kw) -> ConnectionInfo:
-    base = dict(profile="P1", db_type="Oracle", user="scott", host="host1",
-                port="1521", database="SVC")
+    base = dict(
+        profile="P1", db_type="Oracle", user="scott", host="host1", port="1521", database="SVC"
+    )
     base.update(kw)
     return ConnectionInfo(**base)
 
@@ -74,8 +75,15 @@ class _FakeText:
         pass
 
 
-def make_stub(*, profile="P1", db_type="PostgreSQL", user="  app_user ",
-              host=" db.local ", port="5432:5432", database=" sales "):
+def make_stub(
+    *,
+    profile="P1",
+    db_type="PostgreSQL",
+    user="  app_user ",
+    host=" db.local ",
+    port="5432:5432",
+    database=" sales ",
+):
     stub = GUI.__new__(GUI)
     stub._active_db_lock = threading.Lock()
     stub._active_db_connections = {}
@@ -144,10 +152,7 @@ def _old_run_log_line(profile, db_type, user, host, port, database):
     """Copied verbatim from git HEAD _log_run_context (reads screen fields)."""
     user, host, port, database = user.strip(), host.strip(), port.strip(), database.strip()
     target = f"{user}@{host}" + (f":{port}" if port else "") + (f"/{database}" if database else "")
-    return (
-        f"\n===== RUN  profile={profile or '-'}  "
-        f"{db_type}  {target} =====\n"
-    )
+    return f"\n===== RUN  profile={profile or '-'}  " f"{db_type}  {target} =====\n"
 
 
 def _old_confirm_destination(profile, db_type, user, host, port, database):
@@ -176,10 +181,11 @@ def capture_confirm_dialog(stub, jobs, **kwargs):
         labels.append(kw.get("text"))
         return mock.Mock()
 
-    with mock.patch.object(app, "ui_dialog", side_effect=fake_dialog), \
-            mock.patch.object(app, "ui_round_frame", return_value=(mock.Mock(), mock.Mock())), \
-            mock.patch.object(app.tk, "Label", side_effect=fake_label), \
-            mock.patch.object(app.tk, "Frame", return_value=mock.Mock()):
+    with mock.patch.object(app, "ui_dialog", side_effect=fake_dialog), mock.patch.object(
+        app, "ui_round_frame", return_value=(mock.Mock(), mock.Mock())
+    ), mock.patch.object(app.tk, "Label", side_effect=fake_label), mock.patch.object(
+        app.tk, "Frame", return_value=mock.Mock()
+    ):
         result = stub._confirm_data_change(jobs, **kwargs)
         captured["body"](mock.Mock())
     return result, labels, captured
@@ -193,15 +199,30 @@ class FormatMatchesOldCodeTests(unittest.TestCase):
     """Text from the snapshot equals what the old code (git HEAD) built from the fields."""
 
     CASES = [
-        dict(profile="P1", db_type="Oracle", user="scott", host="host1", port="1521", database="SVC"),
+        dict(
+            profile="P1", db_type="Oracle", user="scott", host="host1", port="1521", database="SVC"
+        ),
         dict(profile="", db_type="MySQL", user="root", host="h", port="", database=""),
         dict(profile="Prod", db_type="PostgreSQL", user="u", host="", port="5432", database="db"),
-        dict(profile="X", db_type="Microsoft SQL Server", user="sa", host="sql1", port="1433", database=""),
+        dict(
+            profile="X",
+            db_type="Microsoft SQL Server",
+            user="sa",
+            host="sql1",
+            port="1433",
+            database="",
+        ),
     ]
 
     def _snapshot_stub(self, case):
-        stub = make_stub(profile="OTHER", db_type="Other", user="other", host="other-host",
-                         port="9", database="otherdb")  # screen differs on purpose
+        stub = make_stub(
+            profile="OTHER",
+            db_type="Other",
+            user="other",
+            host="other-host",
+            port="9",
+            database="otherdb",
+        )  # screen differs on purpose
         engine = mock.Mock(name="E")
         stub.engine = engine
         stub._run_target = RunTarget(engine, ConnectionInfo(**case))
@@ -234,8 +255,9 @@ class FormatMatchesOldCodeTests(unittest.TestCase):
                         stub, [{"name": "J", "query": "DELETE FROM t"}], **kw
                     )
                     self.assertEqual(shown_destination(labels), (old_profile, old_label))
-                    self.assertEqual(GUI._confirm_destination(stub._run_target),
-                                     (old_profile, old_label))
+                    self.assertEqual(
+                        GUI._confirm_destination(stub._run_target), (old_profile, old_label)
+                    )
 
 
 class NoPasswordTests(unittest.TestCase):
@@ -245,12 +267,19 @@ class NoPasswordTests(unittest.TestCase):
         stub = make_stub()
         engine = real_create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        with mock.patch.object(app, "create_engine", return_value=engine), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
+            app, "messagebox"
+        ):
             stub.connect_database()
         ci = stub._run_target.info
-        texts = [repr(ci), str(ci), repr(stub._run_target), ci.target_label(),
-                 ci.log_target(), ci.run_log_header()]
+        texts = [
+            repr(ci),
+            str(ci),
+            repr(stub._run_target),
+            ci.target_label(),
+            ci.log_target(),
+            ci.run_log_header(),
+        ]
         texts += [str(v) for v in dataclasses.asdict(ci).values()]
         for t in texts:
             self.assertNotIn(PASSWORD, t)
@@ -265,8 +294,9 @@ class ConnectSnapshotTests(unittest.TestCase):
 
         engine = real_create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        with mock.patch.object(app, "create_engine", return_value=engine), \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             stub.connect_database()
         mb.showerror.assert_not_called()
         return engine
@@ -281,8 +311,14 @@ class ConnectSnapshotTests(unittest.TestCase):
         self.assertIs(stub._run_target.engine, engine)
         self.assertEqual(
             stub._run_target.info,
-            ConnectionInfo(profile="P1", db_type="PostgreSQL", user="app_user",
-                           host="db.local", port="5432", database="sales"),
+            ConnectionInfo(
+                profile="P1",
+                db_type="PostgreSQL",
+                user="app_user",
+                host="db.local",
+                port="5432",
+                database="sales",
+            ),
         )
         old.dispose.assert_called_once_with()
         self.assertEqual(stub.db_port.value, "5432")
@@ -313,10 +349,11 @@ class ConnectSnapshotTests(unittest.TestCase):
         stub._run_target = RunTarget(old_engine, info())
         failing = mock.Mock(name="failing_engine")
         failing.connect.side_effect = RuntimeError("ORA-12541")
-        with mock.patch.object(app, "create_engine", return_value=failing), \
-                mock.patch.object(app, "messagebox"), \
-                mock.patch.object(GUI, "_show_connection_error") as show_err, \
-                mock.patch.object(GUI, "_track_engine_connections"):
+        with mock.patch.object(app, "create_engine", return_value=failing), mock.patch.object(
+            app, "messagebox"
+        ), mock.patch.object(GUI, "_show_connection_error") as show_err, mock.patch.object(
+            GUI, "_track_engine_connections"
+        ):
             stub.connect_database()
         show_err.assert_called_once()
         self.assertIsNone(stub.engine)
@@ -330,8 +367,9 @@ class ConnectSnapshotTests(unittest.TestCase):
         engine = mock.Mock()
         stub.engine = engine
         stub._run_target = RunTarget(engine, info())
-        with mock.patch.object(app, "create_engine") as ce, \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app, "create_engine") as ce, mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             stub.connect_database()
         ce.assert_not_called()
         mb.showerror.assert_called_once()

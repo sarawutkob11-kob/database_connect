@@ -72,14 +72,16 @@ def run_import(g, imported, load_ok=True):
         return mock.MagicMock()
 
     if not load_ok:
+
         def failing(name):
             g.loads.append(name)
             return False  # leaves _active_profile untouched, like the real failure path
+
         g.load_profile_data = failing
 
-    with mock.patch.object(app, "tk", mock.MagicMock()) as tkm, \
-            mock.patch.object(app, "ttk", mock.MagicMock()), \
-            mock.patch.object(app, "messagebox") as mb:
+    with mock.patch.object(app, "tk", mock.MagicMock()) as tkm, mock.patch.object(
+        app, "ttk", mock.MagicMock()
+    ), mock.patch.object(app, "messagebox") as mb:
         tkm.Button.side_effect = button
         tkm.END = "end"
         tkm.BooleanVar.return_value.get.return_value = True  # merge

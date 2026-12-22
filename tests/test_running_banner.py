@@ -56,8 +56,16 @@ class FakeText:
         pass
 
 
-def make_stub(*, job=False, connection=None, inspect_text="▦  Tables", batch=False,
-              export_text="⇩  Export", execute_text="▶  Run", progress=None):
+def make_stub(
+    *,
+    job=False,
+    connection=None,
+    inspect_text="▦  Tables",
+    batch=False,
+    export_text="⇩  Export",
+    execute_text="▶  Run",
+    progress=None,
+):
     stub = GUI.__new__(GUI)
     stub._active_db_lock = threading.Lock()
     stub._active_db_connections = {object(): connection} if connection is not None else {}
@@ -71,14 +79,16 @@ def make_stub(*, job=False, connection=None, inspect_text="▦  Tables", batch=F
     stub._stop_event = threading.Event()
     stub._stop_buttons = []
     stub.root = mock.Mock(name="root")
-    stub._ui_progress = progress if progress is not None else {
-        "total": 0, "index": 0, "name": "", "kind": None}
+    stub._ui_progress = (
+        progress if progress is not None else {"total": 0, "index": 0, "name": "", "kind": None}
+    )
     return stub
 
 
 BUSY_CASES = {
-    "AC-20 single job": dict(job=True, progress={"total": 0, "index": 0,
-                                                 "name": "Daily Balance", "kind": "job"}),
+    "AC-20 single job": dict(
+        job=True, progress={"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"}
+    ),
     "AC-21 connection": dict(connection=object()),
     "AC-22 inspect loading": dict(inspect_text="⏳ Loading..."),
     "batch": dict(batch=True),
@@ -117,8 +127,9 @@ class StopButtonPollTests(unittest.TestCase):
 
     def test_is_busy_called_once_per_poll(self):
         stub = make_stub(job=True)
-        with mock.patch.object(GUI, "_is_busy", return_value=True) as busy, \
-                mock.patch.object(GUI, "_apply_run_lock"):
+        with mock.patch.object(GUI, "_is_busy", return_value=True) as busy, mock.patch.object(
+            GUI, "_apply_run_lock"
+        ):
             stub._refresh_stop_buttons()
         busy.assert_called_once_with()
 
@@ -138,9 +149,9 @@ class StopButtonPollTests(unittest.TestCase):
 
     def test_busy_check_error_still_reschedules(self):
         stub = make_stub()
-        with mock.patch.object(GUI, "_is_busy", side_effect=RuntimeError("x")), \
-                mock.patch.object(GUI, "_apply_run_lock") as lock, \
-                mock.patch("builtins.print"):
+        with mock.patch.object(GUI, "_is_busy", side_effect=RuntimeError("x")), mock.patch.object(
+            GUI, "_apply_run_lock"
+        ) as lock, mock.patch("builtins.print"):
             stub._refresh_stop_buttons()
         lock.assert_not_called()
         stub.root.after.assert_called_once_with(300, stub._refresh_stop_buttons)
@@ -150,10 +161,12 @@ class BannerTextTests(unittest.TestCase):
     """AC-24"""
 
     def test_single_job_with_name(self):
-        stub = make_stub(job=True, progress={"total": 0, "index": 0,
-                                             "name": "Daily Balance", "kind": "job"})
-        self.assertEqual(stub._running_banner_state(5),
-                         ("กำลังรัน Job · Daily Balance · 00:05", None))
+        stub = make_stub(
+            job=True, progress={"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"}
+        )
+        self.assertEqual(
+            stub._running_banner_state(5), ("กำลังรัน Job · Daily Balance · 00:05", None)
+        )
 
     def test_single_job_without_name(self):
         stub = make_stub(job=True, progress={"total": 0, "index": 0, "name": "", "kind": "job"})
@@ -164,8 +177,11 @@ class BannerTextTests(unittest.TestCase):
         self.assertEqual(stub._running_banner_state(5), ("กำลังรัน SQL · 00:05", None))
 
     def test_sql_editor_and_list_tables(self):
-        for kwargs in (dict(execute_text="⏳ Loading..."), dict(inspect_text="⏳ Loading..."),
-                       dict(connection=object())):
+        for kwargs in (
+            dict(execute_text="⏳ Loading..."),
+            dict(inspect_text="⏳ Loading..."),
+            dict(connection=object()),
+        ):
             with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
                 stub = make_stub(**kwargs)
                 self.assertEqual(stub._running_banner_state(65), ("กำลังรัน SQL · 01:05", None))
@@ -187,20 +203,36 @@ class BannerTextTests(unittest.TestCase):
         self.assertEqual(stub._running_banner_state(65), ("กำลัง Export Excel · 01:05", None))
 
     def test_precedence(self):
-        both = make_stub(batch=True, export_text="⏳ Exporting...", job=True,
-                         progress={"total": 3, "index": 1, "name": "A", "kind": "jobs"})
+        both = make_stub(
+            batch=True,
+            export_text="⏳ Exporting...",
+            job=True,
+            progress={"total": 3, "index": 1, "name": "A", "kind": "jobs"},
+        )
         self.assertTrue(both._running_banner_state(1)[0].startswith("กำลังรัน Job 1 / 3"))
-        exp_job = make_stub(export_text="⏳ Exporting...", job=True,
-                            progress={"total": 0, "index": 0, "name": "J", "kind": "job"})
+        exp_job = make_stub(
+            export_text="⏳ Exporting...",
+            job=True,
+            progress={"total": 0, "index": 0, "name": "J", "kind": "job"},
+        )
         self.assertEqual(exp_job._running_banner_state(1)[0], "กำลัง Export Excel · 00:01")
-        job_sql = make_stub(job=True, execute_text="⏳ Loading...",
-                            progress={"total": 0, "index": 0, "name": "J", "kind": "job"})
+        job_sql = make_stub(
+            job=True,
+            execute_text="⏳ Loading...",
+            progress={"total": 0, "index": 0, "name": "J", "kind": "job"},
+        )
         self.assertEqual(job_sql._running_banner_state(1)[0], "กำลังรัน Job · J · 00:01")
 
     def test_clock_format(self):
         stub = make_stub()
-        for seconds, clock in ((0, "00:00"), (59, "00:59"), (60, "01:00"), (65, "01:05"),
-                               (3599, "59:59"), (3600, "60:00")):
+        for seconds, clock in (
+            (0, "00:00"),
+            (59, "00:59"),
+            (60, "01:00"),
+            (65, "01:05"),
+            (3599, "59:59"),
+            (3600, "60:00"),
+        ):
             with self.subTest(seconds=seconds):
                 self.assertEqual(stub._running_banner_state(seconds)[0], f"กำลังรัน SQL · {clock}")
 
@@ -230,8 +262,13 @@ class RunJobProgressTests(unittest.TestCase):
         stub._prepare_run_sql = mock.Mock(side_effect=lambda jobs: [j["query"] for j in jobs])
         stub._confirm_data_change = mock.Mock(return_value=True)
         stub._start_stoppable_run = mock.Mock()
-        for name in ("_start_job_result_report", "_finish_job_result_report",
-                     "_clear_results_grid", "_show_results_grid_sets", "update_job_status"):
+        for name in (
+            "_start_job_result_report",
+            "_finish_job_result_report",
+            "_clear_results_grid",
+            "_show_results_grid_sets",
+            "update_job_status",
+        ):
             setattr(stub, name, mock.Mock(name=name))
         return stub
 
@@ -252,11 +289,13 @@ class RunJobProgressTests(unittest.TestCase):
         stub = self._stub()
         job = {"name": "Daily Balance", "query": "SELECT 1", "profile": "P1"}
         self._start(stub, job)
-        self.assertEqual(stub._ui_progress,
-                         {"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"})
+        self.assertEqual(
+            stub._ui_progress, {"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"}
+        )
         self.assertIn(id(job), stub._running_job_ids)
-        self.assertEqual(stub._running_banner_state(5),
-                         ("กำลังรัน Job · Daily Balance · 00:05", None))
+        self.assertEqual(
+            stub._running_banner_state(5), ("กำลังรัน Job · Daily Balance · 00:05", None)
+        )
         self.assertTrue(stub._is_busy())
 
     def test_progress_cleared_after_success_error_stop(self):
@@ -334,16 +373,27 @@ class StopRunningQueriesTests(unittest.TestCase):
 
 
 LIVE_UI_FREE_NAMES = (
-    "status_bar", "_run_clock", "rb_progress", "rb_text", "running_banner",
-    "excel_strip", "excel_strip_text", "_sb_activity", "_sb_conn", "_sb_excel",
-    "_sb_log", "_sb_cursor", "_excel_summary",
+    "status_bar",
+    "_run_clock",
+    "rb_progress",
+    "rb_text",
+    "running_banner",
+    "excel_strip",
+    "excel_strip_text",
+    "_sb_activity",
+    "_sb_conn",
+    "_sb_excel",
+    "_sb_log",
+    "_sb_cursor",
+    "_excel_summary",
 )
 
 
 def _build_refresh_live_ui(stub, widgets):
     tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.__init__)))
-    found = [n for n in ast.walk(tree)
-             if isinstance(n, ast.FunctionDef) and n.name == "_refresh_live_ui"]
+    found = [
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_refresh_live_ui"
+    ]
     assert len(found) == 1
     args = ", ".join(("self",) + LIVE_UI_FREE_NAMES)
     factory = ast.parse(f"def _factory({args}):\n    return _refresh_live_ui\n")
@@ -383,8 +433,9 @@ class RefreshLiveUiTests(unittest.TestCase):
         return stub
 
     def test_busy_single_job_shows_banner_and_running(self):
-        stub = self._stub(job=True, progress={"total": 0, "index": 0,
-                                              "name": "Daily Balance", "kind": "job"})
+        stub = self._stub(
+            job=True, progress={"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"}
+        )
         w = self._widgets(mapped=False)
         refresh = _build_refresh_live_ui(stub, w)
         refresh()
@@ -406,7 +457,9 @@ class RefreshLiveUiTests(unittest.TestCase):
                 w["_sb_activity"][1].config.assert_called_with(text="Running…")
 
     def test_batch_sets_determinate_value(self):
-        stub = self._stub(batch=True, progress={"total": 5, "index": 2, "name": "X", "kind": "jobs"})
+        stub = self._stub(
+            batch=True, progress={"total": 5, "index": 2, "name": "X", "kind": "jobs"}
+        )
         w = self._widgets()
         _build_refresh_live_ui(stub, w)()
         w["rb_progress"].__setitem__.assert_called_with("value", 20.0)

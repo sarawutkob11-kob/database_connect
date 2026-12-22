@@ -30,11 +30,27 @@ ALLOWED_FIELDS = frozenset((VERSION_FIELD, "request_id") + NAME_FIELDS)
 REQUIRED_FIELDS = frozenset((VERSION_FIELD, "request_id", "profile_name", "group_name"))
 # Not needed for the allowlist (any other field is already rejected); kept so
 # the reason code can tell a run/SQL/credential attempt from a typo.
-FORBIDDEN_FIELDS = frozenset((
-    "run", "auto_run", "execute", "action", "sql", "query", "password", "pwd",
-    "user", "username", "host", "port", "database", "dsn", "connection",
-    "connection_string", "credentials",
-))
+FORBIDDEN_FIELDS = frozenset(
+    (
+        "run",
+        "auto_run",
+        "execute",
+        "action",
+        "sql",
+        "query",
+        "password",
+        "pwd",
+        "user",
+        "username",
+        "host",
+        "port",
+        "database",
+        "dsn",
+        "connection",
+        "connection_string",
+        "credentials",
+    )
+)
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -104,8 +120,12 @@ def is_valid_request_id(value: Any) -> bool:
 
 
 def _is_valid_name(value: Any) -> bool:
-    return (isinstance(value, str) and 0 < len(value) <= MAX_NAME_CHARS
-            and bool(value.strip()) and not _CONTROL_CHARS.search(value))
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= MAX_NAME_CHARS
+        and bool(value.strip())
+        and not _CONTROL_CHARS.search(value)
+    )
 
 
 def _reject_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -128,8 +148,9 @@ def _decode_object(payload: Any) -> Dict[str, Any]:
         raise HandoffInvalid("too_large")
     try:
         text = bytes(payload).decode("utf-8")
-        data = json.loads(text, object_pairs_hook=_reject_duplicate_keys,
-                          parse_constant=_reject_constant)
+        data = json.loads(
+            text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant
+        )
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise HandoffInvalid("bad_json") from None
     if not isinstance(data, dict):
@@ -159,8 +180,9 @@ def parse_handoff_request(payload: bytes) -> HandoffRequest:
     for field in NAME_FIELDS:
         if field in data and not _is_valid_name(data[field]):
             raise HandoffInvalid("bad_name")
-    return HandoffRequest(data["request_id"], data["profile_name"],
-                          data["group_name"], data.get("script_name"))
+    return HandoffRequest(
+        data["request_id"], data["profile_name"], data["group_name"], data.get("script_name")
+    )
 
 
 def encode_ack(request_id: Optional[str], status: HandoffStatus) -> bytes:
@@ -172,18 +194,25 @@ def encode_ack(request_id: Optional[str], status: HandoffStatus) -> bytes:
     return json.dumps(body, ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
-def _matching_groups(groups: Sequence[Any], profile_name: str,
-                     group_name: str) -> List[Mapping[str, Any]]:
-    return [g for g in groups if isinstance(g, Mapping)
-            and g.get("profile") == profile_name and g.get("name") == group_name]
+def _matching_groups(
+    groups: Sequence[Any], profile_name: str, group_name: str
+) -> List[Mapping[str, Any]]:
+    return [
+        g
+        for g in groups
+        if isinstance(g, Mapping)
+        and g.get("profile") == profile_name
+        and g.get("name") == group_name
+    ]
 
 
 def _matching_script_indexes(group: Mapping[str, Any], script_name: str) -> List[int]:
     scripts = group.get("scripts")
     if not isinstance(scripts, (list, tuple)):
         return []
-    return [i for i, s in enumerate(scripts)
-            if isinstance(s, Mapping) and s.get("name") == script_name]
+    return [
+        i for i, s in enumerate(scripts) if isinstance(s, Mapping) and s.get("name") == script_name
+    ]
 
 
 def _single(matches: Sequence[Any], what: str) -> Any:
@@ -194,9 +223,14 @@ def _single(matches: Sequence[Any], what: str) -> Any:
     return matches[0]
 
 
-def resolve_handoff_target(groups: Sequence[Any], profile_name: str, group_name: str,
-                           script_name: Optional[str], known_profiles: Collection[str],
-                           current_profile: str) -> ResolvedTarget:
+def resolve_handoff_target(
+    groups: Sequence[Any],
+    profile_name: str,
+    group_name: str,
+    script_name: Optional[str],
+    known_profiles: Collection[str],
+    current_profile: str,
+) -> ResolvedTarget:
     """Exact Profile + Group [+ Script] lookup (D4) in the requested Profile.
 
     The Profile only has to be one the Connector knows (`known_profiles`);
@@ -218,5 +252,6 @@ def resolve_handoff_target(groups: Sequence[Any], profile_name: str, group_name:
     index: Optional[int] = None
     if script_name is not None:
         index = _single(_matching_script_indexes(group, script_name), "script")
-    return ResolvedTarget(profile_name, group_name, index,
-                          switch_profile=profile_name != current_profile)
+    return ResolvedTarget(
+        profile_name, group_name, index, switch_profile=profile_name != current_profile
+    )

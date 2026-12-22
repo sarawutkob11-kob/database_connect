@@ -182,8 +182,9 @@ class RunAllEngineTests(unittest.TestCase):
         swap = _SwapAfterFirstJob(stub, self.b)
         swap.install()
         threads = _ThreadCapture()
-        with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+            app, "messagebox"
+        ) as mb:
             if override:
                 stub.run_selected_job(jobs_override=jobs)
             else:
@@ -201,30 +202,34 @@ class RunAllEngineTests(unittest.TestCase):
         return success, errors, job_results, total
 
     def test_run_all_second_job_stays_on_a(self):
-        jobs = [{"name": "J1", "query": "SELECT a FROM t"},
-                {"name": "J2", "query": "SELECT a FROM t"}]
+        jobs = [
+            {"name": "J1", "query": "SELECT a FROM t"},
+            {"name": "J2", "query": "SELECT a FROM t"},
+        ]
         stub, swap = self._run(jobs, override=False)
         self.assertIs(stub.engine, self.b)  # the swap really happened
         success, errors, job_results, total = self._results(stub)
         self.assertEqual((success, errors, total), (2, 0, 2))
-        self.assertEqual([list(r["_data"]["a"]) for r in job_results],
-                         [["from_A"], ["from_A"]])
+        self.assertEqual([list(r["_data"]["a"]) for r in job_results], [["from_A"], ["from_A"]])
         self.assertEqual(swap.engines_passed, [self.a, self.a])
 
     def test_run_group_override_second_job_stays_on_a(self):
-        jobs = [{"name": "G1", "query": "SELECT a FROM t"},
-                {"name": "G2", "query": "SELECT a FROM t"}]
+        jobs = [
+            {"name": "G1", "query": "SELECT a FROM t"},
+            {"name": "G2", "query": "SELECT a FROM t"},
+        ]
         stub, swap = self._run(jobs, override=True)
         _s, _e, job_results, _t = self._results(stub)
-        self.assertEqual([list(r["_data"]["a"]) for r in job_results],
-                         [["from_A"], ["from_A"]])
+        self.assertEqual([list(r["_data"]["a"]) for r in job_results], [["from_A"], ["from_A"]])
         self.assertEqual(swap.engines_passed, [self.a, self.a])
         stub.get_jobs_to_run.assert_not_called()
 
     def test_dml_after_swap_changes_only_a(self):
         """C1 scenario: the UPDATE of job 2 must not reach the new connection B."""
-        jobs = [{"name": "J1", "query": "SELECT a FROM t"},
-                {"name": "J2", "query": "UPDATE t SET a = 'changed'"}]
+        jobs = [
+            {"name": "J1", "query": "SELECT a FROM t"},
+            {"name": "J2", "query": "UPDATE t SET a = 'changed'"},
+        ]
         for override in (False, True):
             with self.subTest(override=override):
                 stub, swap = self._run([dict(j) for j in jobs], override=override)
@@ -236,8 +241,10 @@ class RunAllEngineTests(unittest.TestCase):
                 self.assertEqual(swap.engines_passed, [self.a, self.a])
 
     def test_dml_first_then_select_after_swap(self):
-        jobs = [{"name": "J1", "query": "UPDATE t SET a = 'x1'"},
-                {"name": "J2", "query": "SELECT a FROM t"}]
+        jobs = [
+            {"name": "J1", "query": "UPDATE t SET a = 'x1'"},
+            {"name": "J2", "query": "SELECT a FROM t"},
+        ]
         stub, _swap = self._run(jobs, override=True)
         _s, _e, job_results, _t = self._results(stub)
         self.assertEqual(list(job_results[1]["_data"]["a"]), ["x1"])
@@ -270,9 +277,9 @@ class RunAllEngineTests(unittest.TestCase):
     def test_target_captured_once(self):
         stub = make_stub(self.a)
         real = GUI._capture_run_target
-        with mock.patch.object(GUI, "_capture_run_target", autospec=True,
-                               side_effect=real) as cap, \
-                mock.patch.object(app.threading, "Thread"):
+        with mock.patch.object(
+            GUI, "_capture_run_target", autospec=True, side_effect=real
+        ) as cap, mock.patch.object(app.threading, "Thread"):
             stub.run_selected_job(jobs_override=[{"name": "J", "query": "SELECT 1"}])
         self.assertEqual(cap.call_count, 1)
 
@@ -288,9 +295,9 @@ class ExportEngineTests(unittest.TestCase):
     def _export(self, stub, jobs, out):
         stub._reuse_last_run_results = mock.Mock(side_effect=lambda js: list(js))
         threads = _ThreadCapture()
-        with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                mock.patch.object(app, "filedialog") as fd, \
-                mock.patch.object(app, "messagebox") as mb:
+        with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+            app, "filedialog"
+        ) as fd, mock.patch.object(app, "messagebox") as mb:
             fd.asksaveasfilename.return_value = out
             stub.export_jobs_to_excel(jobs_override=jobs)
             self.assertEqual(len(threads.targets), 1)
@@ -301,16 +308,19 @@ class ExportEngineTests(unittest.TestCase):
 
         wb = openpyxl.load_workbook(path)
         try:
-            return [c for ws in wb.worksheets for row in ws.iter_rows(values_only=True)
-                    for c in row]
+            return [
+                c for ws in wb.worksheets for row in ws.iter_rows(values_only=True) for c in row
+            ]
         finally:
             wb.close()
 
     def test_export_reads_from_start_engine(self):
         out = os.path.join(self.folder, "out.xlsx")
         stub = make_stub(self.a)
-        jobs = [{"name": "J1", "query": "SELECT a FROM t"},
-                {"name": "J2", "query": "SELECT a FROM t"}]
+        jobs = [
+            {"name": "J1", "query": "SELECT a FROM t"},
+            {"name": "J2", "query": "SELECT a FROM t"},
+        ]
         threads, mb = self._export(stub, jobs, out)
         stub.engine = self.b  # swap before the worker runs
         stub._run_target = app.RunTarget(self.b, None)
@@ -340,8 +350,9 @@ class ExportEngineTests(unittest.TestCase):
     def test_start_gets_captured_target(self):
         ci = app.ConnectionInfo("P1", "SQLite", "u", "h", "", "")
         stub = make_stub(self.a, ci)
-        self._export(stub, [{"name": "J", "query": "SELECT a FROM t"}],
-                     os.path.join(self.folder, "x.xlsx"))
+        self._export(
+            stub, [{"name": "J", "query": "SELECT a FROM t"}], os.path.join(self.folder, "x.xlsx")
+        )
         target = stub._start_stoppable_run.call_args.kwargs["target"]
         self.assertIs(target, stub._run_target)
         self.assertIs(target.engine, self.a)
@@ -351,11 +362,11 @@ class ListTablesEngineTests(unittest.TestCase):
     def _start(self, stub):
         threads = _ThreadCapture()
         stub._stop_buttons = []  # T13: the Loading window registers a Stop button
-        with mock.patch.object(app.threading, "Thread", side_effect=threads), \
-                mock.patch.object(app.tk, "Toplevel"), \
-                mock.patch.object(app, "ttk"), \
-                mock.patch.object(app, "ui_rbutton"), \
-                mock.patch.object(app, "messagebox"):
+        with mock.patch.object(app.threading, "Thread", side_effect=threads), mock.patch.object(
+            app.tk, "Toplevel"
+        ), mock.patch.object(app, "ttk"), mock.patch.object(app, "ui_rbutton"), mock.patch.object(
+            app, "messagebox"
+        ):
             stub.list_tables()
         self.assertEqual(len(threads.targets), 1)
         return threads
@@ -406,8 +417,9 @@ class ListTablesEngineTests(unittest.TestCase):
         stub.db_type.set("MySQL")  # would take the temp_engine path if read now
         inspector = mock.Mock()
         inspector.get_table_names.return_value = ["EMP"]
-        with mock.patch.object(app, "inspect", return_value=inspector) as insp, \
-                mock.patch.object(app, "create_engine") as ce:
+        with mock.patch.object(app, "inspect", return_value=inspector) as insp, mock.patch.object(
+            app, "create_engine"
+        ) as ce:
             tables = self._finish(stub, threads)
         ce.assert_not_called()
         insp.assert_called_once_with(engine_a)

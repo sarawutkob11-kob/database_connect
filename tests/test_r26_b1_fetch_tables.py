@@ -16,7 +16,12 @@ from test_r11_connection_target_snapshot import UAT_SCREEN, make_stub  # noqa: E
 from test_r13_tables_and_patterns import PG_ALL_INFO, PW, _TablesBase  # noqa: E402
 
 ORACLE_ALL_INFO = app.ConnectionInfo(
-    profile="P1", db_type="Oracle", user="app", host="uat-db", port="1521", database="",
+    profile="P1",
+    db_type="Oracle",
+    user="app",
+    host="uat-db",
+    port="1521",
+    database="",
 )
 
 
@@ -79,13 +84,15 @@ class FetchTablesSuppressedTests(_TablesBase):
 
     def test_no_bare_except_in_worker(self):
         import ast
+
         with open(app.__file__, encoding="utf-8") as fh:
             src = fh.read()
         tree = ast.parse(src)
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "fetch_tables_in_background":
-                bare = [h for h in ast.walk(node)
-                        if isinstance(h, ast.ExceptHandler) and h.type is None]
+                bare = [
+                    h for h in ast.walk(node) if isinstance(h, ast.ExceptHandler) and h.type is None
+                ]
                 self.assertEqual(bare, [])
                 break
         else:

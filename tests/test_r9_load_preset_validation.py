@@ -82,10 +82,11 @@ BAD_ELEMENTS: List[Tuple[str, Any, str]] = (
         ("missing query", {"name": "no-query"}, "'query'"),
         ("missing name", {"query": "SELECT 1"}, "'name'"),
     ]
-    + [(f"name {label}", {"name": value, "query": "SELECT 1"}, "'name'")
-       for label, value in _BAD_VALUES]
-    + [(f"query {label}", {"name": "n", "query": value}, "'query'")
-       for label, value in _BAD_VALUES]
+    + [
+        (f"name {label}", {"name": value, "query": "SELECT 1"}, "'name'")
+        for label, value in _BAD_VALUES
+    ]
+    + [(f"query {label}", {"name": "n", "query": value}, "'query'") for label, value in _BAD_VALUES]
 )
 
 
@@ -145,8 +146,7 @@ class LoadPresetBase(unittest.TestCase):
         return dialog, listbox, load_button.command
 
     def select(self, listbox: Any, preset_name: str) -> None:
-        matches = [i for i, item in enumerate(listbox.items)
-                   if item.startswith(f"{preset_name} (")]
+        matches = [i for i, item in enumerate(listbox.items) if item.startswith(f"{preset_name} (")]
         self.assertEqual(len(matches), 1, listbox.items)
         index = matches[0]
         listbox.curselection = lambda: (index,)
@@ -186,10 +186,11 @@ class BrokenPresetRejectedTests(LoadPresetBase):
         preset_path = self.write_preset("broken", preset)
         preset_bytes = read_bytes(preset_path)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox, \
-                mock.patch.object(self.stub, "save_jobs",
-                                  wraps=self.stub.save_jobs) as save_spy:
+        with fake_dialog_widgets() as widgets, mock.patch.object(
+            app, "messagebox"
+        ) as messagebox, mock.patch.object(
+            self.stub, "save_jobs", wraps=self.stub.save_jobs
+        ) as save_spy:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "broken")
@@ -235,29 +236,25 @@ class BrokenPresetRejectedTests(LoadPresetBase):
         for label, element, reason in BAD_ELEMENTS:
             with self.subTest(element=label):
                 self._fresh()
-                self._reject_case([ok_job("ok1"), copy.deepcopy(element), ok_job("ok3")],
-                                  2, reason)
+                self._reject_case([ok_job("ok1"), copy.deepcopy(element), ok_job("ok3")], 2, reason)
 
     def test_bad_element_first_is_reported_as_job_1(self) -> None:
         for label, element, reason in BAD_ELEMENTS:
             with self.subTest(element=label):
                 self._fresh()
-                self._reject_case([copy.deepcopy(element), ok_job("ok2"), ok_job("ok3")],
-                                  1, reason)
+                self._reject_case([copy.deepcopy(element), ok_job("ok2"), ok_job("ok3")], 1, reason)
 
     def test_bad_element_last_is_reported_as_job_3(self) -> None:
         for label, element, reason in BAD_ELEMENTS:
             with self.subTest(element=label):
                 self._fresh()
-                self._reject_case([ok_job("ok1"), ok_job("ok2"), copy.deepcopy(element)],
-                                  3, reason)
+                self._reject_case([ok_job("ok1"), ok_job("ok2"), copy.deepcopy(element)], 3, reason)
 
     def test_probe_case_ok_then_null(self) -> None:
         self._reject_case([ok_job("ok"), None], 2, "is not a job object")
 
     def test_first_broken_element_is_reported_when_2_and_3_are_broken(self) -> None:
-        self._reject_case([ok_job("ok"), {"name": "", "query": "SELECT 1"}, None],
-                          2, "'name'")
+        self._reject_case([ok_job("ok"), {"name": "", "query": "SELECT 1"}, None], 2, "'name'")
 
     def test_dict_missing_both_keys_is_rejected(self) -> None:
         self._reject_case([ok_job("ok"), {"database": "x"}], 2, "Job #2 ")
@@ -274,8 +271,7 @@ class AfterRejectTests(LoadPresetBase):
 
     def _reject_then_save_new(self, preset_jobs: List[Any]) -> None:
         self.write_preset("broken", {"created": "2026-01-02", "jobs": preset_jobs})
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = True
             _dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "broken")
@@ -286,8 +282,9 @@ class AfterRejectTests(LoadPresetBase):
             self.assertIs(self.stub.save_jobs(), True)
 
         on_disk = read_json(self.stub.jobs_file)
-        self.assertEqual([job.get("name") for job in on_disk],
-                         ["P-job0", "U-job", "P-job1", "P-job2", "new"])
+        self.assertEqual(
+            [job.get("name") for job in on_disk], ["P-job0", "U-job", "P-job1", "P-job2", "new"]
+        )
         self.assertEqual(on_disk, self.before + [new_job])
         self.assertIsNone(escaped, f"exception escaped the Load callback: {escaped!r}")
 
@@ -301,15 +298,15 @@ class AfterRejectTests(LoadPresetBase):
 
     def test_good_preset_loads_after_broken_one_in_same_dialog(self) -> None:
         """R9-AC-6."""
-        self.write_preset("broken", {"created": "2026-01-02",
-                                     "jobs": [ok_job("bad-ok"), [], ok_job("bad-ok3")]})
+        self.write_preset(
+            "broken", {"created": "2026-01-02", "jobs": [ok_job("bad-ok"), [], ok_job("bad-ok3")]}
+        )
         good_jobs = [ok_job("good1"), dict(ok_job("good2"), profile="UAT")]
         good_path = self.write_preset("good", {"created": "2026-01-03", "jobs": good_jobs})
         good_bytes = read_bytes(good_path)
         u_job = self.job_objects[1]
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
 
@@ -343,25 +340,29 @@ class AfterRejectTests(LoadPresetBase):
 
     def test_preset_list_unchanged_and_bad_files_skipped(self) -> None:
         """R9-AC-7."""
-        self.write_preset("broken", {"created": "2026-01-02T10:00:00",
-                                     "jobs": [ok_job("a"), None, ok_job("c")]})
-        self.write_preset("good", {"created": "2026-01-03T11:00:00",
-                                   "jobs": [ok_job("g")]})
-        with open(os.path.join(self.folder, "preset_corrupt.json"), "w",
-                  encoding="utf-8") as handle:
+        self.write_preset(
+            "broken", {"created": "2026-01-02T10:00:00", "jobs": [ok_job("a"), None, ok_job("c")]}
+        )
+        self.write_preset("good", {"created": "2026-01-03T11:00:00", "jobs": [ok_job("g")]})
+        with open(
+            os.path.join(self.folder, "preset_corrupt.json"), "w", encoding="utf-8"
+        ) as handle:
             handle.write("{not json")
         self.write_preset("jobsint", {"created": "2026-01-04", "jobs": 5})
 
         stdout = io.StringIO()
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox, \
-                mock.patch("sys.stdout", stdout):
+        with fake_dialog_widgets() as widgets, mock.patch.object(
+            app, "messagebox"
+        ) as messagebox, mock.patch("sys.stdout", stdout):
             _dialog, listbox, _command = self.open_dialog(widgets)
 
-        self.assertEqual(sorted(listbox.items), [
-            "broken (3 jobs) - 2026-01-02",
-            "good (1 jobs) - 2026-01-03",
-        ])
+        self.assertEqual(
+            sorted(listbox.items),
+            [
+                "broken (3 jobs) - 2026-01-02",
+                "good (1 jobs) - 2026-01-03",
+            ],
+        )
         skipped = [line for line in stdout.getvalue().splitlines() if "skipped" in line]
         self.assertEqual(len(skipped), 2, stdout.getvalue())
         self.assertTrue(any("preset_corrupt.json" in line for line in skipped))
@@ -377,8 +378,9 @@ class AfterRejectTests(LoadPresetBase):
 class UnexpectedExceptionRollbackTests(LoadPresetBase):
 
     def test_exception_in_save_jobs_is_rolled_back_and_reported(self) -> None:
-        preset_path = self.write_preset("good", {"created": "2026-01-03",
-                                                 "jobs": [ok_job("g1"), ok_job("g2")]})
+        preset_path = self.write_preset(
+            "good", {"created": "2026-01-03", "jobs": [ok_job("g1"), ok_job("g2")]}
+        )
         preset_bytes = read_bytes(preset_path)
 
         def mutate_then_raise() -> bool:
@@ -389,8 +391,7 @@ class UnexpectedExceptionRollbackTests(LoadPresetBase):
 
         self.stub.save_jobs = mock.Mock(side_effect=mutate_then_raise)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "good")
@@ -427,8 +428,7 @@ class UnexpectedExceptionRollbackTests(LoadPresetBase):
         save_spy = mock.Mock(side_effect=AssertionError("save_jobs must not run"))
         self.stub.save_jobs = save_spy
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "good")
@@ -453,8 +453,7 @@ class UnexpectedExceptionRollbackTests(LoadPresetBase):
         self.job_objects.append(None)
         self.before.append(None)
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = False
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "good")
@@ -491,13 +490,11 @@ class NormalPresetTests(LoadPresetBase):
                 "nested": {"a": [1, {"b": None}]},
             },
         ]
-        preset_path = self.write_preset("good", {"created": "2026-01-03",
-                                                 "jobs": preset_jobs})
+        preset_path = self.write_preset("good", {"created": "2026-01-03", "jobs": preset_jobs})
         preset_bytes = read_bytes(preset_path)
         u_job = self.job_objects[1]
 
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "good")
@@ -509,8 +506,9 @@ class NormalPresetTests(LoadPresetBase):
             "Load preset 'good'?\n\nThis will replace current 3 jobs with 2 jobs from preset.",
             parent=dialog,
         )
-        expected = [self.before[1]] + [dict(copy.deepcopy(job), profile="PROD")
-                                       for job in preset_jobs]
+        expected = [self.before[1]] + [
+            dict(copy.deepcopy(job), profile="PROD") for job in preset_jobs
+        ]
         self.assertEqual(self.stub.saved_jobs, expected)
         self.assertIs(self.stub.saved_jobs[0], u_job)
         self.assertEqual(read_json(self.stub.jobs_file), self.stub.saved_jobs)
@@ -527,10 +525,11 @@ class NormalPresetTests(LoadPresetBase):
     def test_answer_no_changes_nothing(self) -> None:
         """R9-AC-10."""
         self.write_preset("good", {"created": "2026-01-03", "jobs": [ok_job("g")]})
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox, \
-                mock.patch.object(self.stub, "save_jobs",
-                                  wraps=self.stub.save_jobs) as save_spy:
+        with fake_dialog_widgets() as widgets, mock.patch.object(
+            app, "messagebox"
+        ) as messagebox, mock.patch.object(
+            self.stub, "save_jobs", wraps=self.stub.save_jobs
+        ) as save_spy:
             messagebox.askyesno.return_value = False
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "good")
@@ -556,8 +555,9 @@ class NormalPresetTests(LoadPresetBase):
                 self.doCleanups()
                 self.setUp()
                 self.write_preset(name, preset)
-                with fake_dialog_widgets() as widgets, \
-                        mock.patch.object(app, "messagebox") as messagebox:
+                with fake_dialog_widgets() as widgets, mock.patch.object(
+                    app, "messagebox"
+                ) as messagebox:
                     messagebox.askyesno.return_value = True
                     dialog, listbox, command = self.open_dialog(widgets)
                     self.assertEqual(listbox.items, [f"{name} (0 jobs) - 2026-01-05"])
@@ -576,17 +576,19 @@ class NormalPresetTests(LoadPresetBase):
     def test_no_selection_warns_without_checking(self) -> None:
         """R9-AC-12 (a broken preset is present but not selected)."""
         self.write_preset("broken", {"created": "2026-01-02", "jobs": [None]})
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox, \
-                mock.patch.object(self.stub, "save_jobs",
-                                  wraps=self.stub.save_jobs) as save_spy:
+        with fake_dialog_widgets() as widgets, mock.patch.object(
+            app, "messagebox"
+        ) as messagebox, mock.patch.object(
+            self.stub, "save_jobs", wraps=self.stub.save_jobs
+        ) as save_spy:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
             listbox.curselection = lambda: ()
             self.assertIsNone(self.press(command))
 
         messagebox.showwarning.assert_called_once_with(
-            "Warning", "Please select a preset", parent=dialog)
+            "Warning", "Please select a preset", parent=dialog
+        )
         messagebox.showerror.assert_not_called()
         messagebox.askyesno.assert_not_called()
         self.stub.profile_combo.get.assert_not_called()
@@ -602,11 +604,11 @@ class NormalPresetTests(LoadPresetBase):
 class SaveFailureRollbackTests(LoadPresetBase):
 
     def _load_good(self) -> Tuple[Any, Any, str, bytes]:
-        preset_path = self.write_preset("good", {"created": "2026-01-03",
-                                                 "jobs": [ok_job("g1"), ok_job("g2")]})
+        preset_path = self.write_preset(
+            "good", {"created": "2026-01-03", "jobs": [ok_job("g1"), ok_job("g2")]}
+        )
         preset_bytes = read_bytes(preset_path)
-        with fake_dialog_widgets() as widgets, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with fake_dialog_widgets() as widgets, mock.patch.object(app, "messagebox") as messagebox:
             messagebox.askyesno.return_value = True
             dialog, listbox, command = self.open_dialog(widgets)
             self.select(listbox, "good")
@@ -616,6 +618,7 @@ class SaveFailureRollbackTests(LoadPresetBase):
 
     def test_save_jobs_false_restores_without_extra_error(self) -> None:
         """R9-AC-13."""
+
         def mutate_then_fail() -> bool:
             self.stub.saved_jobs[0]["meta"] = {"changed": True}
             self.stub.saved_jobs.append({"name": "temporary"})
@@ -652,8 +655,9 @@ class SaveFailureRollbackTests(LoadPresetBase):
         self.assert_jobs_file_unchanged()
         self.assert_no_success(messagebox, dialog)
         messagebox.showerror.assert_called_once()
-        self.assertIn("could not be read when the app started",
-                      messagebox.showerror.call_args.args[1])
+        self.assertIn(
+            "could not be read when the app started", messagebox.showerror.call_args.args[1]
+        )
         self.assertEqual(read_bytes(preset_path), preset_bytes)
 
 

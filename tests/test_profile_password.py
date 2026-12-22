@@ -147,11 +147,13 @@ class ImportProfilesPasswordTests(_TempDirCase):
         fake_tk = mock.MagicMock()
         fake_tk.Button.side_effect = button
         fake_tk.BooleanVar.return_value.get.return_value = merge
-        with mock.patch.object(app, "tk", fake_tk), \
-                mock.patch.object(app, "ttk", mock.MagicMock()), \
-                mock.patch.object(app.messagebox, "showinfo"), \
-                mock.patch.object(app.messagebox, "askyesno", return_value=True), \
-                mock.patch.object(app.messagebox, "showerror") as showerror:
+        with mock.patch.object(app, "tk", fake_tk), mock.patch.object(
+            app, "ttk", mock.MagicMock()
+        ), mock.patch.object(app.messagebox, "showinfo"), mock.patch.object(
+            app.messagebox, "askyesno", return_value=True
+        ), mock.patch.object(
+            app.messagebox, "showerror"
+        ) as showerror:
             GUI._show_import_preview_dialog(
                 stub, imported_profiles, os.path.join(self.dir, "x.json"), "Unknown", 1
             )
@@ -217,10 +219,15 @@ class ExportProfilesPasswordTests(_TempDirCase):
         stub = mock.MagicMock()
         stub.saved_profiles = saved_profiles
         stub.results_text = _FakeText()
-        with mock.patch.object(app.filedialog, "asksaveasfilename", return_value=out), \
-                mock.patch.object(app.messagebox, "askyesnocancel", return_value=include_passwords), \
-                mock.patch.object(app.messagebox, "showinfo"), \
-                mock.patch.object(app.messagebox, "showerror") as showerror:
+        with mock.patch.object(
+            app.filedialog, "asksaveasfilename", return_value=out
+        ), mock.patch.object(
+            app.messagebox, "askyesnocancel", return_value=include_passwords
+        ), mock.patch.object(
+            app.messagebox, "showinfo"
+        ), mock.patch.object(
+            app.messagebox, "showerror"
+        ) as showerror:
             GUI.export_profiles_dialog(stub)
         showerror.assert_not_called()
         with open(out, "r", encoding="utf-8") as f:
@@ -262,11 +269,13 @@ class ProfilesForDiskTests(_TempDirCase):
         return stub
 
     def test_profiles_for_disk_never_contains_internal_key(self):
-        stub = self.make_stub({
-            "Broken": {"db_password": "", KEY: STORED},
-            "Good": {"db_password": "pw", KEY: "dpapi:OLD"},
-            "Empty": {"db_password": ""},
-        })
+        stub = self.make_stub(
+            {
+                "Broken": {"db_password": "", KEY: STORED},
+                "Good": {"db_password": "pw", KEY: "dpapi:OLD"},
+                "Empty": {"db_password": ""},
+            }
+        )
         with mock.patch.object(app, "protect_password", side_effect=_fake_protect):
             data = GUI._profiles_for_disk(stub)
         for name in ("Broken", "Good", "Empty"):
@@ -296,11 +305,20 @@ class UndecryptableProfileNeverConnectsTests(_TempDirCase):
     def load(self):
         config = os.path.join(self.dir, "db_profiles.json")
         with open(config, "w", encoding="utf-8") as f:
-            json.dump({
-                "P": {"db_type": "PostgreSQL", "db_user": "u", "db_password": STORED,
-                      "db_host": "h", "db_port": "5432", "db_name": "d"},
-                "last_used_profile": "P",
-            }, f)
+            json.dump(
+                {
+                    "P": {
+                        "db_type": "PostgreSQL",
+                        "db_user": "u",
+                        "db_password": STORED,
+                        "db_host": "h",
+                        "db_port": "5432",
+                        "db_name": "d",
+                    },
+                    "last_used_profile": "P",
+                },
+                f,
+            )
         stub = mock.MagicMock()
         stub.config_file = config
         with _dpapi_fails():
@@ -329,8 +347,9 @@ class UndecryptableProfileNeverConnectsTests(_TempDirCase):
         stub.db_port = _FakeEntry("5432")
         stub.db_name = _FakeEntry("d")
         stub.results_text = _FakeText()
-        with mock.patch.object(app.messagebox, "showerror") as showerror, \
-                mock.patch.object(app, "create_engine", create=True) as create_engine:
+        with mock.patch.object(app.messagebox, "showerror") as showerror, mock.patch.object(
+            app, "create_engine", create=True
+        ) as create_engine:
             GUI.connect_database(stub)
         showerror.assert_called_once()  # empty password -> "fill in all fields"
         stub.get_connection_string.assert_not_called()
@@ -353,10 +372,11 @@ class UndecryptableProfileNeverConnectsTests(_TempDirCase):
         fake_ttk = mock.MagicMock()
         fake_ttk.Button.side_effect = button
         fake_ttk.Entry.return_value.get.return_value = "P"
-        with mock.patch.object(app, "tk", mock.MagicMock()), \
-                mock.patch.object(app, "ttk", fake_ttk), \
-                mock.patch.object(app.messagebox, "showinfo"), \
-                mock.patch.object(app.messagebox, "showwarning"):
+        with mock.patch.object(app, "tk", mock.MagicMock()), mock.patch.object(
+            app, "ttk", fake_ttk
+        ), mock.patch.object(app.messagebox, "showinfo"), mock.patch.object(
+            app.messagebox, "showwarning"
+        ):
             GUI.save_profile_dialog(stub)
             commands["Save"]()
         profile = stub.saved_profiles["P"]
@@ -380,10 +400,11 @@ class UndecryptableProfileNeverConnectsTests(_TempDirCase):
         fake_ttk = mock.MagicMock()
         fake_ttk.Button.side_effect = button
         fake_ttk.Entry.return_value.get.return_value = "P"
-        with mock.patch.object(app, "tk", mock.MagicMock()), \
-                mock.patch.object(app, "ttk", fake_ttk), \
-                mock.patch.object(app.messagebox, "showinfo"), \
-                mock.patch.object(app.messagebox, "showwarning"):
+        with mock.patch.object(app, "tk", mock.MagicMock()), mock.patch.object(
+            app, "ttk", fake_ttk
+        ), mock.patch.object(app.messagebox, "showinfo"), mock.patch.object(
+            app.messagebox, "showwarning"
+        ):
             GUI.save_profile_dialog(stub)
             commands["Save"]()
         profile = stub.saved_profiles["P"]

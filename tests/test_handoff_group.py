@@ -34,13 +34,11 @@ P_B = "FAKE_PROFILE_B"
 P_UNKNOWN = "FAKE_PROFILE_UNKNOWN"
 RUN_SCRIPT = "▶  Run Script"
 GROUP_OK_TEXT = "เลือก Group ไว้ให้แล้ว"
-SECRETS = ("FAKE_GRP", "FAKE_SCR", "FAKE_TBL", "SELECT", "DELETE", "fake_user",
-           "fake.invalid")
+SECRETS = ("FAKE_GRP", "FAKE_SCR", "FAKE_TBL", "SELECT", "DELETE", "fake_user", "fake.invalid")
 
 
 def body(**over):
-    data = {"version": 1, "request_id": "g-1", "profile_name": P_A,
-            "group_name": "FAKE_GRP_1"}
+    data = {"version": 1, "request_id": "g-1", "profile_name": P_A, "group_name": "FAKE_GRP_1"}
     data.update(over)
     return data
 
@@ -51,13 +49,20 @@ def raw(data):
 
 def proto_groups():
     return [
-        {"profile": P_A, "name": "FAKE_GRP_1", "scripts": [
-            {"name": "FAKE_SCR_1", "query": "SELECT 1 FROM FAKE_TBL"},
-            {"name": "FAKE_SCR_DUP", "query": "SELECT 2 FROM FAKE_TBL"},
-            {"name": "FAKE_SCR_DUP", "query": "SELECT 3 FROM FAKE_TBL"},
-        ]},
-        {"profile": P_B, "name": "FAKE_GRP_1", "scripts": [
-            {"name": "FAKE_SCR_B", "query": "SELECT 4 FROM FAKE_TBL"}]},
+        {
+            "profile": P_A,
+            "name": "FAKE_GRP_1",
+            "scripts": [
+                {"name": "FAKE_SCR_1", "query": "SELECT 1 FROM FAKE_TBL"},
+                {"name": "FAKE_SCR_DUP", "query": "SELECT 2 FROM FAKE_TBL"},
+                {"name": "FAKE_SCR_DUP", "query": "SELECT 3 FROM FAKE_TBL"},
+            ],
+        },
+        {
+            "profile": P_B,
+            "name": "FAKE_GRP_1",
+            "scripts": [{"name": "FAKE_SCR_B", "query": "SELECT 4 FROM FAKE_TBL"}],
+        },
         {"profile": P_B, "name": "FAKE_GRP_ONLY_B", "scripts": []},
         {"profile": P_A, "name": "FAKE_GRP_DUP", "scripts": []},
         {"profile": P_A, "name": "FAKE_GRP_DUP", "scripts": []},
@@ -81,8 +86,9 @@ class GroupOnlyParseTests(unittest.TestCase):
         self.assertIsNone(req.script_name)
 
     def test_required_and_allowed_fields(self):
-        self.assertEqual(hp.REQUIRED_FIELDS,
-                         {"version", "request_id", "profile_name", "group_name"})
+        self.assertEqual(
+            hp.REQUIRED_FIELDS, {"version", "request_id", "profile_name", "group_name"}
+        )
         self.assertEqual(hp.ALLOWED_FIELDS, hp.REQUIRED_FIELDS | {"script_name"})
 
     def test_with_script_still_parsed_like_round_22(self):
@@ -90,8 +96,21 @@ class GroupOnlyParseTests(unittest.TestCase):
         self.assertEqual(req.script_name, "FAKE_SCR_1")
 
     def test_script_name_null_empty_or_not_text_invalid(self):
-        for value in (None, "", "   ", "\t", 5, 0, False, True, [], ["FAKE_SCR_1"],
-                      {"name": "FAKE_SCR_1"}, "a" * 257, "x\x00y"):
+        for value in (
+            None,
+            "",
+            "   ",
+            "\t",
+            5,
+            0,
+            False,
+            True,
+            [],
+            ["FAKE_SCR_1"],
+            {"name": "FAKE_SCR_1"},
+            "a" * 257,
+            "x\x00y",
+        ):
             with self.subTest(value=value):
                 self.assert_invalid(raw(body(script_name=value)), "bad_name")
 
@@ -135,10 +154,8 @@ class ResolveHandoffTargetTests(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.groups, self.snapshot, "groups must not be mutated")
 
-    def resolve(self, profile=P_A, group="FAKE_GRP_1", script=None, current=P_A,
-                known=(P_A, P_B)):
-        return hp.resolve_handoff_target(self.groups, profile, group, script, known,
-                                         current)
+    def resolve(self, profile=P_A, group="FAKE_GRP_1", script=None, current=P_A, known=(P_A, P_B)):
+        return hp.resolve_handoff_target(self.groups, profile, group, script, known, current)
 
     def assert_error(self, exc_type, reason, **kw):
         with self.assertRaises(exc_type) as ctx:
@@ -147,20 +164,26 @@ class ResolveHandoffTargetTests(unittest.TestCase):
         return ctx.exception
 
     def test_group_only_same_profile(self):
-        self.assertEqual(self.resolve(),
-                         hp.ResolvedTarget(P_A, "FAKE_GRP_1", None, False))
+        self.assertEqual(self.resolve(), hp.ResolvedTarget(P_A, "FAKE_GRP_1", None, False))
 
     def test_group_only_other_profile_sets_switch(self):
-        self.assertEqual(self.resolve(profile=P_B),
-                         hp.ResolvedTarget(P_B, "FAKE_GRP_1", None, True))
-        self.assertEqual(self.resolve(profile=P_B, group="FAKE_GRP_ONLY_B"),
-                         hp.ResolvedTarget(P_B, "FAKE_GRP_ONLY_B", None, True))
+        self.assertEqual(
+            self.resolve(profile=P_B), hp.ResolvedTarget(P_B, "FAKE_GRP_1", None, True)
+        )
+        self.assertEqual(
+            self.resolve(profile=P_B, group="FAKE_GRP_ONLY_B"),
+            hp.ResolvedTarget(P_B, "FAKE_GRP_ONLY_B", None, True),
+        )
 
     def test_with_script_other_profile_sets_switch(self):
-        self.assertEqual(self.resolve(profile=P_B, script="FAKE_SCR_B"),
-                         hp.ResolvedTarget(P_B, "FAKE_GRP_1", 0, True))
-        self.assertEqual(self.resolve(script="FAKE_SCR_1", current=P_B),
-                         hp.ResolvedTarget(P_A, "FAKE_GRP_1", 0, True))
+        self.assertEqual(
+            self.resolve(profile=P_B, script="FAKE_SCR_B"),
+            hp.ResolvedTarget(P_B, "FAKE_GRP_1", 0, True),
+        )
+        self.assertEqual(
+            self.resolve(script="FAKE_SCR_1", current=P_B),
+            hp.ResolvedTarget(P_A, "FAKE_GRP_1", 0, True),
+        )
 
     def test_switch_profile_is_exact_comparison(self):
         for current in ("", "fake_profile_a", P_A + " ", P_B):
@@ -168,10 +191,15 @@ class ResolveHandoffTargetTests(unittest.TestCase):
                 self.assertTrue(self.resolve(current=current).switch_profile)
 
     def test_unknown_profile_is_profile_mismatch(self):
-        for kw in ({"profile": P_UNKNOWN}, {"profile": P_UNKNOWN, "script": "FAKE_SCR_1"},
-                   {"profile": P_UNKNOWN, "current": P_UNKNOWN},
-                   {"known": ()}, {"known": (P_B,)}, {"profile": P_A.lower()},
-                   {"profile": P_UNKNOWN, "group": "FAKE_NOPE"}):
+        for kw in (
+            {"profile": P_UNKNOWN},
+            {"profile": P_UNKNOWN, "script": "FAKE_SCR_1"},
+            {"profile": P_UNKNOWN, "current": P_UNKNOWN},
+            {"known": ()},
+            {"known": (P_B,)},
+            {"profile": P_A.lower()},
+            {"profile": P_UNKNOWN, "group": "FAKE_NOPE"},
+        ):
             with self.subTest(kw=kw):
                 err = self.assert_error(hp.HandoffProfileMismatch, "profile_unknown", **kw)
                 self.assertIs(err.status, S.PROFILE_MISMATCH)
@@ -186,35 +214,46 @@ class ResolveHandoffTargetTests(unittest.TestCase):
         # even when the current Profile is P_B
         for current in (P_A, P_B):
             with self.subTest(current=current):
-                self.assert_error(hp.HandoffNotFound, "group_not_found",
-                                  group="FAKE_GRP_ONLY_B", current=current)
+                self.assert_error(
+                    hp.HandoffNotFound, "group_not_found", group="FAKE_GRP_ONLY_B", current=current
+                )
         # script of the P_A group is not found in the P_B group of the same name
-        self.assert_error(hp.HandoffNotFound, "script_not_found", profile=P_B,
-                          script="FAKE_SCR_1")
+        self.assert_error(hp.HandoffNotFound, "script_not_found", profile=P_B, script="FAKE_SCR_1")
 
     def test_group_not_found_and_ambiguous(self):
         self.assert_error(hp.HandoffNotFound, "group_not_found", group="FAKE_NOPE")
         self.assert_error(hp.HandoffNotFound, "group_not_found", group="fake_grp_1")
         self.assert_error(hp.HandoffAmbiguous, "group_ambiguous", group="FAKE_GRP_DUP")
-        self.assert_error(hp.HandoffAmbiguous, "group_ambiguous", group="FAKE_GRP_DUP",
-                          script="FAKE_SCR_1")
+        self.assert_error(
+            hp.HandoffAmbiguous, "group_ambiguous", group="FAKE_GRP_DUP", script="FAKE_SCR_1"
+        )
 
     def test_script_not_found_and_ambiguous(self):
         self.assert_error(hp.HandoffNotFound, "script_not_found", script="FAKE_NOPE")
         self.assert_error(hp.HandoffAmbiguous, "script_ambiguous", script="FAKE_SCR_DUP")
-        self.assert_error(hp.HandoffNotFound, "script_not_found",
-                          group="FAKE_GRP_NOSCRIPTS", script="FAKE_SCR_1")
+        self.assert_error(
+            hp.HandoffNotFound, "script_not_found", group="FAKE_GRP_NOSCRIPTS", script="FAKE_SCR_1"
+        )
 
     def test_group_only_ignores_duplicate_or_missing_scripts(self):
         # duplicate scripts inside the group do not matter when no script is asked
         self.assertIsNone(self.resolve().script_index)
-        self.assertEqual(self.resolve(group="FAKE_GRP_NOSCRIPTS"),
-                         hp.ResolvedTarget(P_A, "FAKE_GRP_NOSCRIPTS", None, False))
+        self.assertEqual(
+            self.resolve(group="FAKE_GRP_NOSCRIPTS"),
+            hp.ResolvedTarget(P_A, "FAKE_GRP_NOSCRIPTS", None, False),
+        )
 
     def test_invalid_names_checked_first(self):
-        for kw in ({"profile": ""}, {"group": " "}, {"script": ""}, {"script": 7},
-                   {"current": None}, {"current": 1}, {"profile": None},
-                   {"profile": "", "known": ("",)}):
+        for kw in (
+            {"profile": ""},
+            {"group": " "},
+            {"script": ""},
+            {"script": 7},
+            {"current": None},
+            {"current": 1},
+            {"profile": None},
+            {"profile": "", "known": ("",)},
+        ):
             with self.subTest(kw=kw):
                 self.assert_error(hp.HandoffInvalid, "bad_name", **kw)
 
@@ -226,8 +265,7 @@ class ResolveHandoffTargetTests(unittest.TestCase):
 
     def test_errors_never_echo_names(self):
         mark = "ZZMARKZZ"
-        for kw in ({"profile": mark}, {"group": mark}, {"script": mark},
-                   {"group": mark + "\x00"}):
+        for kw in ({"profile": mark}, {"group": mark}, {"script": mark}, {"group": mark + "\x00"}):
             with self.subTest(kw=kw):
                 with self.assertRaises(hp.HandoffError) as ctx:
                     self.resolve(**kw)
@@ -245,34 +283,55 @@ class ResolveHandoffTargetTests(unittest.TestCase):
 
     def test_parse_then_resolve_group_only(self):
         req = hp.parse_handoff_request(raw(body(profile_name=P_B)))
-        target = hp.resolve_handoff_target(self.groups, req.profile_name, req.group_name,
-                                           req.script_name, (P_A, P_B), P_A)
+        target = hp.resolve_handoff_target(
+            self.groups, req.profile_name, req.group_name, req.script_name, (P_A, P_B), P_A
+        )
         self.assertEqual(target, hp.ResolvedTarget(P_B, "FAKE_GRP_1", None, True))
 
 
 # ===================================================== GUI (AC-G29, G29a, G29b)
 def gui_groups():
     return [
-        {"name": "FAKE_GRP_FIRST", "profile": P_A, "scripts": [
-            {"name": "FAKE_SCR_A0", "query": "SELECT 'a0' FROM FAKE_TBL"}]},
-        {"name": "FAKE_GRP_1", "profile": P_A, "scripts": [
-            {"name": "FAKE_SCR_1", "query": "SELECT 'one' FROM FAKE_TBL"},
-            {"name": "FAKE_SCR_2", "query": "DELETE FROM FAKE_TBL"},
-        ]},
+        {
+            "name": "FAKE_GRP_FIRST",
+            "profile": P_A,
+            "scripts": [{"name": "FAKE_SCR_A0", "query": "SELECT 'a0' FROM FAKE_TBL"}],
+        },
+        {
+            "name": "FAKE_GRP_1",
+            "profile": P_A,
+            "scripts": [
+                {"name": "FAKE_SCR_1", "query": "SELECT 'one' FROM FAKE_TBL"},
+                {"name": "FAKE_SCR_2", "query": "DELETE FROM FAKE_TBL"},
+            ],
+        },
         {"name": "FAKE_GRP_EMPTY", "profile": P_A, "scripts": []},
-        {"name": "FAKE_GRP_B0", "profile": P_B, "scripts": [
-            {"name": "FAKE_SCR_B0", "query": "SELECT 'b0' FROM FAKE_TBL"}]},
-        {"name": "FAKE_GRP_B", "profile": P_B, "scripts": [
-            {"name": "FAKE_SCR_B1", "query": "SELECT 'b1' FROM FAKE_TBL"},
-            {"name": "FAKE_SCR_B2", "query": "SELECT 'b2' FROM FAKE_TBL"},
-            {"name": "FAKE_SCR_B3", "query": "SELECT 'b3' FROM FAKE_TBL"},
-        ]},
+        {
+            "name": "FAKE_GRP_B0",
+            "profile": P_B,
+            "scripts": [{"name": "FAKE_SCR_B0", "query": "SELECT 'b0' FROM FAKE_TBL"}],
+        },
+        {
+            "name": "FAKE_GRP_B",
+            "profile": P_B,
+            "scripts": [
+                {"name": "FAKE_SCR_B1", "query": "SELECT 'b1' FROM FAKE_TBL"},
+                {"name": "FAKE_SCR_B2", "query": "SELECT 'b2' FROM FAKE_TBL"},
+                {"name": "FAKE_SCR_B3", "query": "SELECT 'b3' FROM FAKE_TBL"},
+            ],
+        },
     ]
 
 
 def fake_profile(name):
-    return {"db_type": "MySQL", "db_user": "fake_user", "db_password": "",
-            "db_host": "fake.invalid", "db_port": "1", "db_name": f"{name}_DB"}
+    return {
+        "db_type": "MySQL",
+        "db_user": "fake_user",
+        "db_password": "",
+        "db_host": "fake.invalid",
+        "db_port": "1",
+        "db_name": f"{name}_DB",
+    }
 
 
 class _FakeEngine:
@@ -286,8 +345,13 @@ class _FakeEngine:
 class GroupHandoffGuiTests(unittest.TestCase):
     """Real Tk window; on_profile_selected / load_profile_data run for real."""
 
-    EXEC_SPIES = ("run_job", "run_selected_job", "execute_query",
-                  "_start_stoppable_run", "connect_database")
+    EXEC_SPIES = (
+        "run_job",
+        "run_selected_job",
+        "execute_query",
+        "_start_stoppable_run",
+        "connect_database",
+    )
 
     def setUp(self):
         gc.collect()
@@ -301,13 +365,14 @@ class GroupHandoffGuiTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
         self.messagebox = mock.Mock()
-        for target, attr, value in ((app, "APP_DIR", tmp.name),
-                                    (app, "messagebox", self.messagebox)):
+        for target, attr, value in (
+            (app, "APP_DIR", tmp.name),
+            (app, "messagebox", self.messagebox),
+        ):
             patcher = mock.patch.object(target, attr, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        with open(os.path.join(tmp.name, "script_groups.json"), "w",
-                  encoding="utf-8") as handle:
+        with open(os.path.join(tmp.name, "script_groups.json"), "w", encoding="utf-8") as handle:
             json.dump({"version": 1, "groups": gui_groups()}, handle)
 
         self.spies = {}
@@ -316,15 +381,24 @@ class GroupHandoffGuiTests(unittest.TestCase):
             self.spies[name] = patcher.start()
             self.addCleanup(patcher.stop)
         self.run_group_script = mock.patch.object(
-            app.DatabaseConnectorGUI, "run_group_script", autospec=True,
-            side_effect=app.DatabaseConnectorGUI.run_group_script).start()
+            app.DatabaseConnectorGUI,
+            "run_group_script",
+            autospec=True,
+            side_effect=app.DatabaseConnectorGUI.run_group_script,
+        ).start()
         # call-through spies: the real Profile switch steps run
         self.on_profile_selected = mock.patch.object(
-            app.DatabaseConnectorGUI, "on_profile_selected", autospec=True,
-            side_effect=app.DatabaseConnectorGUI.on_profile_selected).start()
+            app.DatabaseConnectorGUI,
+            "on_profile_selected",
+            autospec=True,
+            side_effect=app.DatabaseConnectorGUI.on_profile_selected,
+        ).start()
         self.load_profile_data = mock.patch.object(
-            app.DatabaseConnectorGUI, "load_profile_data", autospec=True,
-            side_effect=app.DatabaseConnectorGUI.load_profile_data).start()
+            app.DatabaseConnectorGUI,
+            "load_profile_data",
+            autospec=True,
+            side_effect=app.DatabaseConnectorGUI.load_profile_data,
+        ).start()
         self.addCleanup(mock.patch.stopall)
 
         self.gui = app.DatabaseConnectorGUI(self.root)
@@ -356,7 +430,8 @@ class GroupHandoffGuiTests(unittest.TestCase):
         replies = []
         worker = threading.Thread(
             target=lambda: replies.append(self.gui._handoff_dispatcher.handle_message(data)),
-            daemon=True)
+            daemon=True,
+        )
         worker.start()
         deadline = time.monotonic() + 5
         while not replies and time.monotonic() < deadline:
@@ -368,8 +443,12 @@ class GroupHandoffGuiTests(unittest.TestCase):
         return json.loads(replies[0].decode("ascii"))
 
     def request(self, **over):
-        data = {"version": 1, "request_id": "req-g", "profile_name": P_A,
-                "group_name": "FAKE_GRP_1"}
+        data = {
+            "version": 1,
+            "request_id": "req-g",
+            "profile_name": P_A,
+            "group_name": "FAKE_GRP_1",
+        }
         data.update(over)
         return raw(data)
 
@@ -383,8 +462,11 @@ class GroupHandoffGuiTests(unittest.TestCase):
         boxes = [w for w in self._walk(dialog) if isinstance(w, app.tk.Listbox)]
         scripts_box = next(w for w in boxes if int(w.cget("height")) == 9)
         groups_box = next(w for w in boxes if w is not scripts_box)
-        run_script = next(w for w in self._walk(dialog)
-                          if isinstance(w, app.ttk.Button) and w.cget("text") == RUN_SCRIPT)
+        run_script = next(
+            w
+            for w in self._walk(dialog)
+            if isinstance(w, app.ttk.Button) and w.cget("text") == RUN_SCRIPT
+        )
         return groups_box, scripts_box, run_script
 
     def selected_group(self):
@@ -481,11 +563,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
         self.assertIsNone(self.gui._handoff_dispatcher.next_request())
 
     def test_group_only_not_found_and_ambiguous(self):
-        self.assertEqual(self.send(self.request(group_name="FAKE_NOPE"))["status"],
-                         "not_found")
+        self.assertEqual(self.send(self.request(group_name="FAKE_NOPE"))["status"], "not_found")
         self.gui.script_groups.append({"name": "FAKE_GRP_1", "profile": P_A, "scripts": []})
-        self.assertEqual(self.send(self.request(request_id="req-amb"))["status"],
-                         "ambiguous")
+        self.assertEqual(self.send(self.request(request_id="req-amb"))["status"], "ambiguous")
         self.assertIsNone(getattr(self.gui, "_script_groups_window", None))
         self.assert_nothing_ran()
 
@@ -507,8 +587,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
         self.assert_nothing_ran()
         # then the Group of the new Profile is selected, no Script
         self.assertEqual(self.selected_group(), "FAKE_GRP_B  (3)")
-        self.assertEqual(self.script_items(),
-                         ["1. FAKE_SCR_B1", "2. FAKE_SCR_B2", "3. FAKE_SCR_B3"])
+        self.assertEqual(
+            self.script_items(), ["1. FAKE_SCR_B1", "2. FAKE_SCR_B2", "3. FAKE_SCR_B3"]
+        )
         self.assertEqual(self.script_selection(), ())
 
     def test_switch_profile_log_names_profile_and_connect(self):
@@ -525,8 +606,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
             self.assertNotIn(secret, line)
 
     def test_switch_profile_with_script(self):  # AC-G29b + AC-G29a
-        reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B",
-                                       script_name="FAKE_SCR_B3"))
+        reply = self.send(
+            self.request(profile_name=P_B, group_name="FAKE_GRP_B", script_name="FAKE_SCR_B3")
+        )
         self.assertEqual(reply["status"], "ok")
         self.load_profile_data.assert_called_once_with(self.gui, P_B)
         self.assertEqual(self.gui.profile_combo.get(), P_B)
@@ -552,8 +634,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
 
     def test_switch_then_user_runs_only_after_connect(self):
         """After a switch the user must Connect: Run Script stays guarded."""
-        self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B",
-                               script_name="FAKE_SCR_B1"))
+        self.send(
+            self.request(profile_name=P_B, group_name="FAKE_GRP_B", script_name="FAKE_SCR_B1")
+        )
         self.assertIsNone(self.gui.engine)
         self.assert_nothing_ran()
         # user connects (fake) and presses Run Script: only that script runs
@@ -566,12 +649,13 @@ class GroupHandoffGuiTests(unittest.TestCase):
         self.assertEqual((job["name"], job["profile"]), ("FAKE_SCR_B1", P_B))
 
     def test_switch_back_and_forth(self):
-        self.assertEqual(self.send(self.request(profile_name=P_B,
-                                                group_name="FAKE_GRP_B"))["status"], "ok")
-        self.assertEqual(self.send(self.request(request_id="req-back",
-                                                group_name="FAKE_GRP_1"))["status"], "ok")
-        self.assertEqual([c.args[1] for c in self.load_profile_data.call_args_list],
-                         [P_B, P_A])
+        self.assertEqual(
+            self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))["status"], "ok"
+        )
+        self.assertEqual(
+            self.send(self.request(request_id="req-back", group_name="FAKE_GRP_1"))["status"], "ok"
+        )
+        self.assertEqual([c.args[1] for c in self.load_profile_data.call_args_list], [P_B, P_A])
         self.assertEqual(self.gui.profile_combo.get(), P_A)
         self.assertEqual(self.selected_group(), "FAKE_GRP_1  (2)")
         self.assertEqual(self.script_selection(), ())
@@ -599,9 +683,16 @@ class GroupHandoffGuiTests(unittest.TestCase):
                     widget.destroy()
 
         self.root.after(150, probe)
-        app.ui_dialog(self.root, "Confirm", "h", "s",
-                      buttons=(("No", False, "secondary"), ("Yes", True, "danger")),
-                      cancel_value=False, focus_value=False, message="m")
+        app.ui_dialog(
+            self.root,
+            "Confirm",
+            "h",
+            "s",
+            buttons=(("No", False, "secondary"), ("Yes", True, "danger")),
+            cancel_value=False,
+            focus_value=False,
+            message="m",
+        )
         self.assertIs(seen["status"], S.BUSY)
         self.load_profile_data.assert_not_called()
         self.assertEqual(self.gui.profile_combo.get(), P_A)
@@ -620,10 +711,14 @@ class GroupHandoffGuiTests(unittest.TestCase):
             (self.request(profile_name=P_UNKNOWN, group_name="FAKE_GRP_B"), "profile_mismatch"),
             (self.request(profile_name=P_B, group_name="FAKE_NOPE"), "not_found"),
             (self.request(profile_name=P_B, group_name="FAKE_GRP_1"), "not_found"),
-            (self.request(profile_name=P_B, group_name="FAKE_GRP_B",
-                          script_name="FAKE_NOPE"), "not_found"),
-            (self.request(profile_name=P_B, group_name="FAKE_GRP_B",
-                          script_name="FAKE_SCR_1"), "not_found"),
+            (
+                self.request(profile_name=P_B, group_name="FAKE_GRP_B", script_name="FAKE_NOPE"),
+                "not_found",
+            ),
+            (
+                self.request(profile_name=P_B, group_name="FAKE_GRP_B", script_name="FAKE_SCR_1"),
+                "not_found",
+            ),
         )
         for data, expected in cases:
             with self.subTest(expected=expected, data=data):
@@ -662,8 +757,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
     def test_switch_failure_restores_combo_without_messagebox(self):
         # load_profile_data raises inside (real except path): no native box
         # during the handoff apply; error type logged; picker restored
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("FAKE_SECRET_DETAIL")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("FAKE_SECRET_DETAIL")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         # W3/W4: restore puts back the pre-switch form snapshot; no reload from disk
@@ -687,11 +783,13 @@ class GroupHandoffGuiTests(unittest.TestCase):
             if text == value:
                 raise RuntimeError("FAKE_SECRET_DETAIL")
             return real_insert(entry, index, text)
+
         return mock.patch.object(app.ttk.Entry, "insert", autospec=True, side_effect=insert)
 
     def test_t105_midway_failure_reloads_previous_profile_fields(self):
-        self.gui.saved_profiles[P_B] = dict(fake_profile(P_B), db_user="fake_user_b",
-                                            db_host="b.fake.invalid")
+        self.gui.saved_profiles[P_B] = dict(
+            fake_profile(P_B), db_user="fake_user_b", db_host="b.fake.invalid"
+        )
         with self._fail_inserts_of("b.fake.invalid"):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply, {"request_id": "req-g", "status": "busy"})
@@ -719,8 +817,10 @@ class GroupHandoffGuiTests(unittest.TestCase):
             if calls["n"] == 1:
                 raise RuntimeError("FAKE_SECRET_DETAIL")
             return real(gui)
-        with mock.patch.object(app.DatabaseConnectorGUI, "update_jobs_list",
-                               autospec=True, side_effect=flaky):
+
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "update_jobs_list", autospec=True, side_effect=flaky
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         self.assertEqual(self.gui.profile_combo.get(), P_A)
@@ -736,8 +836,9 @@ class GroupHandoffGuiTests(unittest.TestCase):
     def test_t105_failure_before_reset_keeps_open_connection(self):
         # nothing touched yet (connection still open) -> picker only, no reload
         engine = self.connect_fake()
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             reply = self.send(self.request(profile_name=P_B, group_name="FAKE_GRP_B"))
         self.assertEqual(reply["status"], "busy")
         self.load_profile_data.assert_called_once_with(self.gui, P_B)
@@ -752,26 +853,33 @@ class GroupHandoffGuiTests(unittest.TestCase):
 
     def test_t105_load_profile_data_returns_success_flag(self):
         self.assertIs(self.gui.load_profile_data(P_B), True)
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             self.assertIs(self.gui.load_profile_data(P_A), False)
 
     def test_user_profile_load_error_still_shows_messagebox(self):
         # outside a handoff the user pick keeps its error box
-        with mock.patch.object(self.gui, "_reset_profile_session_state",
-                               side_effect=RuntimeError("x")):
+        with mock.patch.object(
+            self.gui, "_reset_profile_session_state", side_effect=RuntimeError("x")
+        ):
             self.gui.load_profile_data(P_B)
         self.messagebox.showerror.assert_called_once()
 
     def test_open_window_follows_switched_profile(self):
         self.assertEqual(self.send(self.request())["status"], "ok")
         window = self.gui._script_groups_window
-        self.assertEqual(self.send(self.request(request_id="req-sw", profile_name=P_B,
-                                                group_name="FAKE_GRP_B"))["status"], "ok")
+        self.assertEqual(
+            self.send(self.request(request_id="req-sw", profile_name=P_B, group_name="FAKE_GRP_B"))[
+                "status"
+            ],
+            "ok",
+        )
         self.assertIs(self.gui._script_groups_window, window)
         groups_box, _, _ = self.widgets()
-        self.assertEqual(list(groups_box.get(0, app.tk.END)),
-                         ["FAKE_GRP_B0  (1)", "FAKE_GRP_B  (3)"])
+        self.assertEqual(
+            list(groups_box.get(0, app.tk.END)), ["FAKE_GRP_B0  (1)", "FAKE_GRP_B  (3)"]
+        )
         self.assertEqual(self.selected_group(), "FAKE_GRP_B  (3)")
         self.assertEqual(self.script_selection(), ())
 

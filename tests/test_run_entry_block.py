@@ -78,8 +78,15 @@ BUSY_CASES = {
 }
 
 
-def make_stub(*, export_text="Export Excel", running=False, batch=False,
-              inspect_text="Tables", execute_text="▶  Run", connection=False):
+def make_stub(
+    *,
+    export_text="Export Excel",
+    running=False,
+    batch=False,
+    inspect_text="Tables",
+    execute_text="▶  Run",
+    connection=False,
+):
     stub = GUI.__new__(GUI)
     stub._active_db_lock = threading.Lock()
     stub._active_db_connections = {object(): object()} if connection else {}
@@ -185,6 +192,7 @@ class AllEntriesRefusedWhileBusyTests(unittest.TestCase):
             result = stub.run_selected_job()
             stub.get_jobs_to_run.assert_not_called()
             return result
+
         self._check(call, "Run all")
 
     def test_run_selected_job_with_override(self):
@@ -195,6 +203,7 @@ class AllEntriesRefusedWhileBusyTests(unittest.TestCase):
             for job in jobs:
                 self.assertNotIn("run_index", job)
             return result
+
         self._check(call, "Run all")
 
     def test_run_selected_job_empty_list_no_warning(self):
@@ -208,6 +217,7 @@ class AllEntriesRefusedWhileBusyTests(unittest.TestCase):
             )
             stub._reuse_last_run_results.assert_not_called()
             return result
+
         self._check(call, "Export")
 
     def test_export_jobs_to_excel_without_override(self):
@@ -215,6 +225,7 @@ class AllEntriesRefusedWhileBusyTests(unittest.TestCase):
             result = stub.export_jobs_to_excel()
             stub.get_jobs_to_run.assert_not_called()
             return result
+
         self._check(call, "Export")
 
     def test_execute_query(self):
@@ -417,17 +428,23 @@ class ExportRecheckTests(unittest.TestCase):
         tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.export_jobs_to_excel)))
         body = tree.body[0].body
         idx_start = next(
-            i for i, n in enumerate(body)
-            if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+            i
+            for i, n in enumerate(body)
+            if isinstance(n, ast.Expr)
+            and isinstance(n.value, ast.Call)
             and getattr(n.value.func, "attr", "") == "_start_stoppable_run"
         )
         guard = body[idx_start - 1]
         self.assertIsInstance(guard, ast.If)
         self.assertEqual(guard.test.func.attr, "_block_if_busy")
         self.assertEqual(guard.test.args[0].value, "Export")
-        guards = [n for n in body if isinstance(n, ast.If)
-                  and isinstance(n.test, ast.Call)
-                  and getattr(n.test.func, "attr", "") == "_block_if_busy"]
+        guards = [
+            n
+            for n in body
+            if isinstance(n, ast.If)
+            and isinstance(n.test, ast.Call)
+            and getattr(n.test.func, "attr", "") == "_block_if_busy"
+        ]
         self.assertEqual(len(guards), 2)
 
 
@@ -474,9 +491,7 @@ class RunSelectedWrapperTests(unittest.TestCase):
         orig = mock.Mock(name="orig_run_selected_job")
         wrapper = _build_wrapper(stub, orig)
         wrapper([{"name": "A"}, {"name": "B"}])
-        self.assertEqual(
-            stub._ui_progress, {"total": 2, "index": 0, "name": "", "kind": "jobs"}
-        )
+        self.assertEqual(stub._ui_progress, {"total": 2, "index": 0, "name": "", "kind": "jobs"})
         orig.assert_called_once_with([{"name": "A"}, {"name": "B"}])
 
     def test_busy_wrapper_with_real_run_selected_job_logs(self):
@@ -507,8 +522,10 @@ class RunGroupSourceTests(unittest.TestCase):
         self.assertNotIn("showinfo", src)
         self.assertNotIn("_batch_running", src)
         calls = [
-            n for n in ast.walk(func)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            n
+            for n in ast.walk(func)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
             and n.func.attr == "run_selected_job"
         ]
         self.assertEqual(len(calls), 1)

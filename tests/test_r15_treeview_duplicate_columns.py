@@ -72,9 +72,7 @@ class _TkCase(unittest.TestCase):
         tree.tk.call(cmd)
 
     def rows(self, tree) -> List[List[str]]:
-        return [
-            [str(tree.set(item, c)) for c in tree["columns"]] for item in tree.get_children("")
-        ]
+        return [[str(tree.set(item, c)) for c in tree["columns"]] for item in tree.get_children("")]
 
     def open_popup(self, df, **kw):
         created: List[Any] = []
@@ -337,9 +335,7 @@ class TestResultsGridColumns(_ResultsGridCase):
 
     def test_paging_with_duplicate_columns(self):
         self.gui.RESULTS_GRID_PAGE_SIZE = 2
-        df = pd.DataFrame(
-            [(1, "a", 2), (3, "b", 0), (5, "c", 9)], columns=["ID", "NAME", "ID"]
-        )
+        df = pd.DataFrame([(1, "a", 2), (3, "b", 0), (5, "c", 9)], columns=["ID", "NAME", "ID"])
         self.show(df, page=1)
         self.assertEqual(self.copy(self.tree), "ID\tNAME\tID\n5\tc\t9\n")
 

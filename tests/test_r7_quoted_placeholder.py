@@ -121,8 +121,9 @@ class LongerLiteralNotDetectedTests(unittest.TestCase):
         self.assertEqual(detect(""), [])
 
     def test_unquoted_detection_is_unchanged(self):
-        self.assertEqual(detect("WHERE a = :ACC AND b = {B} AND c = {{ C }}"),
-                         [":ACC", "{B}", "{{ C }}"])
+        self.assertEqual(
+            detect("WHERE a = :ACC AND b = {B} AND c = {{ C }}"), [":ACC", "{B}", "{{ C }}"]
+        )
         self.assertEqual(detect("SELECT value::type, a:b, 12:30 FROM t"), [])
 
     def test_mixed_real_and_text_literals(self):
@@ -169,8 +170,9 @@ class DetectThenRenderTests(unittest.TestCase):
     def test_quoted_double_brace_placeholder(self):
         template = "WHERE a IN ('{{ACC}}')"
         (parameter,) = detect(template)
-        self.assertEqual(render(template, {"ACC": (parameter, "'1', '2'")}),
-                         "WHERE a IN ('1', '2')")
+        self.assertEqual(
+            render(template, {"ACC": (parameter, "'1', '2'")}), "WHERE a IN ('1', '2')"
+        )
 
     def test_render_leaves_longer_literals_alone(self):
         template = "SELECT TO_CHAR(d, 'HH24:MI:SS') FROM t WHERE a IN (':ACC')"
@@ -193,8 +195,7 @@ class ExistingM1CaseTests(unittest.TestCase):
         )
         found = detect(sql)
         self.assertEqual(found, [":real_bind", "{braced}", "{{double_braced}}", ":literal"])
-        for unwanted in (":MI", ":SS", "{not_a_bind}", ":block_comment", ":line_comment",
-                         ":type"):
+        for unwanted in (":MI", ":SS", "{not_a_bind}", ":block_comment", ":line_comment", ":type"):
             self.assertNotIn(unwanted, found)
 
 

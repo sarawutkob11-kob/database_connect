@@ -46,12 +46,14 @@ class _Var:
 
 
 def info(db_type: str) -> "app.ConnectionInfo":
-    return app.ConnectionInfo(profile="P", db_type=db_type, user="u", host="h",
-                              port="1", database="d")
+    return app.ConnectionInfo(
+        profile="P", db_type=db_type, user="u", host="h", port="1", database="d"
+    )
 
 
-def make_stub(field=None, connected_db_type=None, connected_info_none=False,
-              template="SELECT * FROM orders"):
+def make_stub(
+    field=None, connected_db_type=None, connected_info_none=False, template="SELECT * FROM orders"
+):
     """GUI stub. field=None -> no db_type attribute at all."""
     stub = GUI.__new__(GUI)
     if field is not None:
@@ -60,7 +62,8 @@ def make_stub(field=None, connected_db_type=None, connected_info_none=False,
         engine = mock.Mock(name="engine")
         stub.engine = engine
         stub._run_target = app.RunTarget(
-            engine, None if connected_info_none else info(connected_db_type))
+            engine, None if connected_info_none else info(connected_db_type)
+        )
     stub.sql_template = template
     stub._excel_parameter_values = {}
     stub._excel_parameterized_sql = None
@@ -69,8 +72,9 @@ def make_stub(field=None, connected_db_type=None, connected_info_none=False,
     return stub
 
 
-def confirm_auto_where(stub, column_values: dict, ticked: dict, dataframe=None,
-                       load_from_dataframe=False):
+def confirm_auto_where(
+    stub, column_values: dict, ticked: dict, dataframe=None, load_from_dataframe=False
+):
     """Run the real nested build_pending_values / apply_parameters of the
     Load Excel dialog in auto WHERE mode; returns the messagebox mock."""
     if dataframe is None:
@@ -92,8 +96,14 @@ def confirm_auto_where(stub, column_values: dict, ticked: dict, dataframe=None,
     }
     funcs = compile_nested(
         GUI.load_excel_template_dialog,
-        ("is_auto_where", "selected_of", "columns_with_selection", "load_column_values",
-         "build_pending_values", "apply_parameters"),
+        (
+            "is_auto_where",
+            "selected_of",
+            "columns_with_selection",
+            "load_column_values",
+            "build_pending_values",
+            "apply_parameters",
+        ),
         env,
     )
     if load_from_dataframe:
@@ -180,7 +190,7 @@ class AC31ConfirmTests(unittest.TestCase):
         self.assertIn("WHERE `Order Date`", stub._excel_parameter_values)
 
     def assert_double(self, sql, stub):
-        self.assertEqual(sql, 'SELECT * FROM orders WHERE "Order Date" IN (\'x\')')
+        self.assertEqual(sql, "SELECT * FROM orders WHERE \"Order Date\" IN ('x')")
         self.assertNotIn("`", sql)
         self.assertIn('WHERE "Order Date"', stub._excel_parameter_values)
 
@@ -208,8 +218,9 @@ class AC31ConfirmTests(unittest.TestCase):
     def test_plain_column_not_quoted_mysql(self):
         stub = make_stub(field="MySQL")
         confirm_auto_where(stub, {"CUST_ID": ["1"]}, {"CUST_ID": ["1"]})
-        self.assertEqual(norm(stub.sql_context.content),
-                         "SELECT * FROM orders WHERE CUST_ID IN ('1')")
+        self.assertEqual(
+            norm(stub.sql_context.content), "SELECT * FROM orders WHERE CUST_ID IN ('1')"
+        )
 
 
 # ======================================================================
@@ -238,8 +249,9 @@ class AC32ExcelValueTextTests(unittest.TestCase):
                 self.assertNotIn(" 00:00:00", out)
 
     def test_numpy_float64(self):
-        self.assertEqual(app.excel_value_text(np.float64(1.2345678901234568e16)),
-                         "12345678901234568")
+        self.assertEqual(
+            app.excel_value_text(np.float64(1.2345678901234568e16)), "12345678901234568"
+        )
         self.assertEqual(app.excel_value_text(np.float64(1234.0)), "1234")
 
     def test_values_kept_as_before(self):
@@ -259,8 +271,9 @@ class AC32ExcelValueTextTests(unittest.TestCase):
         self.assertEqual(app.excel_value_text(nano), str(nano))
         micro = dt.datetime(2024, 1, 15, 0, 0, 0, 1)
         self.assertEqual(app.excel_value_text(micro), str(micro))
-        self.assertEqual(app.excel_value_text(dt.datetime(2024, 1, 15, 0, 0, 1)),
-                         "2024-01-15 00:00:01")
+        self.assertEqual(
+            app.excel_value_text(dt.datetime(2024, 1, 15, 0, 0, 1)), "2024-01-15 00:00:01"
+        )
 
 
 # ======================================================================
@@ -273,18 +286,23 @@ class AC33FormatExcelSqlValuesTests(unittest.TestCase):
     def test_spec_values(self):
         self.assertEqual(
             self.stub._format_excel_sql_values(
-                [pd.Timestamp("2024-01-15"), pd.Timestamp("2024-01-15 10:30")]),
-            "'2024-01-15', '2024-01-15 10:30:00'")
-        self.assertEqual(self.stub._format_excel_sql_values([1.2345678901234568e16]),
-                         "12345678901234568")
+                [pd.Timestamp("2024-01-15"), pd.Timestamp("2024-01-15 10:30")]
+            ),
+            "'2024-01-15', '2024-01-15 10:30:00'",
+        )
+        self.assertEqual(
+            self.stub._format_excel_sql_values([1.2345678901234568e16]), "12345678901234568"
+        )
 
     def test_other_values_unchanged(self):
-        self.assertEqual(self.stub._format_excel_sql_values(
-            [1234.0, 12.5, 7, "O'Brien", "'ABC'", None, float("nan")]),
-            "1234, 12.5, 7, 'O''Brien', 'ABC'")
+        self.assertEqual(
+            self.stub._format_excel_sql_values(
+                [1234.0, 12.5, 7, "O'Brien", "'ABC'", None, float("nan")]
+            ),
+            "1234, 12.5, 7, 'O''Brien', 'ABC'",
+        )
         self.assertEqual(self.stub._format_excel_sql_values([]), "")
-        self.assertEqual(self.stub._format_excel_sql_values([dt.date(2024, 1, 15)]),
-                         "'2024-01-15'")
+        self.assertEqual(self.stub._format_excel_sql_values([dt.date(2024, 1, 15)]), "'2024-01-15'")
 
 
 class AC33EndToEndExcelTests(unittest.TestCase):
@@ -329,8 +347,7 @@ class AC33EndToEndExcelTests(unittest.TestCase):
         stub = make_stub(field="Oracle")
         mb, values = confirm_auto_where(stub, {}, {}, dataframe=df, load_from_dataframe=True)
         # values shown in the dialog
-        self.assertEqual(values["Order Date"],
-                         ["2024-01-15", "2024-01-16", "2024-01-17 10:30:00"])
+        self.assertEqual(values["Order Date"], ["2024-01-15", "2024-01-16", "2024-01-17 10:30:00"])
         big_text = values["Big"][0]
         self.assertTrue(big_text.isdigit(), big_text)
         self.assertEqual(len(big_text), 17)
@@ -342,8 +359,9 @@ class AC33EndToEndExcelTests(unittest.TestCase):
         # tick everything and Confirm
         mb.reset_mock()
         stub2 = make_stub(field="Oracle")
-        mb, _ = confirm_auto_where(stub2, values, {c: list(v) for c, v in values.items()},
-                                   dataframe=df)
+        mb, _ = confirm_auto_where(
+            stub2, values, {c: list(v) for c, v in values.items()}, dataframe=df
+        )
         mb.showwarning.assert_not_called()
         sql = stub2.sql_context.content
         self.assertIn("'2024-01-15'", sql)
@@ -357,7 +375,8 @@ class AC33EndToEndExcelTests(unittest.TestCase):
             norm(sql),
             "SELECT * FROM orders WHERE \"Order Date\" IN ('2024-01-15', '2024-01-16', "
             "'2024-01-17 10:30:00') AND Big IN ('12345678901234568', '5') "
-            "AND \"Order No\" IN ('1001', '1002')")
+            "AND \"Order No\" IN ('1001', '1002')",
+        )
 
 
 # ======================================================================
@@ -400,10 +419,14 @@ class AC34FormatSqlValueTests(unittest.TestCase):
         self.assertEqual(app.format_sql_value_list([1001.0, 1002.0]), "1001, 1002")
 
     def test_render_table_variables_numpy_and_bool(self):
-        tables = {"t": {"column_data": {
-            "a": list(np.array([1001.0, 1002.5])),
-            "b": [True, False, np.bool_(True)],
-        }}}
+        tables = {
+            "t": {
+                "column_data": {
+                    "a": list(np.array([1001.0, 1002.5])),
+                    "b": [True, False, np.bool_(True)],
+                }
+            }
+        }
         result = app.render_table_variables("{TABLE_T_A} / {TABLE_T_B}", tables)
         self.assertEqual(result.sql, "1001, 1002.5 / 1, 0, 1")
 
@@ -445,8 +468,9 @@ class R8BacktickResetTests(unittest.TestCase):
             mb = h.mb
         mb.showwarning.assert_not_called()
         mb.showerror.assert_not_called()
-        self.assertEqual(stub.sql_context.content,
-                         "SELECT * FROM orders WHERE `Order Date` IN ('y')")
+        self.assertEqual(
+            stub.sql_context.content, "SELECT * FROM orders WHERE `Order Date` IN ('y')"
+        )
 
     def test_main_window_reset_last_value(self):
         stub = make_main("SELECT * FROM orders WHERE `Order Date` IN ('x')")
@@ -463,10 +487,16 @@ class R8BacktickResetTests(unittest.TestCase):
         main_state = (stub.sql_context, stub.sql_context.content, stub.root)
         query_text = _Text(SQL_BT)
         state = {"template": None, "values": {}, "rendered": None}
-        funcs = compile_nested(GUI.edit_job, ("sync_edit_parameter_state",
-                                              "reset_parameter_for_edit"),
-                               {"query_text": query_text, "edit_excel_state": state,
-                                "self": stub, "dialog": mock.MagicMock(name="edit_dialog")})
+        funcs = compile_nested(
+            GUI.edit_job,
+            ("sync_edit_parameter_state", "reset_parameter_for_edit"),
+            {
+                "query_text": query_text,
+                "edit_excel_state": state,
+                "self": stub,
+                "dialog": mock.MagicMock(name="edit_dialog"),
+            },
+        )
         h = DialogHarness()
         h.stub = stub
         original = GUI.show_reset_parameter_dialog
@@ -479,15 +509,13 @@ class R8BacktickResetTests(unittest.TestCase):
             h.buttons[CONFIRM]()
             return result
 
-        with h.patched(), mock.patch.object(stub, "show_reset_parameter_dialog",
-                                            side_effect=show):
+        with h.patched(), mock.patch.object(stub, "show_reset_parameter_dialog", side_effect=show):
             funcs["reset_parameter_for_edit"]()
             mb = h.mb
         mb.showwarning.assert_not_called()
         mb.showerror.assert_not_called()
         self.assertEqual(texts, ["x", "y"])
-        self.assertEqual(query_text.content,
-                         "SELECT * FROM orders WHERE `Order Date` IN ('y')")
+        self.assertEqual(query_text.content, "SELECT * FROM orders WHERE `Order Date` IN ('y')")
         self.assertEqual((stub.sql_context, stub.sql_context.content, stub.root), main_state)
 
 

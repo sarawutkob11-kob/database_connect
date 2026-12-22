@@ -1,4 +1,5 @@
 ﻿"""Round 26 T12 (A5): SEPARATOR_LINE constant + equal-valued colour/font constants."""
+
 from __future__ import annotations
 
 import ast
@@ -14,6 +15,7 @@ EQ150 = "=" * 150
 
 def _mod():
     import database_connect_gui as m
+
     return m
 
 
@@ -26,9 +28,13 @@ def _is_mult(n):
 
 def _fstring_eq150_sites(tree):
     """Line numbers of f-string fields whose expression is "=" * 150."""
-    return [fv.lineno for js in ast.walk(tree) if isinstance(js, ast.JoinedStr)
-            for fv in js.values
-            if isinstance(fv, ast.FormattedValue) and _is_mult(fv.value)]
+    return [
+        fv.lineno
+        for js in ast.walk(tree)
+        if isinstance(js, ast.JoinedStr)
+        for fv in js.values
+        if isinstance(fv, ast.FormattedValue) and _is_mult(fv.value)
+    ]
 
 
 class SeparatorConstant(unittest.TestCase):
@@ -48,7 +54,7 @@ class SeparatorConstant(unittest.TestCase):
     def test_fstring_detector_catches_reintroduced_expression(self):
         """Self-check: put `"=" * 150` back into a copy of the source."""
         for expr in ('"=" * 150', "'='*150", '"="  *  150', "150 * '='"):
-            mutated = SRC + "\n_x = f\"{" + expr + "}\\n\"\n"
+            mutated = SRC + '\n_x = f"{' + expr + '}\\n"\n'
             sites = _fstring_eq150_sites(ast.parse(mutated))
             self.assertEqual(len(sites), 1, expr)
         # and a plain (non f-string) copy is caught by the mult count check
@@ -56,9 +62,11 @@ class SeparatorConstant(unittest.TestCase):
         self.assertEqual(len([n for n in ast.walk(plain) if _is_mult(n)]), 2)
 
     def test_use_count_14(self):
-        uses = [n for n in ast.walk(TREE)
-                if isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE"
-                and isinstance(n.ctx, ast.Load)]
+        uses = [
+            n
+            for n in ast.walk(TREE)
+            if isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE" and isinstance(n.ctx, ast.Load)
+        ]
         self.assertEqual(len(uses), 14)
 
     def test_every_use_yields_same_text_as_old_expression(self):
@@ -67,12 +75,12 @@ class SeparatorConstant(unittest.TestCase):
         for p in ast.walk(TREE):
             for c in ast.iter_child_nodes(p):
                 parents[c] = p
-        allowed = {EQ150 + "\n", EQ150 + "\n\n", "\n" + EQ150 + "\n", "\n" + EQ150,
-                   EQ150}
+        allowed = {EQ150 + "\n", EQ150 + "\n\n", "\n" + EQ150 + "\n", "\n" + EQ150, EQ150}
         checked = 0
         for n in ast.walk(TREE):
-            if not (isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE"
-                    and isinstance(n.ctx, ast.Load)):
+            if not (
+                isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE" and isinstance(n.ctx, ast.Load)
+            ):
                 continue
             top = n
             while isinstance(parents.get(top), (ast.JoinedStr, ast.FormattedValue, ast.BinOp)):
@@ -90,7 +98,8 @@ class SeparatorConstant(unittest.TestCase):
         gui.results_text = mock.MagicMock()
         with mock.patch.object(m.messagebox, "showinfo"):  # no real modal dialog
             m.DatabaseConnectorGUI.on_modification_success(
-                gui, 3, "UPDATE t SET a=1", mock.MagicMock())
+                gui, 3, "UPDATE t SET a=1", mock.MagicMock()
+            )
         calls = [c.args[1] for c in gui.results_text.insert.call_args_list]
         self.assertEqual(calls[0], EQ150 + "\n")
         self.assertIn("MODIFY" if False else "UPDATE", calls[1])
@@ -135,8 +144,12 @@ class EqualValuedConstants(unittest.TestCase):
                     continue
                 for n in ast.walk(stmt):
                     if isinstance(n, ast.Name) and n.id in (
-                            "SEPARATOR_LINE", "UI_FONT_TITLE", "UI_FONT_SEMI",
-                            "UI_FONT_MONO", "UI_FONT_SM"):
+                        "SEPARATOR_LINE",
+                        "UI_FONT_TITLE",
+                        "UI_FONT_SEMI",
+                        "UI_FONT_MONO",
+                        "UI_FONT_SM",
+                    ):
                         self.assertLess(defs[n.id], n.lineno)
 
     def test_no_old_literals_at_replaced_sites(self):

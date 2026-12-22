@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
 
-
 GUI = app.DatabaseConnectorGUI
 REAL_THREAD = threading.Thread
 
@@ -117,9 +116,9 @@ class DebugModeSnapshotTests(unittest.TestCase):
         stub.execute_btn = mock.Mock()
         stub.root = _Root()
         stub.is_select_query = mock.Mock(return_value=True)
-        stub.read_sql_dataframe = mock.Mock(return_value=type("Frame", (), {
-            "shape": (1, 1), "__len__": lambda self: 1
-        })())
+        stub.read_sql_dataframe = mock.Mock(
+            return_value=type("Frame", (), {"shape": (1, 1), "__len__": lambda self: 1})()
+        )
 
         workers = []
 
@@ -128,9 +127,11 @@ class DebugModeSnapshotTests(unittest.TestCase):
             workers.append(worker)
             return worker
 
-        with mock.patch.object(app.threading, "Thread", side_effect=capture_thread), \
-                mock.patch.object(GUI, "_block_if_profile_mismatch", return_value=False), \
-                mock.patch("builtins.print") as debug_print:
+        with mock.patch.object(
+            app.threading, "Thread", side_effect=capture_thread
+        ), mock.patch.object(GUI, "_block_if_profile_mismatch", return_value=False), mock.patch(
+            "builtins.print"
+        ) as debug_print:
             stub.execute_query()
 
             self.assertEqual(stub.debug_mode.read_threads, [main_thread])
@@ -198,28 +199,35 @@ class NewProfileConnectionThreadTests(unittest.TestCase):
 
         result_label = None
         test_button = None
-        with mock.patch.object(app.tk, "Toplevel", side_effect=make_widget), \
-                mock.patch.object(app.tk, "Frame", side_effect=make_widget), \
-            mock.patch.object(app.tk, "Canvas", side_effect=make_widget), \
-                mock.patch.object(app.tk, "Label", side_effect=make_widget), \
-                mock.patch.object(app.tk, "StringVar", side_effect=make_variable), \
-                mock.patch.object(app.ttk, "Entry", side_effect=make_entry), \
-                mock.patch.object(app.ttk, "Label", side_effect=make_widget), \
-                mock.patch.object(app, "ui_round_frame", side_effect=lambda *a, **k: (
-                    _TrackedWidget(), _TrackedWidget()
-                )), \
-                mock.patch.object(app, "ui_round_frame_set") as set_frame, \
-                mock.patch.object(app, "ui_button", side_effect=make_button), \
-                mock.patch.object(app.threading, "Thread", side_effect=capture_thread), \
-                mock.patch.object(app, "create_engine") as create_engine, \
-                mock.patch.object(app.messagebox, "showerror") as showerror:
+        with mock.patch.object(app.tk, "Toplevel", side_effect=make_widget), mock.patch.object(
+            app.tk, "Frame", side_effect=make_widget
+        ), mock.patch.object(app.tk, "Canvas", side_effect=make_widget), mock.patch.object(
+            app.tk, "Label", side_effect=make_widget
+        ), mock.patch.object(
+            app.tk, "StringVar", side_effect=make_variable
+        ), mock.patch.object(
+            app.ttk, "Entry", side_effect=make_entry
+        ), mock.patch.object(
+            app.ttk, "Label", side_effect=make_widget
+        ), mock.patch.object(
+            app, "ui_round_frame", side_effect=lambda *a, **k: (_TrackedWidget(), _TrackedWidget())
+        ), mock.patch.object(
+            app, "ui_round_frame_set"
+        ) as set_frame, mock.patch.object(
+            app, "ui_button", side_effect=make_button
+        ), mock.patch.object(
+            app.threading, "Thread", side_effect=capture_thread
+        ), mock.patch.object(
+            app, "create_engine"
+        ) as create_engine, mock.patch.object(
+            app.messagebox, "showerror"
+        ) as showerror:
             stub.new_profile_dialog()
 
             self.assertEqual(len(test_callback), 1)
             self.assertEqual(len(entries), 6)
             result_label = next(
-                widget for widget in widgets
-                if widget.kwargs.get("wraplength") == 540
+                widget for widget in widgets if widget.kwargs.get("wraplength") == 540
             )
             test_button = next(button for button in buttons if button.command)
             entries[1].value = "localhost"
@@ -241,11 +249,13 @@ class NewProfileConnectionThreadTests(unittest.TestCase):
             self.assertEqual(delay, 0)
             self.assertNotEqual(queued_from, main_thread)
             self.assertTrue(callable(callback))
-            self.assertFalse(any(
-                call_thread == queued_from
-                for widget in widgets
-                for _name, call_thread in widget.calls
-            ))
+            self.assertFalse(
+                any(
+                    call_thread == queued_from
+                    for widget in widgets
+                    for _name, call_thread in widget.calls
+                )
+            )
             self.assertTrue(connection.execute.called)
             self.assertIn("กำลังทดสอบ", result_label.text)
             self.assertEqual(test_button.state, "disabled")
@@ -256,11 +266,13 @@ class NewProfileConnectionThreadTests(unittest.TestCase):
         self.assertEqual(test_button.state, "normal")
         self.assertGreaterEqual(set_frame.call_count, 2)
         showerror.assert_not_called()
-        self.assertTrue(all(
-            call_thread == main_thread
-            for widget in widgets
-            for _name, call_thread in widget.calls
-        ))
+        self.assertTrue(
+            all(
+                call_thread == main_thread
+                for widget in widgets
+                for _name, call_thread in widget.calls
+            )
+        )
 
 
 if __name__ == "__main__":

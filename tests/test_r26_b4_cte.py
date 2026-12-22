@@ -29,10 +29,7 @@ class CteClassifyTests(unittest.TestCase):
         self.assertEqual(self.risk(sql), SqlRisk.DATA_CHANGE)
 
     def test_not_materialized_insert(self):
-        sql = (
-            "WITH i AS NOT MATERIALIZED (INSERT INTO t VALUES (1) RETURNING *) "
-            "SELECT * FROM i"
-        )
+        sql = "WITH i AS NOT MATERIALIZED (INSERT INTO t VALUES (1) RETURNING *) " "SELECT * FROM i"
         self.assertEqual(self.risk(sql), SqlRisk.DATA_CHANGE)
 
     def test_nested_cte_delete(self):

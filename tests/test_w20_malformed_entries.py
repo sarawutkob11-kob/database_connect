@@ -30,18 +30,33 @@ MALFORMED = [
     {"name": "StrScripts", "profile": PROFILE, "scripts": "x"},
     {"name": "DictScripts", "profile": PROFILE, "scripts": {}},
     {"name": "NullScripts", "profile": PROFILE, "scripts": None},
-    {"name": "MixedScripts", "profile": PROFILE,
-     "scripts": [{"name": "s", "query": "SELECT 1"}, "not a dict"]},
+    {
+        "name": "MixedScripts",
+        "profile": PROFILE,
+        "scripts": [{"name": "s", "query": "SELECT 1"}, "not a dict"],
+    },
 ]
 
 VALID = [
-    {"name": "Alpha", "profile": PROFILE, "created": "c1",
-     "scripts": [{"name": "a1", "query": "SELECT 1", "run_index": 3, "_runtime": 1}]},
-    {"name": "Foreign", "profile": "P2", "created": "c2",
-     "scripts": [{"name": "f1", "query": "SELECT 2"}]},
+    {
+        "name": "Alpha",
+        "profile": PROFILE,
+        "created": "c1",
+        "scripts": [{"name": "a1", "query": "SELECT 1", "run_index": 3, "_runtime": 1}],
+    },
+    {
+        "name": "Foreign",
+        "profile": "P2",
+        "created": "c2",
+        "scripts": [{"name": "f1", "query": "SELECT 2"}],
+    },
 ]
-ALPHA_ON_DISK = {"name": "Alpha", "profile": PROFILE, "created": "c1",
-                 "scripts": [{"name": "a1", "query": "SELECT 1"}]}
+ALPHA_ON_DISK = {
+    "name": "Alpha",
+    "profile": PROFILE,
+    "created": "c1",
+    "scripts": [{"name": "a1", "query": "SELECT 1"}],
+}
 
 
 class _Case(unittest.TestCase):
@@ -105,8 +120,11 @@ class _Case(unittest.TestCase):
         return list(self.groups_box.get(0, app.tk.END))
 
     def press(self, text):
-        found = [w for w in self.walk(self.dialog)
-                 if isinstance(w, app.ttk.Button) and w.cget("text") == text]
+        found = [
+            w
+            for w in self.walk(self.dialog)
+            if isinstance(w, app.ttk.Button) and w.cget("text") == text
+        ]
         self.assertEqual(len(found), 1, f"button {text!r}")
         found[0].invoke()
         self.root.update()
@@ -150,7 +168,7 @@ class TestDialogWithMalformedGroups(_Case):
         self.rename_selected("Beta2")
         self.assert_malformed_kept()
         self.assertEqual(self.rows(), ["Alpha  (1)", "Beta2  (0)"])
-        self.press("\U0001F5D1  Delete")
+        self.press("\U0001f5d1  Delete")
         self.assert_malformed_kept()
         self.assertEqual(self.rows(), ["Alpha  (1)"])
         self.assertEqual(self.disk(), MALFORMED + [ALPHA_ON_DISK, VALID[1]])
@@ -181,8 +199,9 @@ class TestDialogWithMalformedGroups(_Case):
         self.assertEqual(self.import_file([{"name": "Imp", "scripts": []}]), "Imp")
         self.assert_malformed_kept()
         self.assertEqual(self.rows(), ["Alpha  (1)", "Imp  (0)"])
-        self.assertIn("Imp", [g["name"] for g in self.gui.load_script_groups()
-                              if isinstance(g["name"], str)])
+        self.assertIn(
+            "Imp", [g["name"] for g in self.gui.load_script_groups() if isinstance(g["name"], str)]
+        )
 
     def test_import_replace_of_usable_group_leaves_malformed_twin(self):
         self.import_file(
@@ -240,10 +259,16 @@ class _SyncThread:
 class TestScriptWithNullQuery(_Case):
     """'"query": null' passes the loader and the group filter."""
 
-    groups = [{"name": "A", "profile": PROFILE, "scripts": [
-        {"name": "a", "query": None},
-        {"name": "b", "query": "SELECT 1"},
-    ]}]
+    groups = [
+        {
+            "name": "A",
+            "profile": PROFILE,
+            "scripts": [
+                {"name": "a", "query": None},
+                {"name": "b", "query": "SELECT 1"},
+            ],
+        }
+    ]
 
     def setUp(self):
         super().setUp()
@@ -314,8 +339,10 @@ class TestScriptWithNullQuery(_Case):
         self.assertTrue(os.path.isfile(target))
         self.messagebox.showerror.assert_not_called()
         self.messagebox.showinfo.assert_called_once()
-        self.assertIn("Success: 1 | Warning: 0 | Failed: 0 | Skipped: 1",
-                      self.messagebox.showinfo.call_args.args[1])
+        self.assertIn(
+            "Success: 1 | Warning: 0 | Failed: 0 | Skipped: 1",
+            self.messagebox.showinfo.call_args.args[1],
+        )
         self.gui.read_sql_dataframe.assert_called_once()
         self.assertFalse(self.gui._is_busy())
         self.assertEqual(self.bytes_on_disk(), before)
@@ -326,15 +353,21 @@ class TestScriptWithNullQuery(_Case):
         seen = []
 
         def cancel():
-            editors = [w for w in self.walk(self.dialog)
-                       if isinstance(w, app.tk.Toplevel) and w.title() == "Edit Script"]
+            editors = [
+                w
+                for w in self.walk(self.dialog)
+                if isinstance(w, app.tk.Toplevel) and w.title() == "Edit Script"
+            ]
             if not editors:
                 self.root.after(20, cancel)
                 return
             text = next(w for w in self.walk(editors[0]) if isinstance(w, app.tk.Text))
             seen.append(text.get("1.0", "end-1c"))
-            next(w for w in self.walk(editors[0])
-                 if isinstance(w, app.tk.Button) and w.cget("text") == "Cancel").invoke()
+            next(
+                w
+                for w in self.walk(editors[0])
+                if isinstance(w, app.tk.Button) and w.cget("text") == "Cancel"
+            ).invoke()
 
         self.root.after(20, cancel)
         self.press("\u270e Edit")
@@ -357,8 +390,7 @@ class TestHandoffSwitchProfileWithMalformedTwins(_Case):
     ]
 
     def assert_switched_and_selected(self, script_name):
-        status = self.gui._apply_handoff_request(
-            HandoffRequest("r1", "P2", "X", script_name))
+        status = self.gui._apply_handoff_request(HandoffRequest("r1", "P2", "X", script_name))
         self.root.update()
         self.assertEqual(status, HandoffStatus.OK)
         self.assertEqual(self.gui.profile_combo.get(), "P2")
@@ -435,8 +467,13 @@ class _ConnectedCase(_Case):
         while time.monotonic() < deadline:
             self.root.update()
             time.sleep(0.02)
-        for name in ("run_all_btn", "execute_btn", "inspect_btn",
-                     "save_job_btn", "export_excel_btn"):
+        for name in (
+            "run_all_btn",
+            "execute_btn",
+            "inspect_btn",
+            "save_job_btn",
+            "export_excel_btn",
+        ):
             self.assertEqual(str(getattr(self.gui, name).cget("state")), "normal", name)
         self.assertNotIn("Exporting", self.gui.export_excel_btn.cget("text"))
 
@@ -450,8 +487,7 @@ class TestSavedJobsWithNonTextQuery(_ConnectedCase):
     def setUp(self):
         super().setUp()
         queries = NON_TEXT_QUERIES + ["SELECT 1"]
-        jobs = [{"name": f"j{i}", "query": q, "profile": PROFILE}
-                for i, q in enumerate(queries)]
+        jobs = [{"name": f"j{i}", "query": q, "profile": PROFILE} for i, q in enumerate(queries)]
         self.gui.jobs_file = os.path.join(self.tmp, "saved_jobs.json")
         with open(self.gui.jobs_file, "w", encoding="utf-8") as handle:
             json.dump(jobs, handle)
@@ -461,8 +497,7 @@ class TestSavedJobsWithNonTextQuery(_ConnectedCase):
 
     def assert_jobs_unchanged(self):
         self.assertEqual(self.read_bytes(self.gui.jobs_file), self.before)
-        self.assertEqual([j["query"] for j in self.gui.saved_jobs],
-                         NON_TEXT_QUERIES + ["SELECT 1"])
+        self.assertEqual([j["query"] for j in self.gui.saved_jobs], NON_TEXT_QUERIES + ["SELECT 1"])
 
     def test_run_all_completes(self):
         self.gui.run_selected_job()
@@ -470,7 +505,8 @@ class TestSavedJobsWithNonTextQuery(_ConnectedCase):
         self.messagebox.showerror.assert_not_called()
         self.gui.read_sql_dataframe.assert_called_once()
         self.assertEqual(
-            [c.args[0] for c in self.gui._execute_modification.call_args_list], ["", "", ""])
+            [c.args[0] for c in self.gui._execute_modification.call_args_list], ["", "", ""]
+        )
         self.assert_jobs_unchanged()
 
     def test_export_completes(self):
@@ -511,10 +547,15 @@ class TestSavedJobsWithNonTextQuery(_ConnectedCase):
 
 
 class TestScriptGroupWithNonTextQuery(_ConnectedCase):
-    groups = [{"name": "A", "profile": PROFILE, "scripts": [
-        {"name": f"s{i}", "query": q}
-        for i, q in enumerate(NON_TEXT_QUERIES + ["SELECT 1"])
-    ]}]
+    groups = [
+        {
+            "name": "A",
+            "profile": PROFILE,
+            "scripts": [
+                {"name": f"s{i}", "query": q} for i, q in enumerate(NON_TEXT_QUERIES + ["SELECT 1"])
+            ],
+        }
+    ]
 
     def test_run_group(self):
         before = self.read_bytes(self.path)

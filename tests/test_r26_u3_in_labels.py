@@ -46,8 +46,9 @@ NOT_ONLY = "SELECT * FROM t WHERE acc NOT IN ('9')"
 
 def make_column_label(stub, detected=None, detected_mode=False):
     tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
-    func = next(n for n in ast.walk(tree)
-                if isinstance(n, ast.FunctionDef) and n.name == "column_label")
+    func = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "column_label"
+    )
     factory = ast.parse("def _factory(self, detected, detected_mode):\n    return column_label\n")
     factory.body[0].body.insert(0, func)
     ast.fix_missing_locations(factory)
@@ -79,11 +80,13 @@ class ColumnLabelTests(unittest.TestCase):
     test_in_and_not_in_labels_differ = unittest.expectedFailure(test_in_and_not_in_labels_differ)
 
     def test_other_parameter_labels_unchanged(self):
-        stub = stub_with({
-            "WHERE acc_no": (GUI.AUTO_WHERE_PARAMETER, "'1'"),
-            ":ACC": ("':ACC'", "'1'"),
-            "__FIRST_IN_LIST__": ("x", "'1'"),
-        })
+        stub = stub_with(
+            {
+                "WHERE acc_no": (GUI.AUTO_WHERE_PARAMETER, "'1'"),
+                ":ACC": ("':ACC'", "'1'"),
+                "__FIRST_IN_LIST__": ("x", "'1'"),
+            }
+        )
         label = make_column_label(stub)
         self.assertEqual(label("WHERE acc_no"), "acc_no")
         self.assertEqual(label(":ACC"), ":ACC")
@@ -108,20 +111,26 @@ class DropUnrenderableTests(unittest.TestCase):
 
     def test_excel_state_from_job_static_unchanged(self):
         job = job_with("q", NOT_ONLY, {"IN acc": [IN_COL, "'1'"]})
-        self.assertEqual(GUI._excel_state_from_job(job),
-                         (NOT_ONLY, {"IN acc": (IN_COL, "'1'")}, "q"))
+        self.assertEqual(
+            GUI._excel_state_from_job(job), (NOT_ONLY, {"IN acc": (IN_COL, "'1'")}, "q")
+        )
 
     # --- new (design U3) ---
     def test_drop_removes_only_unrenderable_in_binding(self):
         # T26/T27: remove expectedFailure after fix
-        values = {"IN acc": (IN_COL, "'1'"), "NOT IN acc": (IN_COL, "'2'"),
-                  "WHERE x": (GUI.AUTO_WHERE_PARAMETER, "'1'"), ":P": ("':P'", "'1'")}
+        values = {
+            "IN acc": (IN_COL, "'1'"),
+            "NOT IN acc": (IN_COL, "'2'"),
+            "WHERE x": (GUI.AUTO_WHERE_PARAMETER, "'1'"),
+            ":P": ("':P'", "'1'"),
+        }
         kept, skipped = GUI._drop_unrenderable_in_bindings(NOT_ONLY, values)
         self.assertEqual(skipped_keys_of((kept, skipped)), ["IN acc"])
         self.assertEqual(set(kept), {"NOT IN acc", "WHERE x", ":P"})
 
     test_drop_removes_only_unrenderable_in_binding = unittest.expectedFailure(
-        test_drop_removes_only_unrenderable_in_binding)
+        test_drop_removes_only_unrenderable_in_binding
+    )
 
     def test_drop_keeps_everything_when_renderable(self):
         # T26/T27: remove expectedFailure after fix
@@ -131,7 +140,8 @@ class DropUnrenderableTests(unittest.TestCase):
         self.assertEqual(skipped, [])
 
     test_drop_keeps_everything_when_renderable = unittest.expectedFailure(
-        test_drop_keeps_everything_when_renderable)
+        test_drop_keeps_everything_when_renderable
+    )
 
 
 class ExcelStateForEditingTests(unittest.TestCase):
@@ -143,8 +153,9 @@ class ExcelStateForEditingTests(unittest.TestCase):
     def test_stale_in_binding_skipped_and_logged(self):
         # T26/T27: remove expectedFailure after fix
         stub = self._stub()
-        job = job_with("SELECT * FROM t WHERE acc NOT IN ('9')", NOT_ONLY,
-                       {"IN acc": [IN_COL, "'1'"]})
+        job = job_with(
+            "SELECT * FROM t WHERE acc NOT IN ('9')", NOT_ONLY, {"IN acc": [IN_COL, "'1'"]}
+        )
         result = stub._excel_state_for_editing(job)
         self.assertEqual(result, (job["query"], {}, None))
         stub._log_line.assert_called_once()
@@ -153,14 +164,14 @@ class ExcelStateForEditingTests(unittest.TestCase):
         self.assertIn("'IN acc'", message)
 
     test_stale_in_binding_skipped_and_logged = unittest.expectedFailure(
-        test_stale_in_binding_skipped_and_logged)
+        test_stale_in_binding_skipped_and_logged
+    )
 
     def test_mixed_state_keeps_renderable_binding(self):
         # T26/T27: remove expectedFailure after fix
         template = "SELECT * FROM t WHERE acc NOT IN ('9') AND st IN ('A')"
         stub = self._stub()
-        job = job_with("rendered", template,
-                       {"IN acc": [IN_COL, "'1'"], "IN st": [IN_COL, "'B'"]})
+        job = job_with("rendered", template, {"IN acc": [IN_COL, "'1'"], "IN st": [IN_COL, "'B'"]})
         tmpl, values, rendered = stub._excel_state_for_editing(job)
         self.assertEqual(tmpl, template)
         self.assertEqual(values, {"IN st": (IN_COL, "'B'")})
@@ -169,19 +180,20 @@ class ExcelStateForEditingTests(unittest.TestCase):
         self.assertIn("'IN acc'", stub._log_line.call_args.args[0])
 
     test_mixed_state_keeps_renderable_binding = unittest.expectedFailure(
-        test_mixed_state_keeps_renderable_binding)
+        test_mixed_state_keeps_renderable_binding
+    )
 
     def test_renderable_state_untouched_no_log(self):
         # T26/T27: remove expectedFailure after fix
         stub = self._stub()
-        job = job_with("rendered", BOTH,
-                       {"IN acc": [IN_COL, "'1'"], "NOT IN acc": [IN_COL, "'9'"]})
+        job = job_with("rendered", BOTH, {"IN acc": [IN_COL, "'1'"], "NOT IN acc": [IN_COL, "'9'"]})
         result = stub._excel_state_for_editing(job)
         self.assertEqual(result, GUI._excel_state_from_job(job))
         stub._log_line.assert_not_called()
 
     test_renderable_state_untouched_no_log = unittest.expectedFailure(
-        test_renderable_state_untouched_no_log)
+        test_renderable_state_untouched_no_log
+    )
 
     def test_job_without_excel_state_returns_query(self):
         # T26/T27: remove expectedFailure after fix
@@ -191,7 +203,8 @@ class ExcelStateForEditingTests(unittest.TestCase):
         stub._log_line.assert_not_called()
 
     test_job_without_excel_state_returns_query = unittest.expectedFailure(
-        test_job_without_excel_state_returns_query)
+        test_job_without_excel_state_returns_query
+    )
 
     def test_two_stale_keys_log_one_line_each(self):
         # T26/T27: remove expectedFailure after fix
@@ -202,7 +215,8 @@ class ExcelStateForEditingTests(unittest.TestCase):
         self.assertEqual(stub._log_line.call_count, 2)
 
     test_two_stale_keys_log_one_line_each = unittest.expectedFailure(
-        test_two_stale_keys_log_one_line_each)
+        test_two_stale_keys_log_one_line_each
+    )
 
 
 if __name__ == "__main__":

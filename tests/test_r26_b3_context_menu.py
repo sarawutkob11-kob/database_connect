@@ -26,9 +26,16 @@ def _fake(widget):
 class NoDisplayTests(unittest.TestCase):
     def test_none_widget_does_nothing(self):
         gui = _fake(None)
-        for name in ("context_cut", "context_copy", "context_paste", "context_select_all",
-                     "context_cut_text", "context_copy_text", "context_paste_text",
-                     "context_select_all_text"):
+        for name in (
+            "context_cut",
+            "context_copy",
+            "context_paste",
+            "context_select_all",
+            "context_cut_text",
+            "context_copy_text",
+            "context_paste_text",
+            "context_select_all_text",
+        ):
             getattr(GUI, name)(gui)
 
     def test_event_names(self):
@@ -100,8 +107,11 @@ class NoBareExceptTests(unittest.TestCase):
         for path in files:
             with open(path, encoding="utf-8") as fh:
                 tree = ast.parse(fh.read())
-            bare = [n.lineno for n in ast.walk(tree)
-                    if isinstance(n, ast.ExceptHandler) and n.type is None]
+            bare = [
+                n.lineno
+                for n in ast.walk(tree)
+                if isinstance(n, ast.ExceptHandler) and n.type is None
+            ]
             self.assertEqual(bare, [], os.path.basename(path))
 
 

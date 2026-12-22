@@ -20,6 +20,7 @@ Assumed names (developer: keep them, or tell QA):
 
 No Tk, no database, no network.  Everything is written under a TemporaryDirectory.
 """
+
 from __future__ import annotations
 
 import ast
@@ -51,7 +52,7 @@ APP_PATH = app.__file__
 PW = "p@ss:w/o#rd%41"
 LEAKS = (PW, quote_plus(PW), "w/o#rd", "o%23rd", "p%40ss")
 ERR_FULL = (
-    "(pymysql.err.OperationalError) (2003, \"Can't connect\") "
+    '(pymysql.err.OperationalError) (2003, "Can\'t connect") '
     f"mysql+pymysql://app:{quote_plus(PW)}@uat-db:3306/db "
     f"raw={PW} PWD={PW};"
 )
@@ -98,8 +99,9 @@ class Sinks:
             self.prints.append(" ".join(str(a) for a in args))
 
         try:
-            with mock.patch("builtins.print", side_effect=_print), \
-                    contextlib.redirect_stderr(self.stderr):
+            with mock.patch("builtins.print", side_effect=_print), contextlib.redirect_stderr(
+                self.stderr
+            ):
                 yield self
         finally:
             root.removeHandler(self.handler)
@@ -139,9 +141,7 @@ def read_log(path: str) -> str:
 def after_with_args(stub: Any) -> None:
     """root.after(ms, fn, *args) -> kept; run_after() calls fn(*args)."""
     stub.after_calls = []
-    stub.root.after.side_effect = (
-        lambda _ms, fn, *a: stub.after_calls.append(lambda: fn(*a))
-    )
+    stub.root.after.side_effect = lambda _ms, fn, *a: stub.after_calls.append(lambda: fn(*a))
 
 
 def run_after(stub: Any) -> None:
@@ -158,8 +158,15 @@ class _Engine:
         self.dialect = type("Dialect", (), {"name": "mysql"})()
 
 
-def run_query_case(folder: str, *, err: str = "", password: str = PW, debug: bool = False,
-                   dialog_open: bool = True, enhanced_raises: bool = False) -> Dict[str, Any]:
+def run_query_case(
+    folder: str,
+    *,
+    err: str = "",
+    password: str = PW,
+    debug: bool = False,
+    dialog_open: bool = True,
+    enhanced_raises: bool = False,
+) -> Dict[str, Any]:
     """Run _execute_query_background (stub, fake thread) and collect all sinks.
 
     err "" -> the query succeeds (on_query_success is a mock).
@@ -175,6 +182,7 @@ def run_query_case(folder: str, *, err: str = "", password: str = PW, debug: boo
         stub.read_sql_dataframe = r14.raiser(err)
     else:
         import pandas as pd
+
         stub.read_sql_dataframe = lambda *_a, **_k: pd.DataFrame({"a": [1]})
     del stub.on_query_error_enhanced  # the real handler
     dialog = r14.make_dialog(dialog_open)
@@ -182,10 +190,9 @@ def run_query_case(folder: str, *, err: str = "", password: str = PW, debug: boo
         dialog.progress.stop.side_effect = RuntimeError(err)
     threads = tre._ThreadCapture()
     sinks = Sinks()
-    with sinks.capture(), \
-            mock.patch.object(app.threading, "Thread", side_effect=threads), \
-            mock.patch.object(app, "messagebox") as mb, \
-            mock.patch.object(app.tk, "Button"):
+    with sinks.capture(), mock.patch.object(
+        app.threading, "Thread", side_effect=threads
+    ), mock.patch.object(app, "messagebox") as mb, mock.patch.object(app.tk, "Button"):
         stub._execute_query_background(
             SQL_MARK, dialog, engine=engine, debug_mode=debug, password=password
         )
@@ -256,13 +263,17 @@ class RedactPrimitiveTests(unittest.TestCase):
     def test_empty_and_none_secrets_do_not_break(self):
         self.assertEqual(app.redact_secrets("plain text", None, ""), "plain text")
 
-    @unittest.skip("known gap, not fixed in Round 26: a password shorter than 4 "
-                   "chars is not masked verbatim outside a URL (design: known holes)")
+    @unittest.skip(
+        "known gap, not fixed in Round 26: a password shorter than 4 "
+        "chars is not masked verbatim outside a URL (design: known holes)"
+    )
     def test_short_password_verbatim_masked(self):
         self.assertNotIn("ab", app.redact_secrets("bad password ab for u", "ab").split())
 
-    @unittest.skip("known gap, not fixed in Round 26: Oracle 'user/pw@host' has no "
-                   "pattern (the app builds SQLAlchemy URLs, low risk)")
+    @unittest.skip(
+        "known gap, not fixed in Round 26: Oracle 'user/pw@host' has no "
+        "pattern (the app builds SQLAlchemy URLs, low risk)"
+    )
     def test_oracle_user_slash_password_at_host_masked(self):
         self.assertNotIn("Secr3tPw", app.redact_secrets("ORA-12154 app/Secr3tPw@dbhost"))
 
@@ -281,10 +292,10 @@ class QueryFailureRedactionTests(unittest.TestCase):
     def test_error_masked_everywhere_debug_off_and_on(self):
         for debug in (False, True):
             for dialog_open in (True, False):
-                with self.subTest(debug=debug, dialog_open=dialog_open), \
-                        tempfile.TemporaryDirectory() as tmp:
-                    out = run_query_case(tmp, err=ERR_FULL, debug=debug,
-                                         dialog_open=dialog_open)
+                with self.subTest(
+                    debug=debug, dialog_open=dialog_open
+                ), tempfile.TemporaryDirectory() as tmp:
+                    out = run_query_case(tmp, err=ERR_FULL, debug=debug, dialog_open=dialog_open)
                     self._check(out)
                     self.assertIn("Error", out["run_log"])  # the line did reach the log
 
@@ -299,8 +310,9 @@ class QueryFailureRedactionTests(unittest.TestCase):
     def test_no_known_password_pattern_only_still_masks_url(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = run_query_case(tmp, err=ERR_FULL, password=None, debug=True)
-            leaked = leaks_in([*out["inserted"], out["run_log"], *out["sinks"].all_text()],
-                              (quote_plus(PW),))
+            leaked = leaks_in(
+                [*out["inserted"], out["run_log"], *out["sinks"].all_text()], (quote_plus(PW),)
+            )
             self.assertEqual(leaked, [])
 
     def test_engine_url_never_logged(self):
@@ -348,11 +360,17 @@ class QueryDebugBlockTests(unittest.TestCase):
         node = function_node("_execute_query_background")
         bad = []
         for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) \
-                    and sub.func.id == "print":
+            if (
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Name)
+                and sub.func.id == "print"
+            ):
                 names = {n.id for n in ast.walk(sub) if isinstance(n, ast.Name)}
-                consts = [n.value for n in ast.walk(sub)
-                          if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                consts = [
+                    n.value
+                    for n in ast.walk(sub)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                ]
                 if "sql_query" in names or any(c.startswith("Query:") for c in consts):
                     bad.append(sub.lineno)
         self.assertEqual(bad, [], f"print of the SQL at lines {bad}")
@@ -418,8 +436,14 @@ class EnhancedHandlerFailureTests(unittest.TestCase):
             console = [*out["sinks"].prints, out["sinks"].stderr.getvalue()]
             self.assertEqual(leaks_in(console), [], "password on the console")
             self.assertEqual(
-                [t for t in console if "Traceback (most recent call last)" in t
-                 and "Error in error handler" in "".join(console)], [])
+                [
+                    t
+                    for t in console
+                    if "Traceback (most recent call last)" in t
+                    and "Error in error handler" in "".join(console)
+                ],
+                [],
+            )
 
     # T28: remove expectedFailure after fix
     @unittest.expectedFailure
@@ -562,8 +586,9 @@ class ListTablesRedactionTests(unittest.TestCase):
         after_with_args(stub)
         engine = mock.MagicMock(name="engine_pg")
         engine.connect.side_effect = RuntimeError(err)
-        pg_all = app.ConnectionInfo(profile="P1", db_type="PostgreSQL", user="app",
-                                    host="uat-db", port="5432", database="")
+        pg_all = app.ConnectionInfo(
+            profile="P1", db_type="PostgreSQL", user="app", host="uat-db", port="5432", database=""
+        )
         stub._replace_engine(engine, pg_all, password=password)
         threads: List[Any] = []
 
@@ -574,19 +599,24 @@ class ListTablesRedactionTests(unittest.TestCase):
 
         sinks = Sinks()
         with sinks.capture():
-            with mock.patch.object(app.threading, "Thread", side_effect=make_thread), \
-                    mock.patch.object(app, "messagebox"):
+            with mock.patch.object(
+                app.threading, "Thread", side_effect=make_thread
+            ), mock.patch.object(app, "messagebox"):
                 stub.list_tables()
             before_worker = list(stub.results_text.inserted)
-            with mock.patch.object(app, "inspect", return_value=mock.Mock()), \
-                    mock.patch.object(app, "create_engine", return_value=mock.MagicMock()):
+            with mock.patch.object(app, "inspect", return_value=mock.Mock()), mock.patch.object(
+                app, "create_engine", return_value=mock.MagicMock()
+            ):
                 threads[0].run()
             before_after = list(stub.results_text.inserted)
             with mock.patch.object(app, "messagebox"):
                 run_after(stub)
         return {
-            "stub": stub, "sinks": sinks, "inserted": list(stub.results_text.inserted),
-            "inserted_before_after": before_after[len(before_worker):], "run_log": read_log(path),
+            "stub": stub,
+            "sinks": sinks,
+            "inserted": list(stub.results_text.inserted),
+            "inserted_before_after": before_after[len(before_worker) :],
+            "run_log": read_log(path),
         }
 
     def test_database_list_error_masked_everywhere(self):

@@ -91,7 +91,10 @@ class TestO12Paths(_PatchedRun):
         stub.open_result_popups = mock.Mock(get=mock.Mock(return_value=False))
         job = {"name": "A", "query": " SELECT 1 "}
         res = {
-            "Name": "A", "_job": job, "_error": None, "_query_type": "select",
+            "Name": "A",
+            "_job": job,
+            "_error": None,
+            "_query_type": "select",
             "_data": pd.DataFrame({"a": [1]}),
         }
         stub.show_batch_summary(1, 0, [res], 1)
@@ -102,8 +105,12 @@ class TestO12Paths(_PatchedRun):
         stub.open_result_popups = mock.Mock(get=mock.Mock(return_value=False))
         job = {"name": "A2", "query": "SELECT new"}
         res = {
-            "Name": "A", "_job": job, "_error": None, "_query_type": "select",
-            "_data": pd.DataFrame({"a": [1]}), "_run_key": ("A", "SELECT old"),
+            "Name": "A",
+            "_job": job,
+            "_error": None,
+            "_query_type": "select",
+            "_data": pd.DataFrame({"a": [1]}),
+            "_run_key": ("A", "SELECT old"),
         }
         stub.show_batch_summary(1, 0, [res], 1)
         self.assertEqual(list(stub._last_run_results["items"]), [("A", "SELECT old")])

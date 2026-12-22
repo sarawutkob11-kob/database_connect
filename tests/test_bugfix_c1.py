@@ -112,12 +112,17 @@ class ProfileSaveRefreshTests(unittest.TestCase):
             buttons.append(button)
             return button
 
-        with mock.patch.object(app.tk, "Toplevel", return_value=dialog), \
-            mock.patch.object(app.ttk, "Frame", side_effect=lambda *_a, **_k: _FakeWidget()), \
-                mock.patch.object(app.ttk, "Label", side_effect=lambda *_a, **_k: _FakeWidget()), \
-                mock.patch.object(app.ttk, "Entry", side_effect=entry_factory), \
-                mock.patch.object(app.ttk, "Button", side_effect=button_factory), \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(app.tk, "Toplevel", return_value=dialog), mock.patch.object(
+            app.ttk, "Frame", side_effect=lambda *_a, **_k: _FakeWidget()
+        ), mock.patch.object(
+            app.ttk, "Label", side_effect=lambda *_a, **_k: _FakeWidget()
+        ), mock.patch.object(
+            app.ttk, "Entry", side_effect=entry_factory
+        ), mock.patch.object(
+            app.ttk, "Button", side_effect=button_factory
+        ), mock.patch.object(
+            app, "messagebox"
+        ) as messagebox:
             stub.save_profile_dialog()
             entries[0].value = "P2"
             save_button = next(button for button in buttons if button.command is not None)
@@ -150,8 +155,9 @@ class RunJobProfileTests(unittest.TestCase):
         stub = self.make_stub(selected="P2", connected="P2")
         job = {"name": "Daily", "query": "SELECT 1", "profile": "P1"}
 
-        with mock.patch.object(app.threading, "Thread") as thread, \
-                mock.patch.object(app, "messagebox") as messagebox:
+        with mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(
+            app, "messagebox"
+        ) as messagebox:
             result = stub.run_job(job)
 
         self.assertIsNone(result)

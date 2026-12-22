@@ -59,14 +59,14 @@ class DiscardSessionConnectionComment(unittest.TestCase):
             source = f.read()
         lines = source.splitlines()
         func = next(
-            n for n in ast.walk(ast.parse(source))
-            if isinstance(n, ast.FunctionDef)
-            and n.name == "_discard_session_connection"
+            n
+            for n in ast.walk(ast.parse(source))
+            if isinstance(n, ast.FunctionDef) and n.name == "_discard_session_connection"
         )
         handlers = [n for n in ast.walk(func) if isinstance(n, ast.ExceptHandler)]
         last = max(handlers, key=lambda h: h.lineno)
         # handler line itself or the lines before the first body statement
-        window = lines[last.lineno - 1:last.body[0].lineno - 1]
+        window = lines[last.lineno - 1 : last.body[0].lineno - 1]
         self.assertTrue(any("#" in ln for ln in window), window)
 
 

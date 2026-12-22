@@ -2,6 +2,7 @@
 
 No real database: stub engines record the SQL sent to the driver.
 """
+
 import os
 import sys
 import unittest
