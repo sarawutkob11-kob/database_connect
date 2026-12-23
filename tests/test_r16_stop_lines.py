@@ -812,7 +812,7 @@ class HelperAndStubSafetyTests(_Base):
         stub.results_text = FakeText()
         stub.results_text.content = "old"
         self.assertFalse(hasattr(stub, "_stop_lines"))
-        self.assertFalse(hasattr(stub, "_results_text_raw_insert"))
+        self.assertNotIn("_results_text_raw_insert", vars(stub))  # T23: class default
         stub._replay_stop_lines()
         stub._clear_results_keep_stop_lines()
         stub._start_job_result_report(keep_stop_lines=True)

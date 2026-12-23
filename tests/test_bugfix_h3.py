@@ -248,7 +248,7 @@ class SaveProfileDialogFailureTests(unittest.TestCase):
         stub.save_last_used_profile.assert_not_called()
         stub.update_profile_list.assert_not_called()
         self.assertEqual(stub.profile_combo.calls, [])
-        self.assertFalse(hasattr(stub, "_active_profile"))
+        self.assertNotIn("_active_profile", vars(stub))  # T23: class default
         assert_no_success(self, stub, messagebox)
 
 

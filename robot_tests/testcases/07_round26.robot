@@ -22,8 +22,6 @@ ${SKIP_TEXT}      ข้ามการผูก Excel เดิม
 *** Test Cases ***
 # ============================== T21: Ctrl+key ==============================
 R26_T21_1 กล่องค้นหา Ctrl+C ไม่มี selection ต้องไม่ล้าง clipboard
-    [Tags]    round26-pending    pending-T21
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     เปิดกล่องค้นหาในหน้าต่าง Load Excel
     ตั้ง clipboard เป็น    KEEP
     ตั้งข้อความในช่อง    search    abc
@@ -32,8 +30,6 @@ R26_T21_1 กล่องค้นหา Ctrl+C ไม่มี selection ต้
     ข้อความในช่องต้องเป็น    search    abc
 
 R26_T21_2 กล่องค้นหา Ctrl+X ไม่มี selection ต้องไม่ล้าง clipboard
-    [Tags]    round26-pending    pending-T21
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     เปิดกล่องค้นหาในหน้าต่าง Load Excel
     ตั้ง clipboard เป็น    KEEP
     ตั้งข้อความในช่อง    search    abc
@@ -42,8 +38,6 @@ R26_T21_2 กล่องค้นหา Ctrl+X ไม่มี selection ต้
     ข้อความในช่องต้องเป็น    search    abc
 
 R26_T21_3 กล่องค้นหา Ctrl+V ตอน clipboard ว่างต้องไม่ลบข้อความที่เลือก
-    [Tags]    round26-pending    pending-T21
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     เปิดกล่องค้นหาในหน้าต่าง Load Excel
     ล้าง clipboard
     ตั้งข้อความในช่อง    search    abcdef    1    3
@@ -51,8 +45,6 @@ R26_T21_3 กล่องค้นหา Ctrl+V ตอน clipboard ว่าง
     ข้อความในช่องต้องเป็น    search    abcdef
 
 R26_T21_4 กล่องค้นหา Ctrl+Alt+คีย์ ต้องไม่ถูกดักเป็น Ctrl+คีย์
-    [Tags]    round26-pending    pending-T21
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     เปิดกล่องค้นหาในหน้าต่าง Load Excel
     ตั้ง clipboard เป็น    KEEP
     FOR    ${key}    IN    A    C    V    X
@@ -64,8 +56,6 @@ R26_T21_4 กล่องค้นหา Ctrl+Alt+คีย์ ต้องไ�
     clipboard ต้องเป็น    KEEP
 
 R26_T21_5 ช่อง Entry (db_user) Ctrl+Alt+คีย์ ต้องไม่ถูกดักเป็น Ctrl+คีย์
-    [Tags]    round26-pending    pending-T21
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     ตั้ง clipboard เป็น    KEEP
     FOR    ${key}    IN    A    C    V    X
         ตั้งข้อความในช่อง    entry    abcdef    1    3
@@ -76,8 +66,6 @@ R26_T21_5 ช่อง Entry (db_user) Ctrl+Alt+คีย์ ต้องไม�
     clipboard ต้องเป็น    KEEP
 
 R26_T21_6 SQL Editor (Text) Ctrl+Alt+คีย์ ต้องไม่ถูกดักเป็น Ctrl+คีย์
-    [Tags]    round26-pending    pending-T21
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     ตั้ง clipboard เป็น    KEEP
     FOR    ${key}    IN    A    C    V    X    Y    Z
         ตั้งข้อความในช่อง    text    abcdef    1    3

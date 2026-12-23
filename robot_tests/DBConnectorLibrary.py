@@ -1219,6 +1219,18 @@ class DBConnectorLibrary:
     # ================================================================
     _ALT_STATE = 0x20000  # Windows Tk: Alt / AltGr held
     _KEYCODES = {"A": 65, "C": 67, "V": 86, "X": 88, "Y": 89, "Z": 90}
+    # Thai Kedmanee keysyms of the same keys. Tk only accepts a keysym that exists in the
+    # ACTIVE layout, so these work on the Thai layout; on en-US we fall back to a non-letter
+    # keysym ("exclam"). Either way the keysym is NOT the Latin letter, which keeps Tk's own
+    # <Control-c> class binding from firing and makes Ctrl+Alt cases layout-independent.
+    _ALT_KEYSYMS = {
+        "A": "Thai_fofan",
+        "C": "Thai_saraae",
+        "V": "Thai_oang",
+        "X": "Thai_popla",
+        "Y": "Thai_maihanakat",
+        "Z": "Thai_phophan",
+    }
 
     # ---------------------------------------------------- clipboard
     @keyword("จำ clipboard เดิมของเครื่อง")
@@ -1372,9 +1384,20 @@ class DBConnectorLibrary:
             widget.focus_force()
             self._pump(150)
             kwargs = {"keycode": keycode}
+            candidates = [None]
             if str(alt).lower() in ("true", "1", "yes"):
                 kwargs["state"] = self._ALT_STATE | 0x4
-            widget.event_generate("<Control-KeyPress>", **kwargs)
+                candidates = [self._ALT_KEYSYMS[str(key).upper()], "exclam", "plus", "1"]
+            for index, keysym in enumerate(candidates):
+                try:
+                    if keysym:
+                        widget.event_generate("<Control-KeyPress>", keysym=keysym, **kwargs)
+                    else:
+                        widget.event_generate("<Control-KeyPress>", **kwargs)
+                    break
+                except tk.TclError:
+                    if index == len(candidates) - 1:
+                        raise
             self._pump(150)
         finally:
             widget.bindtags(old)

@@ -1189,7 +1189,7 @@ class TestDialogImportDelegates(unittest.TestCase):
         self.assertIn("refresh_groups(select_name=name)", self.src)
         self.assertIn('dialog.bind("<Destroy>", _on_destroy, add="+")', self.src)
         self.assertIn("event.widget is dialog", self.src)
-        self.assertIn('getattr(self, "_script_groups_refresh", None) is registered', self.src)
+        self.assertIn("self._script_groups_refresh is registered", self.src)  # T23
         # registration happens before the final refresh_groups()
         reg = self.src.index("self._script_groups_refresh = registered")
         self.assertLess(reg, self.src.rindex("refresh_groups()"))
@@ -1689,7 +1689,7 @@ class TestSidebarRefresh(SidebarBase):
         self.stub.save_script_groups.assert_called_once_with()
 
     def test_never_opened_no_error(self):
-        self.assertFalse(hasattr(self.stub, "_script_groups_refresh"))
+        self.assertNotIn("_script_groups_refresh", vars(self.stub))  # T23: class default
         self.assertEqual(self.stub.sidebar_import_script_groups(), "B")
         self.stub.results_text.insert.assert_called_once()
 

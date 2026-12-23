@@ -243,7 +243,7 @@ class ProfileSwitchBlockedTests(unittest.TestCase):
         stub.profile_combo.value = "P2"
         stub.load_profile_data = mock.Mock()
         stub.update_jobs_list = mock.Mock()
-        self.assertFalse(hasattr(stub, "_active_profile"))
+        self.assertNotIn("_active_profile", vars(stub))  # T23: class default
         with mock.patch.object(app, "messagebox"):
             stub.on_profile_selected()
         self.assertEqual(stub.profile_combo.calls, [("set", "")])

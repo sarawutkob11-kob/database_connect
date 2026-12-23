@@ -110,7 +110,7 @@ class LoadCorruptTests(unittest.TestCase):
             with mock.patch.object(app, "messagebox") as mb:
                 result = stub.load_script_groups()
             self.assertEqual([g["name"] for g in result], ["G1"])
-            self.assertFalse(hasattr(stub, "_script_groups_save_blocked"))
+            self.assertNotIn("_script_groups_save_blocked", vars(stub))  # T23: class default
             self.assertEqual(mb.mock_calls, [])
             self.assertEqual(unreadable_copies(tmp), [])
 
@@ -124,7 +124,7 @@ class LoadMissingTests(unittest.TestCase):
             with mock.patch.object(app, "messagebox") as mb:
                 self.assertEqual(stub.load_script_groups(), [])
             self.assertEqual(mb.mock_calls, [])
-            self.assertFalse(hasattr(stub, "_script_groups_save_blocked"))
+            self.assertNotIn("_script_groups_save_blocked", vars(stub))  # T23: class default
             self.assertIs(getattr(stub, "_script_groups_save_blocked", False), False)
             self.assertEqual(os.listdir(tmp), [])
 

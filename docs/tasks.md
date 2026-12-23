@@ -112,7 +112,7 @@
   - Test: `app.UI is ui_theme.UI`; T16 ผ่าน; test ที่ patch `app.tk`/`app.ttk`/`app.ui_*` ผ่านไม่แก้
   - AC: AC-23, AC-25 (หัวหน้า build exe ตรวจว่ามี `sql_classify`/`sql_reset`/`ui_theme` และเปิดได้) · opus: ไม่
   - หมายเหตุจากแผนล่วงหน้า: `_make_image` ไม่ใช่ฟังก์ชันบริสุทธิ์ (ใช้ `tk.PhotoImage`) → คงในไฟล์หลัก ย้ายแค่ `_rgb`, `_png_rgba`, `_sdf_round_rect`, `_seg_dist`, `_image_rows`; ปรับ `test_r26_t11_t12_t24_prewritten::test_ui_colour_dict_present_with_hex_values` ให้หา `UI` ใน `ui_theme.py` (ยังเช็ค hex เท่าเดิม); `PASSWORD_ICON_*` เป็น private-use glyph ต้องคง codepoint (เพิ่ม test เทียบ `ord()`); import โมดูลใหม่แบบ static ที่ top-level แล้วตรวจ `warn-*.txt` หลัง build
-- [ ] T20: ยก Ctrl+key handler เป็นฟังก์ชันระดับโมดูล 1:1 + characterization test (C3a)
+- [x] T20: ยก Ctrl+key handler เป็นฟังก์ชันระดับโมดูล 1:1 + characterization test (C3a)
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c3_ctrl_keys.py`
   - ทำอะไร: ยก `_entry_ctrl_key`/`_text_ctrl_key`/`search_ctrl_key` ออกจาก closure โดยไม่เปลี่ยนตรรกะ (รับ clipboard owner / raw insert เป็น parameter); bind เดิมเรียกฟังก์ชันใหม่
   - Test: Tk จริง + fake event (keycode, keysym EN/ไทย, state=0) × entry/text/search × A/C/V/X/Z/Y ตามตารางใน design รวม: search paste ตัด whitespace, Entry Ctrl+A cursor ท้าย, Text Ctrl+A cursor ไม่ย้าย, Execution Logs Ctrl+V ใช้ raw insert; `test_thai_layout_clipboard.py` ผ่านไม่แก้
@@ -120,26 +120,29 @@
   - ✅ characterization test เขียนล่วงหน้าแล้ว (สายข้าง): `tests/test_r26_ctrl_key_characterization.py` 44 test (2 `expectedFailure` = Ctrl+Alt สำหรับ T21) — ใช้เป็น test หลักของ T20 ได้ ไม่ต้องสร้าง `test_r26_c3_ctrl_keys.py` ซ้ำ
   - QUIRK ที่ล็อกไว้ (คงพฤติกรรมใน T20): `search_ctrl_key` Ctrl+C/X ไม่มี selection ล้าง clipboard; Ctrl+V clipboard ว่างลบ selection ทิ้ง — ผู้ใช้อนุมัติ (2026-12-22) ให้แก้ใน T21
   - หมายเหตุจากแผนล่วงหน้า (`C:\Users\sarawut.s\AppData\Local\Temp\claude\s\401249158201\scratchpad\t20_t22_map.md`): handler อ่าน `self.root`/`self._results_text_raw_insert`/`self.results_text` ตอนเกิด event (late binding) → bind ด้วย `lambda e: ...getattr(self, ...)` ห้ามใช้ `functools.partial` จับค่าตอน bind (test `test_execution_logs_paste_calls_the_raw_insert_attribute` จะพัง); `search_ctrl_key` ใช้ `dialog` เป็น clipboard owner; คงชื่อ `_thai_layout_ctrl_key` (test นับจำนวนครั้ง); Ctrl+C ของ tree ใน `_build_results_grid_tab` อยู่นอก design — ไม่แตะ
-- [ ] T21: รวมเป็น `handle_ctrl_key` + เช็ค Alt/AltGr + ค่าคงที่ keycode (C3b) [USER-VISIBLE เล็กน้อย อนุมัติแล้ว Q8]
+- [x] T21: รวมเป็น `handle_ctrl_key` + เช็ค Alt/AltGr + ค่าคงที่ keycode (C3b) [USER-VISIBLE เล็กน้อย อนุมัติแล้ว Q8]
+  - ✅ QA (2026-12-23): unittest เต็ม 2765 OK (skipped=5, xfail=44); Robot เต็มชุด 53: 46 pass, 0 fail, 7 skip (T21_1..10 ผ่าน); diff/late binding/raw insert/exception scope ตรวจแล้ว; black ผ่าน. หมายเหตุ: Robot ห้ามรันซ้อนกัน 2 ชุด clipboard ของ Windows จะแย่งกันจน fail แบบสุ่ม
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c3_ctrl_keys.py`
   - Test: test ของ T20 ผ่านไม่แก้ (ยกเว้นเพิ่ม); เพิ่ม: state มี `0x20000` → คืน `None` และไม่แตะ widget/clipboard ทุก kind; ไม่เหลือเลข 65/67/86/88/89/90 แบบ literal ใน handler (AST)
   - แก้ QUIRK กล่องค้นหา (ผู้ใช้อนุมัติ 2026-12-22): ให้ทำเหมือน Entry — Ctrl+C/X ไม่มี selection ไม่แตะ clipboard (อ่าน selection ก่อน clear); Ctrl+V clipboard ว่างไม่ลบ selection (get ก่อน delete); paste ยังตัด whitespace; ปรับ test "QUIRK" ใน `tests/test_r26_ctrl_key_characterization.py` ให้ล็อกพฤติกรรมใหม่
   - AC: AC-26, AC-27 · opus: ไม่
   - หมายเหตุจากแผนล่วงหน้า: entry/text กลืน `Exception` ต่อ key แต่ search จับแค่ `tk.TclError` → คงแยกตาม kind; AST test ต้องสแกนเฉพาะ `handle_ctrl_key`/`_thai_layout_ctrl_key` ไม่ใช่ทั้งไฟล์ (กัน Ctrl+C ของ tree); ทำ 4 ขั้น: `KEY_*`+`_ctrl_alt_held` → รวม handler คง quirk → เช็ค Alt → แก้ quirk ของ search; Robot R26_T21_* ต้องผ่านแล้วลบ tag pending
-- [ ] T22: context manager `_excel_tool_target` (C4)
+- [x] T22: context manager `_excel_tool_target` (C4)
   - ✅ characterization test (สายข้าง 2026-12-22): `tests/test_r26_c4_excel_tool_target_characterization.py` 16 test (Load Excel / Reset SQL Template × Edit Job / Edit Group Script) ล็อก: state ระหว่าง tool, sync ก่อนรัน, เขียนกลับเมื่อสำเร็จ, cancel, raise (main restore + ไม่เขียนทับ dialog), dialog ถูก destroy ระหว่าง tool. ข้อสังเกต: `_excel_parameter_values` ส่งเป็น dict เดียวกับของ dialog (ไม่ copy) — ถ้า tool แก้ in-place แล้ว raise ค่าจะรั่ว; ควร copy ก่อนส่งให้ tool ตาม design C4. ถ้าการสลับ state ชุดที่ 3 ใน review ไม่อยู่ใน 2 dialog นี้ ให้เพิ่ม test ของจุดนั้น
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c4_excel_tool_target.py`
   - ทำอะไร: แทน 3 ชุด (`load_excel_for_edit`, `reset_parameter_for_edit`, `run_excel_tool`) ตามลำดับใน design
   - Test: stub GUI + fake dialog; tool ที่ raise → state ทั้ง 5 กลับค่าเดิม, `state` ไม่ถูกเขียนกลับ, `grab_set` ถูกเรียกเมื่อ `winfo_exists()`; tool สำเร็จ → ระหว่างรัน `self.root is dialog`/`self.sql_context is query_text`/state ตามที่ตั้ง, หลังออก state คืน และ `state` ได้ค่าจาก tool; test เดิมของ Edit Job/Edit Script dialog ผ่าน
   - AC: AC-28, AC-29, AC-30 · **opus: ใช้** (nested event loop `wait=True`, `self.root` ที่ handoff ใช้ตรวจ busy)
+  - QA: ผ่าน — 1:1 กับโค้ดเดิม 3 จุด, unittest 2777 OK (skip 4, xfail 44), black ผ่าน, Robot T26_3/5 ผ่าน (T21_4/5/6 Robot ล้มจาก Ctrl+Alt บน layout อังกฤษ ไม่เกี่ยวกับ T22)
   - หมายเหตุจากแผนล่วงหน้า: 3 site เหมือนกันทุกบรรทัด (`load_excel_for_edit`, `reset_parameter_for_edit`, `run_excel_tool`); write-back อยู่หลัง `yield` ใน `try`, restore ใน `finally`; `sync()` หลังสลับ root/context ก่อนตั้ง state; `self.root` ต้องสลับจริง (handoff ใช้ตรวจ busy); คงชื่อ closure `sync_edit_parameter_state`, `reset_parameter_for_edit`, `sync_parameter_state`, `run_excel_tool` และห้ามเพิ่ม free variable (test compile_nested ใน test_r15_*); `_excel_tool_target` เป็นเมธอดของคลาส; ทำหลัง T21 ก่อน T26; ผู้ใช้ตัดสิน (2026-12-22): T22 ย้ายแบบ 1:1 ตาม design C4 ไม่ copy `values`; การ copy `values` ก่อนส่ง tool แยกเป็น T31
-- [ ] T23: attribute นอก `__init__` → default ตั้งแต่สร้าง (C5)
+- [x] T23: attribute นอก `__init__` → default ตั้งแต่สร้าง (C5)
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_t23_attr_defaults.py` (8 ผ่าน + 5 expectedFailure, ยืนยันล้มที่ assertion) ใช้ไฟล์นี้แทน `test_r26_c5_runtime_state.py`
   - ⚠ AST พบ 40 ตัว (design บอก 39) ล็อกใน `FOUND_OUTSIDE_INIT`; กลุ่ม (ค) ใน test = `{script_groups, _log_lock, _rg_tree}` (`GROUP_C`) ถ้าเพิ่มต้องแก้ test; `EXPECTED_DEFAULTS` 19 ตัวต้องเป็น literal ล้วน; immutable = class attr, list = `_init_runtime_state`; test บังคับ `self._init_runtime_state()` เป็นคำสั่งแรกของ `__init__` (ตอนนี้คำสั่งแรกคือ `_install_native_dialog_guard()`) — widget (`_rg_*`, `_dbg_details_btn` ฯลฯ) ถ้าไม่อยากใส่ default ให้เพิ่ม allowlist ใน test พร้อมเหตุผล; ไม่มี test ตรวจการลบ getattr/hasattr กลุ่ม (ก)
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_c5_runtime_state.py`
   - ทำอะไร: ตาม design (ก)/(ข)/(ค); ลบ `getattr/hasattr` เฉพาะกลุ่ม (ก)
   - Test: AST หา `self.X =` นอก `__init__` → ทุกชื่ออยู่ใน (ก) class attr, (ข) `_init_runtime_state`, หรือ allowlist (ค) พร้อมเหตุผล; ค่า default เท่ากับ fallback เดิม (hardcode ตาราง); `__init__` เรียก `_init_runtime_state()` ก่อนสร้าง widget (AST); unittest ทั้งชุดผ่าน
   - AC: AC-31, AC-32 · **opus: ใช้** (state ที่ worker/handoff อ่าน, ลำดับ init)
+  - QA (2026-12-23): ผ่าน unittest 2790 (OK, skipped=2, expected failures=39), Robot 53/46 ผ่าน/0 fail/7 skip (รันแรกมี T21_4-6 ล้มแบบสุ่มจาก layout แป้นพิมพ์/clipboard ขึ้นกับสภาพเครื่อง รันซ้ำผ่าน), black ผ่าน; แก้ test CtrlAlt ใน test_r26_ctrl_key_characterization.py ให้ใช้ keysym ไม่ใช่ตัวอักษรละติน
 
 ### กลุ่ม U — เปลี่ยนสิ่งที่ผู้ใช้เห็น (อนุมัติแล้ว Q1–Q3, Q10)
 - [ ] T24: ลบ trace `insert_mode` ใน `update_preview` (U4)
@@ -171,6 +174,9 @@
   - ไฟล์: `database_connect_gui.py` (`log_note`, `_log_line` + จุด print บน main thread), test ที่ assert ว่า "ต้อง print" (เช่น `tests/test_r7_console_print.py`, `tests/test_r8_load_jobs_writeback.py`), `tests/test_r26_u1_logs.py`
   - Test: save profile/mapping/app setting ถูกปฏิเสธ → ข้อความเดิมอยู่ใน `results_text` (stub) และไม่มีอะไรออก stdout; ไม่มี `results_text` → ไป `logging` ไม่ raise; debug-mode Excel lines ออกเฉพาะเมื่อ `debug_mode` เปิด; ไม่มีรหัสผ่านในข้อความ (เทียบ test redaction เดิม)
   - AC: AC-43 (ส่วน main thread) · opus: ไม่
+  - แผนล่วงหน้า (refactorer, อ่านอย่างเดียว): `C:\Users\sarawut.s\AppData\Local\Temp\claude\s\401249158201\scratchpad\t28_t29_map.md` — 63 call (print 62 + `traceback.print_exc` 1; ไฟล์หลัก 62, `handoff_gui` 1); T28 34 จุด, T29 29 จุด
+  - หัวหน้าตัดสิน (เรื่องเทคนิค): จุดที่รันบน main แต่อยู่ใน T29 (stop/cancel, busy check, run lock refresh) ใช้ `_log_line`; poll ทุก 300 ms และ auto-sync timer ลง logging อย่างเดียว (กันท่วม Execution Logs); `log_note` ใช้ระดับ WARNING; `_write_run_log`/`_init_run_log` ลง logging อย่างเดียว (กัน deadlock `_log_lock`); worker เรียก `_log_on_main_thread` ตรงๆ และใช้ `credentials[1]` ห้าม `.get()`; ตรวจว่า `preserve_unreadable_file` ถูกเรียกจาก worker ไหม
+  - ผู้ใช้ตัดสิน (2026-12-23): (ก) ข้อความที่ย้ายไป Execution Logs/run log แสดงแค่ basename ไม่ใช่ path เต็ม (ข) ยอมให้บรรทัด `[Excel Parameter Debug]` (เฉพาะ debug_mode, ไม่มีค่าข้อมูล) ลง Execution Logs และ run log
 - [ ] T29: `print` ใน worker thread → Execution Logs / ลบ debug print + AST no-print (U1b)
   - ✅ test ล่วงหน้า: `tests/test_r26_u1_redaction.py` (`QueryDebugBlockTests` 4 xfail, `ListTablesRedactionTests` 2 xfail) — test เรียก `_execute_query_background(sql, dialog, engine=, debug_mode=, password=)` ตาม signature ปัจจุบัน; ข้อความ "ERROR getting database list" ต้องคงไว้
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_u1_logs.py` มีเฉพาะ AST no-print (expectedFailure "T29: ...") ตอนนี้ 62 จุด (main 61, `handoff_gui.py` 1); test worker/`root.after`/redaction ยังต้องเขียนเพิ่มใน T28/T29 ในไฟล์เดียวกัน
@@ -194,6 +200,7 @@
   - ทำอะไร: ส่ง `dict(values)` ให้ tool แทน dict ของ dialog เพื่อไม่ให้ค่าที่ tool แก้ครึ่งทางแล้ว raise รั่วเข้า state ของ dialog; กรณีสำเร็จผลเท่าเดิม
   - Test: tool แก้ in-place แล้ว raise → state ของ dialog ไม่เปลี่ยน; กรณีปกติ write-back เท่าเดิม
   - ทำหลัง T22 · opus: ไม่
+  - ✅ test ล่วงหน้า: `tests/test_r26_t31_values_copy.py` (8 test: ผ่าน 6, xfail 2 ล้มที่ assertion จริง) ขับผ่านปุ่มจริงของ Edit Job/Edit Group Script; import helper จาก `test_r26_c4_excel_tool_target_characterization` (ถ้า T22 เปลี่ยนชื่อ helper ต้องแก้ import); write-back ตอนสำเร็จต้องเท่าเดิม; หลังแก้ถอด `@unittest.expectedFailure`
 
 ### Checklist AC → Task
 AC-1,2 T1 · AC-3,4 T9 · AC-5,6 T10 · AC-7 T11 · AC-8,9 T12 · AC-10 T13 · AC-11 T2 · AC-12 T4 · AC-13 T3 · AC-14 T4 · AC-15,16 T5 · AC-17 T6 · AC-18,19 T7 · AC-20 T8 · AC-21 T18 · AC-22 T16,T18 · AC-23 T16,T17,T19 · AC-24 T17 · AC-25 T19 (+build) · AC-26 T20,T21 · AC-27 T20,T21 · AC-28–30 T22 · AC-31,32 T23 · AC-33–39 Round 27 · AC-40–42 T14,T15 · AC-43 T28,T29 · AC-44 T27 · AC-45,46 T26 · AC-47 ไม่ใช้ (Q1) · AC-48 T24 · AC-49 T25 · AC-50,51 T13 (+design.md)

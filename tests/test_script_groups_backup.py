@@ -129,7 +129,7 @@ class NewSessionBackupTests(unittest.TestCase):
                 # new session: fresh stub, no state from before
                 stub2, path2, backup2 = make_stub(tmp)
                 self.assertEqual((path2, backup2), (path, backup))
-                self.assertFalse(hasattr(stub2, "_script_groups_backup_done"))
+                self.assertNotIn("_script_groups_backup_done", vars(stub2))  # T23: class default
                 stub2.script_groups = groups("G4")
                 stub2.save_script_groups()
             mb.showerror.assert_not_called()

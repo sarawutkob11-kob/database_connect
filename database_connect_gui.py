@@ -2440,17 +2440,30 @@ def native_dialog_open() -> bool:
     return _native_dialog_depth > 0 or _thread_has_native_dialog()
 
 
+# Windows virtual-key codes of the Ctrl shortcuts (layout independent)
+KEY_A: Final = 65
+KEY_C: Final = 67
+KEY_V: Final = 86
+KEY_X: Final = 88
+KEY_Y: Final = 89
+KEY_Z: Final = 90
+
 _THAI_LAYOUT_CLIPBOARD_VIRTUAL = {
-    67: "<<Copy>>",  # C
-    88: "<<Cut>>",  # X
-    86: "<<Paste>>",  # V
-    65: "<<SelectAll>>",  # A
-    90: "<<Undo>>",  # Z
-    89: "<<Redo>>",  # Y
+    KEY_C: "<<Copy>>",
+    KEY_X: "<<Cut>>",
+    KEY_V: "<<Paste>>",
+    KEY_A: "<<SelectAll>>",
+    KEY_Z: "<<Undo>>",
+    KEY_Y: "<<Redo>>",
 }
 _THAI_LAYOUT_LATIN_KEYSYMS = {"c", "x", "v", "a", "z", "y"}
 _THAI_LAYOUT_CLASSES = ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox", "Text")
 _WIN_ALT_STATE_MASK = 0x20000  # Alt/AltGr held: not a plain Ctrl shortcut
+
+
+def _ctrl_alt_held(event) -> bool:
+    """True when Alt/AltGr is down (Ctrl+Alt+key is not a Ctrl shortcut)."""
+    return isinstance(event.state, int) and bool(event.state & _WIN_ALT_STATE_MASK)
 
 
 def _thai_layout_ctrl_key(event):
@@ -2466,13 +2479,151 @@ def _thai_layout_ctrl_key(event):
         return None
     if str(event.keysym).lower() in _THAI_LAYOUT_LATIN_KEYSYMS:
         return None
-    if isinstance(event.state, int) and event.state & _WIN_ALT_STATE_MASK:
+    if _ctrl_alt_held(event):
         return None
     try:
         event.widget.event_generate(virtual, when="now")
     except tk.TclError:
         pass
     return "break"
+
+
+def _ctrl_key_entry(kc, w, clipboard):
+    """Entry: C/X/V/A; each key swallows any Exception and still breaks."""
+    if kc == KEY_C:
+        try:
+            sel = w.selection_get()
+            clipboard.clipboard_clear()
+            clipboard.clipboard_append(sel)
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_X:
+        try:
+            sel = w.selection_get()
+            clipboard.clipboard_clear()
+            clipboard.clipboard_append(sel)
+            w.delete(tk.SEL_FIRST, tk.SEL_LAST)
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_V:
+        try:
+            txt = clipboard.clipboard_get()
+            try:
+                w.delete(tk.SEL_FIRST, tk.SEL_LAST)
+            except Exception:
+                pass
+            w.insert(tk.INSERT, txt)
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_A:
+        try:
+            w.select_range(0, tk.END)
+            w.icursor(tk.END)
+        except Exception:
+            pass
+        return "break"
+    return None
+
+
+def _ctrl_key_text(kc, w, clipboard, raw_insert, raw_widget):
+    """Text/ScrolledText: Z/Y/C/X/V/A; each key swallows any Exception and still breaks."""
+    if kc == KEY_Z:
+        try:
+            w.edit_undo()
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_Y:
+        try:
+            w.edit_redo()
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_C:
+        try:
+            sel = w.get(tk.SEL_FIRST, tk.SEL_LAST)
+            clipboard.clipboard_clear()
+            clipboard.clipboard_append(sel)
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_X:
+        try:
+            sel = w.get(tk.SEL_FIRST, tk.SEL_LAST)
+            clipboard.clipboard_clear()
+            clipboard.clipboard_append(sel)
+            w.delete(tk.SEL_FIRST, tk.SEL_LAST)
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_V:
+        try:
+            txt = clipboard.clipboard_get()
+            try:
+                w.delete(tk.SEL_FIRST, tk.SEL_LAST)
+            except Exception:
+                pass
+            # Execution Logs: pasted text must not reach the run log file
+            if w is raw_widget and raw_insert:
+                raw_insert(tk.INSERT, txt)
+            else:
+                w.insert(tk.INSERT, txt)
+        except Exception:
+            pass
+        return "break"
+    if kc == KEY_A:
+        try:
+            w.tag_add(tk.SEL, "1.0", tk.END)
+        except Exception:
+            pass
+        return "break"
+    return None
+
+
+def _ctrl_key_search(kc, w, clipboard):
+    """Search box: C/X/V/A; only tk.TclError is caught (other errors propagate)."""
+    try:
+        if kc == KEY_V:
+            txt = clipboard.clipboard_get().strip()  # read first: empty clipboard keeps selection
+            try:
+                w.delete(tk.SEL_FIRST, tk.SEL_LAST)
+            except tk.TclError:
+                pass
+            w.insert(tk.INSERT, txt)
+        elif kc in (KEY_C, KEY_X):
+            sel = w.selection_get()  # read first: no selection leaves the clipboard alone
+            clipboard.clipboard_clear()
+            clipboard.clipboard_append(sel)
+            if kc == KEY_X:
+                w.delete(tk.SEL_FIRST, tk.SEL_LAST)
+        elif kc == KEY_A:
+            w.select_range(0, tk.END)
+            w.icursor(tk.END)
+        else:
+            return None
+    except tk.TclError:
+        pass
+    return "break"
+
+
+def handle_ctrl_key(event, kind, clipboard, raw_insert=None, raw_widget=None):
+    """Ctrl+key by Windows keycode so it works with any layout (Thai/EN).
+
+    kind: "entry" | "text" | "search". Returns "break" when handled, else None.
+    Ctrl+Alt / AltGr combos are not shortcuts: return None, touch nothing.
+    """
+    if _ctrl_alt_held(event):
+        return None
+    if kind == "entry":
+        return _ctrl_key_entry(event.keycode, event.widget, clipboard)
+    if kind == "text":
+        return _ctrl_key_text(event.keycode, event.widget, clipboard, raw_insert, raw_widget)
+    if kind == "search":
+        return _ctrl_key_search(event.keycode, event.widget, clipboard)
+    raise ValueError(f"unknown Ctrl-key handler kind: {kind!r}")
 
 
 def install_thai_layout_clipboard_bindings(root) -> None:
@@ -2491,7 +2642,67 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     # Old starter query still stored in existing profiles — treated as "default"
     LEGACY_DEFAULT_SQL_QUERIES = {"SELECT * FROM Table WHERE Column1 IN ({ACCOUNT_LIST})"}
 
+    # ---------------------------------------------------------------
+    # Runtime state defaults (C5): attributes first assigned outside
+    # __init__. Immutable defaults live here so every instance (and test
+    # stubs made with __new__) sees the same value the old getattr()
+    # fallbacks used; mutable ones are set in _init_runtime_state().
+    # Deliberately NOT given a default (hasattr() means "not built yet"):
+    #   script_groups - load_script_groups() runs lazily on first use
+    #   _log_lock     - _write_run_log() skips until _init_run_log() ran
+    #   _rg_tree      - results grid helpers skip until the grid exists
+    # ---------------------------------------------------------------
+    _active_profile: Optional[str] = None
+    _batch_running: bool = False
+    _jobs_save_blocked: bool = False
+    _last_run_results: Optional[Dict[str, Any]] = None
+    _log_buffer: str = ""
+    _log_dir: Optional[str] = None
+    _popup_cascade: int = -1
+    _profile_load_ok: bool = False
+    _profiles_save_blocked: bool = False
+    _reset_after_id: Optional[str] = None
+    _results_text_raw_insert: Optional[Callable[..., Any]] = None
+    _run_target: Optional[RunTarget] = None
+    _script_groups_backup_done: bool = False
+    _script_groups_refresh: Optional[Callable[[], None]] = None
+    _script_groups_save_blocked: bool = False
+    _script_groups_select: Optional[Callable[..., Any]] = None
+    _script_groups_window: Any = None
+    _table_mappings_unreadable: bool = False
+    current_widget: Any = None
+    sqlserver_odbc_driver: str = ""
+    # Widgets created by the UI builders (None until built)
+    _dbg_details_btn: Any = None
+    _rg_export_csv_btn: Any = None
+    _rg_export_xlsx_btn: Any = None
+    _rg_info: Any = None
+    _rg_next_btn: Any = None
+    _rg_page_label: Any = None
+    _rg_prev_btn: Any = None
+    _rg_set_box: Any = None
+    _rg_set_btn: Any = None
+    _rg_set_menu: Any = None
+    _rg_set_var: Any = None
+    sync_status_label: Any = None
+
+    def _init_runtime_state(self) -> None:
+        """Fresh mutable runtime defaults per instance (C5). Plain Python
+        values only: runs first in __init__, before any Tk call."""
+        self._batch_popups: List[Any] = []
+        self._run_lock_extra: List[Tuple[Any, Any]] = []
+        self._job_run_buttons: List[Any] = []
+        self._excel_selected_values: List[Any] = []
+        self._results_grid_state: Dict[str, Any] = {
+            "df": None,
+            "sql": None,
+            "name": None,
+            "page": 0,
+            "sets": [],
+        }
+
     def __init__(self, root):
+        self._init_runtime_state()
         _install_native_dialog_guard()  # handoff: see native_dialog_open()
         self.root = root
         self._main_root = root  # polls reschedule here even while self.root is a dialog
@@ -2974,48 +3185,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         self.toggle_password_btn.bind("<Leave>", lambda e: self._refresh_password_icon())
 
-        def _entry_ctrl_key(e):
-            """Handle Ctrl+C/X/V/A for Entry by Windows keycode — works with any keyboard layout (Thai/EN)."""
-            kc = e.keycode
-            w = e.widget
-            if kc == 67:  # C — Copy
-                try:
-                    sel = w.selection_get()
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append(sel)
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 88:  # X — Cut
-                try:
-                    sel = w.selection_get()
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append(sel)
-                    w.delete(tk.SEL_FIRST, tk.SEL_LAST)
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 86:  # V — Paste
-                try:
-                    txt = self.root.clipboard_get()
-                    try:
-                        w.delete(tk.SEL_FIRST, tk.SEL_LAST)
-                    except Exception:
-                        pass
-                    w.insert(tk.INSERT, txt)
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 65:  # A — Select All
-                try:
-                    w.select_range(0, tk.END)
-                    w.icursor(tk.END)
-                except Exception:
-                    pass
-                return "break"
-
         for _ew in (self.db_user, self.db_password, self.db_host, self.db_port, self.db_name):
-            _ew.bind("<Control-KeyPress>", _entry_ctrl_key)
+            _ew.bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "entry", self.root))
 
         def _refresh_target_summary() -> None:
             """Read-only: show the connection target under the profile picker."""
@@ -3420,63 +3591,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         _poll_line_numbers()
 
-        def _text_ctrl_key(e):
-            """Handle Ctrl+Z/Y/C/X/V for Text/ScrolledText by Windows keycode — works with any keyboard layout (Thai/EN)."""
-            kc = e.keycode
-            w = e.widget
-            if kc == 90:  # Z — Undo
-                try:
-                    w.edit_undo()
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 89:  # Y — Redo
-                try:
-                    w.edit_redo()
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 67:  # C — Copy
-                try:
-                    sel = w.get(tk.SEL_FIRST, tk.SEL_LAST)
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append(sel)
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 88:  # X — Cut
-                try:
-                    sel = w.get(tk.SEL_FIRST, tk.SEL_LAST)
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append(sel)
-                    w.delete(tk.SEL_FIRST, tk.SEL_LAST)
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 86:  # V — Paste
-                try:
-                    txt = self.root.clipboard_get()
-                    try:
-                        w.delete(tk.SEL_FIRST, tk.SEL_LAST)
-                    except Exception:
-                        pass
-                    # Execution Logs: pasted text must not reach the run log file
-                    raw_insert = getattr(self, "_results_text_raw_insert", None)
-                    if w is getattr(self, "results_text", None) and raw_insert:
-                        raw_insert(tk.INSERT, txt)
-                    else:
-                        w.insert(tk.INSERT, txt)
-                except Exception:
-                    pass
-                return "break"
-            elif kc == 65:  # A — Select All
-                try:
-                    w.tag_add(tk.SEL, "1.0", tk.END)
-                except Exception:
-                    pass
-                return "break"
+        def _on_text_ctrl_key(e):
+            # Resolve root / raw insert / results_text at event time (late binding)
+            return handle_ctrl_key(
+                e,
+                "text",
+                self.root,
+                self._results_text_raw_insert,
+                getattr(self, "results_text", None),
+            )
 
-        self.sql_context.bind("<Control-KeyPress>", _text_ctrl_key)
+        self.sql_context.bind("<Control-KeyPress>", _on_text_ctrl_key)
 
         # Keyboard shortcut binding
         self.sql_context.bind("<Control-Return>", self._on_sql_ctrl_enter)
@@ -3579,7 +3704,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         self.results_text.bind("<Enter>", _on_results_enter)
         self.results_text.bind("<Leave>", _on_results_leave)
-        self.results_text.bind("<Control-KeyPress>", _text_ctrl_key)
+        self.results_text.bind("<Control-KeyPress>", _on_text_ctrl_key)
 
         # ------------------------------------------------------------------
         # Status bar
@@ -4560,6 +4685,47 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.results_text.insert(tk.END, f"📊 Remaining: {len(self.saved_jobs)} jobs\n")
         self.results_text.see(tk.END)
 
+    @contextlib.contextmanager
+    def _excel_tool_target(
+        self,
+        dialog: Any,
+        query_text: Any,
+        state: Dict[str, Any],
+        sync: Callable[[], None],
+    ) -> Iterator[None]:
+        """Point the main-window Excel tools at an edit dialog's SQL box.
+
+        Swaps root/sql_context and the Excel parameter state for the duration
+        of the ``with`` body, writes the result back into ``state`` only when
+        the body finishes without raising, and always restores the main
+        window's state and the dialog's grab/focus afterwards.
+        """
+        backup_context = self.sql_context
+        backup_root = self.root
+        backup_template = self.sql_template
+        backup_values = dict(self._excel_parameter_values)
+        backup_rendered = self._excel_parameterized_sql
+        try:
+            self.sql_context = query_text
+            self.root = dialog
+            sync()
+            self.sql_template = state["template"]
+            self._excel_parameter_values = state["values"]
+            self._excel_parameterized_sql = state["rendered"]
+            yield
+            state["template"] = self.sql_template
+            state["values"] = dict(self._excel_parameter_values)
+            state["rendered"] = self._excel_parameterized_sql
+        finally:
+            self.sql_context = backup_context
+            self.root = backup_root
+            self.sql_template = backup_template
+            self._excel_parameter_values = backup_values
+            self._excel_parameterized_sql = backup_rendered
+            if dialog.winfo_exists():
+                dialog.grab_set()
+                dialog.focus_force()
+
     def edit_job(self, job_idx):
         """Edit job details"""
 
@@ -4649,70 +4815,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 edit_excel_state["rendered"] = None
 
         def load_excel_for_edit():
-
-            backup_context = self.sql_context
-            backup_root = self.root
-            backup_template = self.sql_template
-            backup_values = dict(self._excel_parameter_values)
-            backup_rendered = self._excel_parameterized_sql
-
-            try:
-
-                self.sql_context = query_text
-                self.root = dialog
-                sync_edit_parameter_state()
-                self.sql_template = edit_excel_state["template"]
-                self._excel_parameter_values = edit_excel_state["values"]
-                self._excel_parameterized_sql = edit_excel_state["rendered"]
+            with self._excel_tool_target(
+                dialog, query_text, edit_excel_state, sync_edit_parameter_state
+            ):
                 # wait=True: block until the Excel dialog closes, so the values
                 # are written into this Edit dialog (not the main SQL editor)
                 self.load_excel_template_dialog(wait=True)
-                edit_excel_state["template"] = self.sql_template
-                edit_excel_state["values"] = dict(self._excel_parameter_values)
-                edit_excel_state["rendered"] = self._excel_parameterized_sql
-
-            finally:
-
-                self.sql_context = backup_context
-                self.root = backup_root
-                self.sql_template = backup_template
-                self._excel_parameter_values = backup_values
-                self._excel_parameterized_sql = backup_rendered
-                if dialog.winfo_exists():
-                    dialog.grab_set()
-                    dialog.focus_force()
 
         def reset_parameter_for_edit():
-
-            backup_context = self.sql_context
-            backup_root = self.root
-            backup_template = self.sql_template
-            backup_values = dict(self._excel_parameter_values)
-            backup_rendered = self._excel_parameterized_sql
-
-            try:
-
-                self.sql_context = query_text
-                self.root = dialog
-                sync_edit_parameter_state()
-                self.sql_template = edit_excel_state["template"]
-                self._excel_parameter_values = edit_excel_state["values"]
-                self._excel_parameterized_sql = edit_excel_state["rendered"]
+            with self._excel_tool_target(
+                dialog, query_text, edit_excel_state, sync_edit_parameter_state
+            ):
                 self.show_reset_parameter_dialog(close_after_selected=True, wait=True)
-                edit_excel_state["template"] = self.sql_template
-                edit_excel_state["values"] = dict(self._excel_parameter_values)
-                edit_excel_state["rendered"] = self._excel_parameterized_sql
-
-            finally:
-
-                self.sql_context = backup_context
-                self.root = backup_root
-                self.sql_template = backup_template
-                self._excel_parameter_values = backup_values
-                self._excel_parameterized_sql = backup_rendered
-                if dialog.winfo_exists():
-                    dialog.grab_set()
-                    dialog.focus_force()
 
         ttk.Button(excel_button_frame, text="📗 Load Excel", command=load_excel_for_edit).pack(
             side="left", padx=(0, 6)
@@ -4832,7 +4946,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def save_script_groups(self) -> bool:
         """True = written to disk; False = blocked or write/backup failed (error already shown)."""
-        if getattr(self, "_script_groups_save_blocked", False):
+        if self._script_groups_save_blocked:
             messagebox.showerror(
                 "Script Groups",
                 "script_groups.json could not be read when the app started, "
@@ -4842,7 +4956,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         path = self._script_groups_path()
         clean = [_group_for_disk(group) for group in self.script_groups]
         try:
-            if not getattr(self, "_script_groups_backup_done", False):
+            if not self._script_groups_backup_done:
                 self._backup_script_groups_once(path)
             write_json_atomic(path, {"version": 1, "groups": clean}, indent=2)
         except Exception as e:
@@ -5000,10 +5114,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def _refresh_script_groups_window(self, select_name: Optional[str] = None) -> None:
         """Refresh the open Script Groups window, if any, selecting `select_name`."""
-        callback = getattr(self, "_script_groups_refresh", None)
+        callback = self._script_groups_refresh
         if callback is None:
             return
-        window = getattr(self, "_script_groups_window", None)
+        window = self._script_groups_window
         if window is None or not window.winfo_exists():
             self._script_groups_refresh = None
             return
@@ -5141,31 +5255,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         def run_excel_tool(tool):
             """Run a main-window Excel tool against this dialog's SQL box."""
-            backup_context = self.sql_context
-            backup_root = self.root
-            backup_template = self.sql_template
-            backup_values = dict(self._excel_parameter_values)
-            backup_rendered = self._excel_parameterized_sql
-            try:
-                self.sql_context = query_text
-                self.root = dialog
-                sync_parameter_state()
-                self.sql_template = excel_state["template"]
-                self._excel_parameter_values = excel_state["values"]
-                self._excel_parameterized_sql = excel_state["rendered"]
+            with self._excel_tool_target(dialog, query_text, excel_state, sync_parameter_state):
                 tool()
-                excel_state["template"] = self.sql_template
-                excel_state["values"] = dict(self._excel_parameter_values)
-                excel_state["rendered"] = self._excel_parameterized_sql
-            finally:
-                self.sql_context = backup_context
-                self.root = backup_root
-                self.sql_template = backup_template
-                self._excel_parameter_values = backup_values
-                self._excel_parameterized_sql = backup_rendered
-                if dialog.winfo_exists():
-                    dialog.grab_set()
-                    dialog.focus_force()
 
         ttk.Button(
             excel_button_frame,
@@ -5276,7 +5367,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         """Manage Script Groups of the current profile; run / export a whole group."""
         self._ensure_script_groups_loaded()
 
-        existing = getattr(self, "_script_groups_window", None)
+        existing = self._script_groups_window
         if existing is not None and existing.winfo_exists():
             existing.deiconify()
             existing.lift()
@@ -5820,15 +5911,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         def _on_destroy(event):
             # <Destroy> of every child widget also reaches the Toplevel binding
-            if (
-                event.widget is dialog
-                and getattr(self, "_script_groups_select", None) is select_target
-            ):
+            if event.widget is dialog and self._script_groups_select is select_target:
                 self._script_groups_select = None
-            if (
-                event.widget is dialog
-                and getattr(self, "_script_groups_refresh", None) is registered
-            ):
+            if event.widget is dialog and self._script_groups_refresh is registered:
                 self._script_groups_refresh = None
 
         dialog.bind("<Destroy>", _on_destroy, add="+")
@@ -7007,7 +7092,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def save_table_mappings(self):
         """Save table-to-column mappings"""
-        if getattr(self, "_table_mappings_unreadable", False):
+        if self._table_mappings_unreadable:
             print("table_mappings.json is unreadable: not overwriting it")
             return
         try:
@@ -7815,7 +7900,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             db_info = f"{db_type} database" + (f": {database}" if database else "")
             self.results_text.insert(tk.END, f"✅ Successfully connected to {db_info}\n")
             if db_type == "Microsoft SQL Server":
-                driver = getattr(self, "sqlserver_odbc_driver", "")
+                driver = self.sqlserver_odbc_driver
                 encrypted = str(driver).lower() in _SQLSERVER_MODERN_DRIVERS
                 self.results_text.insert(
                     tk.END,
@@ -7860,7 +7945,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         engine = getattr(self, "engine", None)
         if engine is None:
             return None
-        target = getattr(self, "_run_target", None)
+        target = self._run_target
         if target is not None and target.engine is engine:
             return target
         return RunTarget(engine, None)
@@ -8248,7 +8333,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             busy = bool(self._active_db_connections)
         return (
             busy
-            or getattr(self, "_batch_running", False)
+            or self._batch_running
             or "Loading" in str(self.execute_btn.cget("text"))
             or "Exporting" in str(self.export_excel_btn.cget("text"))
         )
@@ -8275,7 +8360,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         or None for an indeterminate bar. Reads only flags/button text."""
         clock = f"{elapsed_seconds // 60:02d}:{elapsed_seconds % 60:02d}"
         prog = getattr(self, "_ui_progress", None) or {}
-        if getattr(self, "_batch_running", False) and prog.get("total"):
+        if self._batch_running and prog.get("total"):
             index = prog.get("index", 0) or 0
             text = (
                 f"กำลังรัน Job {max(index, 1)} / {prog['total']}"
@@ -8373,7 +8458,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         lines = self._current_stop_lines()
         if not lines:
             return
-        insert = getattr(self, "_results_text_raw_insert", None) or self.results_text.insert
+        insert = self._results_text_raw_insert or self.results_text.insert
         for line in lines:
             insert(tk.END, line)
 
@@ -9248,7 +9333,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         # Open on the same monitor as the main window (cascade a little for
         # each extra popup) instead of wherever Windows decides
-        self._popup_cascade = (getattr(self, "_popup_cascade", -1) + 1) % 8
+        self._popup_cascade = (self._popup_cascade + 1) % 8
         offset = 40 + self._popup_cascade * 30
         self.root.update_idletasks()
         popup_w = max(800, min(1200, self.root.winfo_width() - offset))
@@ -10008,7 +10093,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def save_jobs(self) -> bool:
         """Save jobs to file"""
-        if getattr(self, "_jobs_save_blocked", False):
+        if self._jobs_save_blocked:
             messagebox.showerror(
                 "Error",
                 "saved_jobs.json could not be read when the app started, so it is not "
@@ -10278,7 +10363,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if not running_jobs and getattr(self, "_ui_progress", {}).get("kind") == "job":
                 self._ui_progress = {"total": 0, "index": 0, "name": "", "kind": None}
             # A Run all started meanwhile keeps the buttons disabled until it ends
-            if not getattr(self, "_batch_running", False) and not running_jobs:
+            if not self._batch_running and not running_jobs:
                 self.execute_btn.config(state="normal")
                 self.inspect_btn.config(state="normal")
                 self.save_job_btn.config(state="normal")
@@ -10651,9 +10736,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             else:
                 self.results_text.insert(tk.END, summary)
                 # Full error on screen only (it may hold SQL); the run log gets type + code
-                raw_insert = (
-                    getattr(self, "_results_text_raw_insert", None) or self.results_text.insert
-                )
+                raw_insert = self._results_text_raw_insert or self.results_text.insert
                 raw_insert(tk.END, f"Error       : {error}\n")
                 self._write_run_log(f"Error       : {error_log or 'code=-'}\n")
             self.results_text.see(tk.END)
@@ -10748,7 +10831,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         Returns the jobs to export (with cached results attached when the
         user agrees), or None if the user cancelled.
         """
-        last = getattr(self, "_last_run_results", None)
+        last = self._last_run_results
         if not last or last.get("engine") is not self.engine or not last.get("items"):
             return jobs
         cached = {}
@@ -11428,7 +11511,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         return {}
 
     def _profiles_save_refused(self, show=True):
-        if not getattr(self, "_profiles_save_blocked", False):
+        if not self._profiles_save_blocked:
             return False
         if show:
             messagebox.showerror(
@@ -11537,12 +11620,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         if self._block_if_busy("เปลี่ยน Profile"):
             # Put the picker back on the profile that is actually loaded
             # None (failed load / loaded profile deleted) -> TclError in Tk
-            self.profile_combo.set(getattr(self, "_active_profile", None) or "")
+            self.profile_combo.set(self._active_profile or "")
             return
 
         profile_name = self.profile_combo.get()
 
-        if profile_name and profile_name == getattr(self, "_active_profile", None):
+        if profile_name and profile_name == self._active_profile:
             return  # same profile as the loaded one: keep connection, SQL and fields
 
         if profile_name and profile_name in self.saved_profiles:
@@ -11571,7 +11654,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def _cancel_deferred_connection_reset(self) -> None:
         """Drop a pending deferred reset (see _reset_profile_connection_state)."""
-        after_id = getattr(self, "_reset_after_id", None)
+        after_id = self._reset_after_id
         self._reset_after_id = None
         if after_id is not None:
             try:
@@ -13133,30 +13216,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if job:
                 dialog.after_cancel(job)
 
-        def search_ctrl_key(e):
-            """Ctrl+C/X/V/A by keycode so it works with Thai/EN keyboard layouts."""
-            w = e.widget
-            try:
-                if e.keycode == 86:  # V
-                    try:
-                        w.delete(tk.SEL_FIRST, tk.SEL_LAST)
-                    except tk.TclError:
-                        pass
-                    w.insert(tk.INSERT, dialog.clipboard_get().strip())
-                elif e.keycode in (67, 88):  # C / X
-                    dialog.clipboard_clear()
-                    dialog.clipboard_append(w.selection_get())
-                    if e.keycode == 88:
-                        w.delete(tk.SEL_FIRST, tk.SEL_LAST)
-                elif e.keycode == 65:  # A
-                    w.select_range(0, tk.END)
-                    w.icursor(tk.END)
-                else:
-                    return None
-            except tk.TclError:
-                pass
-            return "break"
-
         def make_search(panel, key, on_change):
             var = tk.StringVar()
             row = tk.Frame(panel, bg="#ffffff")
@@ -13178,7 +13237,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 command=lambda: (var.set(""), entry.focus_set()),
             ).pack(side="left", padx=(4, 0))
             entry.bind("<Escape>", lambda _e: var.set(""))
-            entry.bind("<Control-KeyPress>", search_ctrl_key)
+            entry.bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "search", dialog))
             var.trace_add("write", lambda *_a: debounce(key, on_change))
             return var
 

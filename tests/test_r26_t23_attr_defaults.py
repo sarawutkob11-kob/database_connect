@@ -6,7 +6,7 @@ mutable ones in _init_runtime_state() called first in __init__ (group b); names
 whose "not set yet" state is meaningful (hasattr) stay untouched (group c).
 
 Part 1 (pass now): current fallback behaviour on a bare GUI.__new__ stub.
-Part 2 (xfail until T23): AST checks of the new structure and default values.
+Part 2 (after T23): AST checks of the new structure and default values.
 """
 
 import ast
@@ -215,10 +215,8 @@ class CurrentBehaviourTests(unittest.TestCase):
 
 
 class AfterFixTests(unittest.TestCase):
-    """Must pass after T23."""
+    """Pass after T23."""
 
-    # T23: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_init_runtime_state_exists_and_called_before_any_widget(self):
         cls = _class_node()
         self.assertIsNotNone(_method(cls, "_init_runtime_state"), "missing _init_runtime_state")
@@ -236,8 +234,6 @@ class AfterFixTests(unittest.TestCase):
             ast.unparse(first),
         )
 
-    # T23: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_every_outside_init_attribute_has_a_default_or_is_group_c(self):
         cls = _class_node()
         rts = _method(cls, "_init_runtime_state")
@@ -248,8 +244,6 @@ class AfterFixTests(unittest.TestCase):
         missing = sorted(k for k in remaining if k not in covered and k not in GROUP_C)
         self.assertEqual(missing, [])
 
-    # T23: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_default_values_equal_old_fallbacks(self):
         cls = _class_node()
         defaults = dict(_class_level_defaults(cls))
@@ -261,8 +255,6 @@ class AfterFixTests(unittest.TestCase):
                 self.assertIn(name, defaults)
                 self.assertEqual(ast.literal_eval(defaults[name]), expected)
 
-    # T23: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_immutable_defaults_visible_on_bare_stub(self):
         gui = _bare()
         for name, expected in EXPECTED_DEFAULTS.items():
@@ -272,8 +264,6 @@ class AfterFixTests(unittest.TestCase):
                 self.assertTrue(hasattr(gui, name))
                 self.assertEqual(getattr(gui, name), expected)
 
-    # T23: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_init_runtime_state_gives_fresh_mutable_lists(self):
         a, b = _bare(), _bare()
         self.assertTrue(hasattr(a, "_init_runtime_state"), "missing _init_runtime_state")

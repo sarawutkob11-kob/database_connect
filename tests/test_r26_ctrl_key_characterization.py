@@ -13,7 +13,7 @@ bindtag placed right after the widget tag: the probe runs only when the widget
 handler did NOT return "break".
 
 Skipped when Tk cannot start. Ctrl+Alt behaviour is NOT locked: T21 changes it
-(see the expectedFailure tests at the bottom).
+(Ctrl+Alt tests at the bottom).
 """
 
 import os
@@ -474,24 +474,28 @@ class SearchCtrlKeyTests(unittest.TestCase):
         for kc in (KC_Z, KC_Y, KC_F):
             self.assertIsNone(dispatch(self.w, kc), kc)
 
-    def test_copy_without_selection_still_breaks_and_clears_clipboard(self):
-        """QUIRK (current behaviour, differs from Entry/Text handlers): the
-        clipboard is cleared BEFORE selection_get() raises, so Ctrl+C with no
-        selection empties the clipboard. If T20 fixes this, update this test."""
+    def test_copy_without_selection_breaks_and_keeps_clipboard(self):
+        """T21 (approved): like Entry, no selection must not touch the clipboard."""
         self.w.insert(0, "hello")
         self.set_clip("old")
         self.assertEqual(dispatch(self.w, KC_C), "break")
-        self.assertIsNone(self.clip())
+        self.assertEqual(self.clip(), "old")
         self.assertEqual(self.w.get(), "hello")
 
-    def test_paste_with_empty_clipboard_deletes_selection_first(self):
-        """QUIRK (possible bug): the selection is deleted before clipboard_get()
-        fails, so Ctrl+V on an empty clipboard erases the selected text."""
+    def test_cut_without_selection_breaks_and_keeps_clipboard(self):
+        self.w.insert(0, "hello")
+        self.set_clip("old")
+        self.assertEqual(dispatch(self.w, KC_X), "break")
+        self.assertEqual(self.clip(), "old")
+        self.assertEqual(self.w.get(), "hello")
+
+    def test_paste_with_empty_clipboard_keeps_selection(self):
+        """T21 (approved): clipboard is read before the selection is deleted."""
         self.w.insert(0, "hello")
         self.w.select_range(0, 5)
         self.set_clip(None)
         self.assertEqual(dispatch(self.w, KC_V), "break")
-        self.assertEqual(self.w.get(), "")
+        self.assertEqual(self.w.get(), "hello")
 
 
 class ThaiLayoutBindingTests(unittest.TestCase):
@@ -561,25 +565,46 @@ class ThaiLayoutBindingTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# T21 (NOT current behaviour): Ctrl+Alt / AltGr must not trigger a shortcut.
-# Today the three app handlers ignore the Alt bit and act on the keycode, so
-# these fail now. Remove expectedFailure when T21 lands.
+# T21: Ctrl+Alt / AltGr must not trigger a shortcut.
+# The app handler ignores any event whose state has the Alt bit.
 # ---------------------------------------------------------------------------
+def dispatch_alt(widget, keycode):
+    """Ctrl+Alt press whose keysym is NOT the Latin letter.
+
+    With keycode only, Tk derives the keysym from the ACTIVE layout (en-US -> 'v'), and Tk's own
+    <Control-v> class binding then pastes even with Alt held. A non-Latin keysym (Thai layout)
+    or a non-letter fallback keeps the check layout-independent (same as the Robot keyword).
+    """
+    last = None
+    for keysym in ("Thai_oang", "exclam", "plus", "1"):
+        try:
+            return dispatch(widget, keycode, keysym=keysym, state=ALT_STATE | 0x4)
+        except unittest.SkipTest as exc:
+            last = exc
+    raise last
+
+
 class CtrlAltTests(_MainWindowBase):
-    @unittest.expectedFailure  # T21
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # credential fields are unmapped until "Details" is opened
+        if not cls.gui.creds_expanded:
+            cls.gui.creds_toggle_btn.invoke()
+        cls.root.update()
+
     def test_entry_ctrl_alt_v_is_ignored(self):
         w = self.gui.db_user
         w.delete(0, tk.END)
         self.set_clip("XYZ")
-        self.assertIsNone(dispatch(w, KC_V, state=ALT_STATE | 0x4))
+        self.assertIsNone(dispatch_alt(w, KC_V))
         self.assertEqual(w.get(), "")
 
-    @unittest.expectedFailure  # T21
     def test_text_ctrl_alt_v_is_ignored(self):
         t = self.gui.sql_context
         t.delete("1.0", tk.END)
         self.set_clip("XYZ")
-        self.assertIsNone(dispatch(t, KC_V, state=ALT_STATE | 0x4))
+        self.assertIsNone(dispatch_alt(t, KC_V))
         self.assertEqual(text_of(t), "")
 
 
