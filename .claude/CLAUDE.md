@@ -46,6 +46,14 @@
   - build ลงโฟลเดอร์ `dist/DatabaseConnector_YYYY-MM-DD/` (onedir, วันที่ = วันที่ build; exe จริงอยู่ที่ `dist/DatabaseConnector_YYYY-MM-DD/DatabaseConnector/DatabaseConnector.exe` เพราะ PyInstaller สร้างโฟลเดอร์ย่อยตาม `--name` ให้รายงาน path นี้) เช่น `python -m PyInstaller --noconfirm --windowed --name DatabaseConnector --distpath dist/DatabaseConnector_<วันที่> database_connect_gui.py` (ใน repo ยังไม่มี build script / `.spec` — ถ้าผู้ใช้มีคำสั่ง build จริง ให้แทนที่บรรทัดนี้)
   - ถ้าโฟลเดอร์ของวันนั้นมีอยู่แล้ว ให้เติมท้าย `_b`, `_c`, ... (เช่น `dist/DatabaseConnector_2026-12-21_b`) เพราะ `--noconfirm` จะเขียนทับโดยไม่ถาม
   - ห้ามเขียนทับ/ลบโฟลเดอร์ dist เดิม และห้ามคัดลอก `db_profiles.json` / `saved_jobs.json` จริงเข้า exe ที่ build ใหม่โดยไม่ถามผู้ใช้
+- **งานคู่ขนาน**: งานที่ไม่กระทบ task อื่นให้เริ่มคู่ขนานได้เลยโดยไม่ต้องถามผู้ใช้ ได้แก่ เขียนไฟล์ test ใหม่ใน `tests/` ล่วงหน้า (เช่น test ที่ยัง fail ไว้รอ task ให้ทำเครื่องหมาย expected failure พร้อมหมายเหตุว่า "Tn: เอาออกหลังแก้"), characterization test, การตรวจแบบอ่านอย่างเดียว (`bug-hunter`, `security-auditor`) และการทดลองในโฟลเดอร์ temp ของระบบ
+  - งานหลัก (`developer` → `qa-tester`) ยังทำทีละ task ห้ามสอง agent แก้ source code พร้อมกัน
+  - agent ข้างทางห้ามแก้ source code และ `docs/tasks.md` (หัวหน้าเป็นคนอัปเดตกระดาน) และรันเฉพาะ test ของตัวเอง
+  - `developer` รันเฉพาะ test ที่เกี่ยวข้อง ส่วน `qa-tester` รัน test ทั้งชุดครั้งเดียวต่อ task
+- **Test ชุดอื่น**: สิ่งที่ unit test ตรวจไม่ได้ (GUI จริง, การกดปุ่ม/คีย์จริง, dialog, flow ทั้งเส้นเช่น รันแล้ว export) ให้ส่ง `qa-tester` รัน/เพิ่ม test ตามหัวข้อ "Test ชุดอื่น" ใน "ข้อมูลโปรเจกต์" ได้เลยโดยไม่ต้องถาม
+  - `qa-tester` เพิ่ม test case ได้เฉพาะในโฟลเดอร์ของ test ชุดนั้น ไม่ commit โฟลเดอร์ผลลัพธ์
+  - ถ้า test เปิดหน้าต่างโปรแกรมจริง: ห้ามรันพร้อม unit test ทั้งชุด (แย่ง focus) และบอกผู้ใช้ก่อนรันว่าจะมีหน้าต่างเด้งขึ้นมา ห้ามคลิก
+- **แจ้งเตือนเมื่อรออนุมัติ**: ทุกครั้งที่ถึงจุดอนุมัติใน Workflow, ก่อน commit/push หรือต้องให้ผู้ใช้เลือกทาง ให้ส่ง push notification ด้วย นอกจากถามในแชท ข้อความบรรทัดเดียวที่ขึ้นต้นด้วยสิ่งที่ต้องตัดสินใจ ไม่ต้องส่งตอนรายงานความคืบหน้าทั่วไป
 - งานที่เสร็จและ commit แล้ว ให้ลบเนื้อหาออกจาก `docs/` (spec, design, tasks, review) เพื่อลด token: ไม่ย้ายไปไฟล์ archive, เหลือไว้เฉพาะข้อที่ยังเปิดอยู่และบรรทัดชี้ไป git history, ห้ามลบขณะ agent อื่นกำลังแก้ไฟล์นั้น
 
 ## ข้อมูลโปรเจกต์
@@ -55,6 +63,7 @@
 - คำสั่งรัน test: `python -m unittest discover -s tests -p "test_*.py"`
 - Style: PEP 8, ใช้ type hints
 - Test isolation: ใช้ `tempfile.TemporaryDirectory()` และ stub/mock ห้ามแตะไฟล์ข้อมูลจริง (Excel จริง, database จริง)
+- Test ชุดอื่น: Robot Framework ใน `robot_tests/` ขับแอปจริงบน SQLite ชั่วคราว รันด้วย `cd robot_tests && python -m robot --outputdir results testcases` ใช้กับสิ่งที่ unittest ตรวจไม่ได้ (GUI, คีย์จริง, dialog, รันแล้ว export) ผลลัพธ์อยู่ใน `robot_tests/results*/` ไม่ commit
 - แอป: Database Connector (Tkinter ต่อ Oracle / PostgreSQL / MySQL / SQL Server) ไฟล์หลัก `database_connect_gui.py` ยาวกว่า 11,000 บรรทัด
 
 ## จุดเสี่ยงสำหรับ bug-hunter
