@@ -1619,3 +1619,55 @@ class DBConnectorLibrary:
         )
         self._find_button(self._groups_window(), "Edit").invoke()
         self._pump(300)
+
+    # ------------------------------------------------- T35: legacy jobs file
+    @keyword("เปิดโปรแกรมด้วย saved_jobs แบบเก่าที่เขียนกลับไม่ได้")
+    def open_app_legacy_readonly_jobs(self):
+        """Old saved_jobs.json (no "profile" key) that is read-only, so the
+        migrated jobs cannot be written back at startup."""
+        self.workdir = tempfile.mkdtemp(prefix="dbconn_robot_")
+        logger.info(f"Test folder: {self.workdir}")
+        self._seed_files()
+        path = os.path.join(self.workdir, "saved_jobs.json")
+        with open(path, encoding="utf-8") as f:
+            jobs = json.load(f)
+        for job in jobs:
+            job.pop("profile", None)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(jobs, f, ensure_ascii=False, indent=2)
+        with open(path, "rb") as f:
+            self.legacy_jobs_bytes = f.read()
+        os.chmod(path, 0o444)
+        self._install_patches()
+        self._start_app()
+
+    @keyword("คืนสิทธิ์เขียน saved_jobs")
+    def make_jobs_file_writable(self):
+        if self.workdir:
+            path = os.path.join(self.workdir, "saved_jobs.json")
+            if os.path.exists(path):
+                os.chmod(path, 0o666)
+
+    @keyword("จำนวนบรรทัดใน Log ที่มีข้อความต้องเป็น")
+    def log_line_count(self, text_value, count):
+        found = [line for line in self._log_text().splitlines() if text_value in line]
+        logger.info("\n".join(found))
+        if len(found) != int(count):
+            raise AssertionError(
+                f"{len(found)} log lines contain '{text_value}', expected {count}:\n"
+                f"{self._log_text()[-2000:]}"
+            )
+
+    @keyword("Job ต้องถูกโหลดครบและไฟล์เดิมไม่ถูกแก้")
+    def legacy_jobs_kept(self):
+        expected = len(SEED_JOBS) + 1
+        if len(self.app.saved_jobs) != expected:
+            raise AssertionError(f"{len(self.app.saved_jobs)} jobs loaded, expected {expected}")
+        if not all(job.get("profile") for job in self.app.saved_jobs):
+            raise AssertionError("Loaded jobs were not migrated in memory")
+        with open(os.path.join(self.workdir, "saved_jobs.json"), "rb") as f:
+            if f.read() != self.legacy_jobs_bytes:
+                raise AssertionError("Read-only saved_jobs.json was changed")
+        leftovers = [n for n in os.listdir(self.workdir) if n.endswith(".tmp")]
+        if leftovers:
+            raise AssertionError(f"Temp files left behind: {leftovers}")

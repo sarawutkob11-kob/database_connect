@@ -1,5 +1,28 @@
 # Code Review — ข้อที่ยังเปิด
 
+## Review T37–T39 — 2026-12-24
+
+### สรุป
+ผ่าน — 🔴 0, 🟡 0, 🟢 5 (เทียบ `git diff HEAD -- database_connect_gui.py` + test ใหม่ 5 ไฟล์; รัน 5 ไฟล์นี้ Ran 34 OK)
+- T37 `unblock_pg_socket` (:373): ใช้ `_usock` ของ pg8000 1.31.5 ตรงกับ source จริง (`_make_socket` คืน socket/SSLSocket ที่ `makefile()` อ่านผ่าน จึง `settimeout(None)` มีผลกับการอ่านทุกครั้ง); `insert=True` ทำให้รันก่อน query ตอน initialize ของ dialect; ครบทั้ง 3 `create_engine` (มี test AST กัน); ถ้า attribute หายจะ log ชื่อ exception อย่างเดียว ไม่มี URL/รหัสผ่าน และกลับไปพฤติกรรมเดิม (fail-safe ไม่ crash); connect ยังจำกัด 10 s; DB อื่นไม่แตะ
+- T38 `highlight_sql` (:823): ลำดับ rule/tag และ priority เหมือนเดิม, ช่วงคู่ต่อ chunk ถูก (2000 เป็นเลขคู่), รันบน main thread ใน poll เดิม; หลัง emoji ใช้ `line.0+Nc` จึงถูกทั้ง Tk ที่นับ emoji 1 หรือ 2 คอลัมน์; fuzz 3,000 กรณีเทียบ implementation เดิมครอบคลุมดี
+- T39 `style_export_cells` (:647): key = 9 ฟิลด์ของ `StyleArray` + number_format ครบทุกอย่างที่ setter เปลี่ยน, border คงที่ต่อการเรียก, cache ต่อชีต (index ของ workbook เดียวกัน), `copy.copy` ให้ array แยกต่อเซลล์ (มี test), `_style is None` (openpyxl สร้าง cell โดยไม่มี style array) map เป็น `b""` ถูก, attribute หายจะ fallback ทีละเซลล์; test เทียบทุกไบต์ของ `styles.xml`/ชีตกับลูปเดิม — ผลที่ผู้ใช้เห็นไม่เปลี่ยน
+- ไม่มีโค้ด worker แตะ widget เพิ่ม, ไม่มี `except` กว้างที่กลืนเงียบ (T37 จับเฉพาะ `AttributeError`/`OSError` และ log)
+
+### 🔴 Critical
+- ไม่มี
+
+### 🟡 Medium
+- ไม่มี
+
+### 🟢 Low (ทางเลือก)
+- [database_connect_gui.py:386] `import logging` ซ้ำในฟังก์ชัน ทั้งที่ import ระดับโมดูลแล้ว (:10) — ลบได้ (รวมกับข้อ logger ตัวเดียวด้านล่าง)
+- [database_connect_gui.py:373-393 + stop_running_queries :8708] tradeoff ที่ผู้ใช้ตกลงแล้ว: query PostgreSQL ไม่มีเพดานเวลาอีก และ Stop ยกเลิก query PG ไม่ได้ (pg8000 ไม่มี `cancel`) — ถ้าเครือข่ายหลุดกลางคำสั่ง/แถว lock ค้าง ปุ่ม Stop แค่ข้ามงานถัดไป ต้องรอ TCP ล้มเอง; ถ้าต้องการ ให้เพิ่ม cancel ของ PG (เปิด connection ใหม่ส่ง `pg_cancel_backend(pid)`) ใน Round 27 คู่กับ Y2
+- [database_connect_gui.py:384] พึ่ง private `_usock` ของ pg8000 และ `pyproject.toml` ไม่ได้ pin เวอร์ชัน — ถ้า build exe ด้วย pg8000 ที่เปลี่ยนชื่อ attribute ปัญหา T37 จะกลับมาเงียบๆ (มีแค่ warning ใน stderr ซึ่ง exe แบบ windowed ไม่แสดง); พิจารณา pin `pg8000>=1.31,<2` หรือเพิ่ม test ที่ assert `hasattr(pg8000.Connection(...), "_usock")` (test T37 ปัจจุบันจะ fail อยู่แล้วถ้าชื่อเปลี่ยน เพราะ fake server ใช้ pg8000 จริง — ข้อนี้จึงเป็นแค่การกันฝั่ง build)
+- [database_connect_gui.py:380] Robot/test ที่ส่ง engine SQLite ภายใต้ db_type "PostgreSQL" จะได้ warning `socket timeout not cleared (AttributeError)` ทุก connection ใหม่ใน stderr (QA บันทึกไว้แล้ว) — ไม่กระทบผล, ถ้ารำคาญให้เช็ค `engine.dialect.driver == "pg8000"` ก่อน listen
+- [tests/test_t37_pg_socket_timeout.py:168-173, tests/test_t38_*.py time assert < 0.5 s] `test_without_the_reset_the_slow_query_fails` ทิ้ง socket ที่ timed out ไว้ (ResourceWarning ตอนรัน) และ assert เวลา < 0.5 s อาจสุ่ม fail บนเครื่องที่โหลดหนัก (วัดจริง ~0.06 s จึงเผื่อ ~8 เท่า) — ยอมรับได้; ถ้าเจอ flaky ให้ขยายเพดานหรือวัด min ของหลายรอบ
+
+
 > review Round 26 ฉบับเต็ม (🔴 0; 🟡 2 แก้แล้วใน T34/T35) ดู `git show 6edc0d8:docs/review.md`; ฉบับก่อนหน้า `git show 8bb7848:docs/review.md`
 
 ## 🟢 Suggestion (ทางเลือก)

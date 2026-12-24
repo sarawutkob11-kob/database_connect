@@ -1,4 +1,5 @@
 # --- Standard library ---
+import array
 import base64
 import contextlib
 import copy
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import traceback
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -37,7 +39,8 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 # --- Third-party ---
 import numpy as np
 import pandas as pd
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.engine import Engine
 
 # --- Local ---
 from handoff_gui import HandoffGlueMixin
@@ -367,6 +370,29 @@ def _error_log_summary(exc: BaseException, *secrets: Optional[str]) -> str:
     return f"{type_name} {code or 'code=-'}"
 
 
+def unblock_pg_socket(engine: Any, db_type: str) -> None:
+    """Make a PostgreSQL engine's sockets blocking once connected.
+
+    pg8000 keeps its connect `timeout` on the socket, so any query slower than
+    it failed and left a broken connection in the pool.
+    """
+    if db_type != "PostgreSQL" or not isinstance(engine, Engine):
+        return
+
+    def _on_connect(dbapi_connection: Any, _record: Any) -> None:
+        try:
+            dbapi_connection._usock.settimeout(None)
+        except (AttributeError, OSError) as error:
+            import logging
+
+            logging.getLogger("database_connect_gui").warning(
+                "PostgreSQL socket timeout not cleared (%s)", type(error).__name__
+            )
+
+    # insert=True: ahead of SQLAlchemy's own on-connect queries
+    event.listen(engine, "connect", _on_connect, insert=True)
+
+
 def preserve_unreadable_file(path):
     """Copy a file that could not be read to <name>_unreadable_<time><ext>.
 
@@ -609,6 +635,41 @@ def excel_number_format(value):
     return "@"
 
 
+def _cell_style_key(cell) -> Optional[bytes]:
+    """openpyxl's private per-cell style indexes as bytes (b"" = not styled yet),
+    or None when this openpyxl version has no such attribute."""
+    style = getattr(cell, "_style", False)
+    if style is None:
+        return b""
+    return style.tobytes() if isinstance(style, array.array) else None
+
+
+def style_export_cells(rows, border) -> None:
+    """Number format + `border` on every exported cell; "=..." stays plain text.
+
+    openpyxl hashes the style objects on every assignment (slow on big sheets),
+    so only the first cell of each (starting style, number format) is styled
+    through it and the others copy that cell's style array.
+    """
+    cache: Dict[Tuple[bytes, str], Any] = {}
+    for row in rows:
+        for cell in row:
+            # openpyxl turns text starting with "=" into a formula;
+            # database values are always plain text
+            if cell.data_type == "f":
+                cell.data_type = "s"
+            number_format = excel_number_format(cell.value)
+            start = _cell_style_key(cell)
+            key = None if start is None else (start, number_format)
+            if key in cache:
+                cell._style = copy.copy(cache[key])
+                continue
+            cell.number_format = number_format
+            cell.border = border
+            if key is not None:
+                cache[key] = copy.copy(cell._style)
+
+
 # ===================================================
 # Password protection for db_profiles.json
 # Uses Windows DPAPI (encrypted per Windows user account).
@@ -719,6 +780,55 @@ def profile_password_for_disk(profile: dict) -> dict:
 # and what to ask the user. Database permissions remain the real guard.
 
 ALLOW_MULTI_STATEMENT_SQL = False
+
+# SQL editor syntax colours: (pattern, tag name)
+_SQL_HIGHLIGHT_RULES = (
+    (
+        re.compile(
+            r"\b(SELECT|FROM|WHERE|AND|OR|NOT|IN|IS|NULL|AS|ON|JOIN|LEFT|RIGHT|INNER|OUTER|FULL|"
+            r"GROUP|BY|ORDER|HAVING|DISTINCT|UNION|ALL|INSERT|INTO|VALUES|UPDATE|SET|DELETE|"
+            r"CREATE|DROP|ALTER|TABLE|WITH|CASE|WHEN|THEN|ELSE|END|LIKE|BETWEEN|EXISTS|ASC|DESC|"
+            r"TRUNC|SYSDATE|COUNT|SUM|MIN|MAX|AVG)\b",
+            re.IGNORECASE,
+        ),
+        "sql_kw",
+    ),
+    (re.compile(r"\{\{?\s*\w+\s*\}\}?|:\w+"), "sql_param"),
+    (re.compile(r"'[^'\n]*'"), "sql_str"),
+    (re.compile(r"--[^\n]*"), "sql_comment"),
+)
+_NON_BMP_RE = re.compile("[^\x00-\uffff]")
+_TAG_ADD_CHUNK = 2000  # indices per tag_add call
+
+
+def _text_indexer(text_value: str) -> Callable[[int], str]:
+    """Return a function mapping a character offset in text_value to a Tk index."""
+    starts = [0] + [m.end() for m in re.finditer("\n", text_value)]
+    # Tk may count a non-BMP character (emoji) as two columns in "line.col", while
+    # "+Nc" counts characters: use "+Nc" for positions after one on the same line.
+    first_wide: Dict[int, int] = {}
+    for m in _NON_BMP_RE.finditer(text_value):
+        first_wide.setdefault(bisect_right(starts, m.start()), m.start())
+
+    def index_of(offset: int) -> str:
+        line = bisect_right(starts, offset)
+        column = offset - starts[line - 1]
+        if offset > first_wide.get(line, offset):
+            return f"{line}.0+{column}c"
+        return f"{line}.{column}"
+
+    return index_of
+
+
+def highlight_sql(widget: tk.Text, text_value: str) -> None:
+    """Re-apply the syntax colour tags; text_value is the widget's whole text."""
+    for _, tag in _SQL_HIGHLIGHT_RULES:
+        widget.tag_remove(tag, "1.0", tk.END)
+    index_of = _text_indexer(text_value)
+    for pattern, tag in _SQL_HIGHLIGHT_RULES:
+        indices = [index_of(offset) for m in pattern.finditer(text_value) for offset in m.span()]
+        for i in range(0, len(indices), _TAG_ADD_CHUNK):
+            widget.tag_add(tag, *indices[i : i + _TAG_ADD_CHUNK])
 
 
 @dataclass(frozen=True)
@@ -3569,27 +3679,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.sql_context.tag_configure("sql_param", foreground="#C2410C")
         self.sql_context.tag_configure("sql_comment", foreground="#94A3B8")
         self.sql_context.tag_raise("sel")
-        _sql_kw = re.compile(
-            r"\b(SELECT|FROM|WHERE|AND|OR|NOT|IN|IS|NULL|AS|ON|JOIN|LEFT|RIGHT|INNER|OUTER|FULL|"
-            r"GROUP|BY|ORDER|HAVING|DISTINCT|UNION|ALL|INSERT|INTO|VALUES|UPDATE|SET|DELETE|"
-            r"CREATE|DROP|ALTER|TABLE|WITH|CASE|WHEN|THEN|ELSE|END|LIKE|BETWEEN|EXISTS|ASC|DESC|"
-            r"TRUNC|SYSDATE|COUNT|SUM|MIN|MAX|AVG)\b",
-            re.IGNORECASE,
-        )
-
-        def _highlight_sql(text_value):
-            w = self.sql_context
-            for tag in ("sql_kw", "sql_str", "sql_param", "sql_comment"):
-                w.tag_remove(tag, "1.0", tk.END)
-            for pattern, tag in (
-                (_sql_kw, "sql_kw"),
-                (re.compile(r"\{\{?\s*\w+\s*\}\}?|:\w+"), "sql_param"),
-                (re.compile(r"'[^'\n]*'"), "sql_str"),
-                (re.compile(r"--[^\n]*"), "sql_comment"),
-            ):
-                for m in pattern.finditer(text_value):
-                    w.tag_add(tag, f"1.0+{m.start()}c", f"1.0+{m.end()}c")
-
         _gutter_state = {"sig": None, "text": None}
 
         def _draw_line_numbers():
@@ -3634,7 +3723,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 text_value = self.sql_context.get("1.0", "end-1c")
                 if text_value != _gutter_state["text"]:
                     _gutter_state["text"] = text_value
-                    _highlight_sql(text_value)
+                    highlight_sql(self.sql_context, text_value)
             except tk.TclError:
                 return
             line_gutter.after(120, _poll_line_numbers)
@@ -7904,6 +7993,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 # Never reuse a connection older than 30 minutes
                 pool_recycle=1800,
             )
+            unblock_pg_socket(engine, db_type)
             self._track_engine_connections(engine)
             with engine.connect() as connection:
                 connection.execute(
@@ -8361,7 +8451,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         running on a previous engine are kept, so Stop can still cancel them
         after a reconnect.
         """
-        from sqlalchemy import event
 
         def _on_checkout(dbapi_connection, record, _proxy):
             with self._active_db_lock:
@@ -9826,6 +9915,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 temp_engine = create_engine(
                                     temp_conn_str, connect_args=self.get_connect_args(db_type)
                                 )
+                                unblock_pg_socket(temp_engine, db_type)
                                 try:
                                     temp_inspector = inspect(temp_engine)
                                     temp_schemas = temp_inspector.get_schema_names()
@@ -11453,14 +11543,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
                             # ใส่ Border เฉพาะ Header + Data เท่านั้น
                             data_last_row = max(len(df) + 1, 1)
-                            for row in ws.iter_rows(min_row=1, max_row=data_last_row):
-                                for cell in row:
-                                    # openpyxl turns text starting with "=" into a
-                                    # formula; database values are always plain text
-                                    if cell.data_type == "f":
-                                        cell.data_type = "s"
-                                    cell.number_format = excel_number_format(cell.value)
-                                    cell.border = all_border
+                            style_export_cells(
+                                ws.iter_rows(min_row=1, max_row=data_last_row), all_border
+                            )
 
                             # Header ต้องมีสีเสมอ แม้ไม่มี Data
 
@@ -11958,6 +12043,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 self.get_connection_string(db_type, user, password, host, port, database),
                 connect_args=self.get_connect_args(db_type),
             )
+            unblock_pg_socket(engine, db_type)
             try:
                 with engine.connect() as conn:
                     conn.execute(text("SELECT 1 FROM DUAL" if db_type == "Oracle" else "SELECT 1"))
