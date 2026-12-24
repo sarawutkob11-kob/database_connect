@@ -1365,6 +1365,36 @@ class DBConnectorLibrary:
         if actual != expected:
             raise AssertionError(f"Selection in '{target}' is {actual!r}, expected {expected!r}")
 
+    @staticmethod
+    def _activate_layout(lang_id):
+        """Make `lang_id` (e.g. 0x041E Thai) the calling thread's keyboard layout; return the
+        previous HKL (or 0 when it could not be changed)."""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.GetKeyboardLayout.restype = ctypes.c_void_p
+        user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
+        user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.ActivateKeyboardLayout.restype = ctypes.c_void_p
+        previous = user32.GetKeyboardLayout(0) or 0
+        if previous & 0xFFFF == lang_id:
+            return 0
+        target = user32.LoadKeyboardLayoutW(f"{lang_id:08X}", 1)
+        if not target:
+            return 0
+        user32.ActivateKeyboardLayout(target, 0)
+        return previous
+
+    @staticmethod
+    def _restore_layout(hkl):
+        """Re-activate the HKL that `_activate_layout` returned."""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.ActivateKeyboardLayout.restype = ctypes.c_void_p
+        user32.ActivateKeyboardLayout(hkl, 0)
+
     @keyword("กดคีย์ลัด Ctrl ที่ช่อง")
     def press_ctrl_key(self, target, key, alt=False):
         """Fire a real <Control-KeyPress> Tk event (keycode of the letter) on a field.
@@ -1385,20 +1415,29 @@ class DBConnectorLibrary:
             self._pump(150)
             kwargs = {"keycode": keycode}
             candidates = [None]
-            if str(alt).lower() in ("true", "1", "yes"):
+            use_alt = str(alt).lower() in ("true", "1", "yes")
+            if use_alt:
                 kwargs["state"] = self._ALT_STATE | 0x4
                 candidates = [self._ALT_KEYSYMS[str(key).upper()], "exclam", "plus", "1"]
-            for index, keysym in enumerate(candidates):
-                try:
-                    if keysym:
-                        widget.event_generate("<Control-KeyPress>", keysym=keysym, **kwargs)
-                    else:
-                        widget.event_generate("<Control-KeyPress>", **kwargs)
-                    break
-                except tk.TclError:
-                    if index == len(candidates) - 1:
-                        raise
-            self._pump(150)
+            # Tk derives the keysym from the keycode with the thread's ACTIVE layout. On en-US the
+            # keysym becomes the Latin letter and Tk's own class binding copies/pastes even with
+            # Alt (root cause of the flaky Ctrl+Alt cases), so pin the Thai layout for this event.
+            previous_layout = self._activate_layout(0x041E) if use_alt else None
+            try:
+                for index, keysym in enumerate(candidates):
+                    try:
+                        if keysym:
+                            widget.event_generate("<Control-KeyPress>", keysym=keysym, **kwargs)
+                        else:
+                            widget.event_generate("<Control-KeyPress>", **kwargs)
+                        break
+                    except tk.TclError:
+                        if index == len(candidates) - 1:
+                            raise
+                self._pump(150)
+            finally:
+                if previous_layout:
+                    self._restore_layout(previous_layout)
         finally:
             widget.bindtags(old)
         return "passed" if reached else "intercepted"

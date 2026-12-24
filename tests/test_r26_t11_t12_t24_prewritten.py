@@ -150,14 +150,10 @@ class T24UpdatePreview(unittest.TestCase):
         self.assertIn('insert_mode_var = tk.StringVar(value="raw")', SRC)
         self.assertIn("variable=insert_mode_var", SRC)
 
-    # T11/T12/T24: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_update_preview_does_not_reference_insert_mode(self):
         for f in self._previews():
             self.assertFalse({"insert_mode", "insert_mode_var"} & _names_in(f))
 
-    # T11/T12/T24: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_no_insert_mode_var_trace(self):
         self.assertNotIn("insert_mode_var.trace_add", SRC)
 

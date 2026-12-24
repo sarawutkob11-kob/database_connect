@@ -145,29 +145,33 @@
   - QA (2026-12-23): ผ่าน unittest 2790 (OK, skipped=2, expected failures=39), Robot 53/46 ผ่าน/0 fail/7 skip (รันแรกมี T21_4-6 ล้มแบบสุ่มจาก layout แป้นพิมพ์/clipboard ขึ้นกับสภาพเครื่อง รันซ้ำผ่าน), black ผ่าน; แก้ test CtrlAlt ใน test_r26_ctrl_key_characterization.py ให้ใช้ keysym ไม่ใช่ตัวอักษรละติน
 
 ### กลุ่ม U — เปลี่ยนสิ่งที่ผู้ใช้เห็น (อนุมัติแล้ว Q1–Q3, Q10)
-- [ ] T24: ลบ trace `insert_mode` ใน `update_preview` (U4)
+- [x] T24: ลบ trace `insert_mode` ใน `update_preview` (U4) — QA ผ่าน: diff เหลือแค่ลบ trace+insert_mode ที่ไม่ใช้, suite 2790 OK, black ผ่าน
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_t11_t12_t24_prewritten.py` (T24: 4 ผ่าน + 2 expectedFailure)
   - ไฟล์: `database_connect_gui.py` (~7025, ~7111), `tests/test_r26_u4_preview.py`
   - Test: AST ของ `update_preview` ไม่อ้าง `insert_mode`/`insert_mode_var`; ไม่มี `insert_mode_var.trace_add` ใน dialog; `insert_and_save_mapping` ยังใช้ `insert_mode_var.get()`
   - AC: AC-48 · opus: ไม่
-- [ ] T25: ลบ `reset_single_parameter` + ย้าย test ไปเส้นทางจริง (U5)
+- [x] T25: ลบ `reset_single_parameter` + ย้าย test ไปเส้นทางจริง (U5)
+  - QA 2026-12-23: ลบเมธอดแล้ว ไม่มีผู้เรียกเหลือ, unittest ทั้งชุด Ran 2790 OK (skipped=5, expected failures=37)
   - ✅ สายข้างย้าย test แล้ว (2026-12-22): ทุก test ที่เคยเรียก `reset_single_parameter` ไปทดสอบผ่าน `reset_selected` ของ Reset dialog จริง (`test_r2_reset_parameter_qa.py`, `test_r2_reset_parameter.py` helper `_dialog_reset_column`, `test_r2_auto_where.py`) 125 test ผ่าน; grep ใน tests/ = 0 → T25 เหลือแค่ลบเมธอด + ตรวจ
   - ไฟล์: `database_connect_gui.py`, `tests/test_r2_auto_where.py`, `tests/test_r2_reset_parameter.py`, `tests/test_r2_reset_parameter_qa.py`
   - Test: expected เดิมทุกตัวคงไว้ แต่เรียกผ่าน helper ใน test (`_reset_parameter_value` + `_render_sql_template`); ค้น source/test ไม่พบ `reset_single_parameter`
   - AC: AC-49 · opus: ไม่
-- [ ] T26: label IN/NOT IN ต่างกัน + ข้ามการผูก Excel เก่าที่ render ไม่ได้ (U3)
+- [x] T26: label IN/NOT IN ต่างกัน + ข้ามการผูก Excel เก่าที่ render ไม่ได้ (U3)
   - ⚠ (review ล่วงหน้า 🟡) `tests/test_r2_reset_parameter.py` `_dialog_reset_column` (~665, ใช้ใน `test_r2_auto_where.py` ด้วย) exec ฟังก์ชันย่อยของ `show_reset_parameter_dialog` ด้วยรายการตัวแปรที่เขียนตายตัว — ถ้าเพิ่มตัวแปร/ชื่อใหม่ (เช่น `LABEL_IN`, `_drop_unrenderable_in_bindings`) ต้องเพิ่มในรายการนี้ด้วย ไม่งั้น ~125 test ล้มด้วย NameError (ใช้กับ T21 ด้วยถ้าแตะฟังก์ชันเหล่านี้)
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_u3_in_labels.py` 4 ผ่าน + 7 expectedFailure; สมมติ (ปรับที่ค่าคงที่ต้นไฟล์ได้): label `IN {col}`/`NOT IN {col}`, ข้อความเตือนมี "ข้ามการผูก Excel เดิม" + `'IN acc'` 1 บรรทัดต่อ key, `_drop_unrenderable_in_bindings(template, values) -> (kept, skipped_keys)`, `_excel_state_for_editing`; ยังไม่ยืนยันว่า expectedFailure ล้มที่ assertion (ไม่ใช่ setup) — developer ต้องเช็กตอนลบ decorator
   - ไฟล์: `database_connect_gui.py` (`column_label` ใน `show_reset_parameter_dialog`, `_drop_unrenderable_in_bindings`, `_excel_state_for_editing`, 3 จุดเรียก), `tests/test_r26_u3_in_labels.py`
   - Test: template มีทั้ง `acc IN` และ `acc NOT IN` → label `IN acc` ≠ `NOT IN acc` (ดึง `column_label` ด้วย AST/exec หรือแยกเป็นฟังก์ชันที่ test ได้); job เก่า `{"IN acc": ...}` + template มีแต่ `acc NOT IN (...)` → โหลดไม่ raise, binding ถูกตัด, `_log_line` ได้ข้อความเตือน 1 บรรทัด, editor ได้ query เดิม; binding ที่ render ได้ไม่ถูกตัด; test_r25_t5_qa_extra ผ่าน
   - AC: AC-45, AC-46 · opus: ไม่
   - หมายเหตุ Robot (07_round26.robot): R26_T26_1/2/4 pending (Edit Job + Edit Script), R26_T26_3/5 ต้องคงผ่าน; บรรทัดเตือน "ข้ามการผูก Excel เดิม" ต้องเขียนลง Execution Logs ตอน**เปิด** dialog (ตอนเรียก `_excel_state_for_editing`) ไม่ใช่ตอน Save และห้าม raise; หลังผ่านให้ลบ tag `round26-pending`/`pending-T26`
-- [ ] T27: `save_table_mappings` คืน bool + ซ่อน "📌 Mapping saved" เมื่อไม่สำเร็จ (U2)
+  - QA: ผ่าน — unittest 2790 OK (skip 5, xfail 29), test_r26_u3_in_labels 16 ผ่าน (เพิ่ม 4: stale NOT IN, ไม่มี results_text, เขียนลง results_text, _apply_job_excel_state); หมายเหตุ: `_apply_job_excel_state` ไม่มีผู้เรียกในโค้ดแอป (เรียกจาก test_r2_reset_parameter_qa เท่านั้น)
+- [x] T27: `save_table_mappings` คืน bool + ซ่อน "📌 Mapping saved" เมื่อไม่สำเร็จ (U2)
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_u2_mapping_saved.py` 5 ผ่าน + 6 expectedFailure (`save_table_mappings` คืน bool; save ล้มไม่มี "Mapping saved" แต่ยังมี "✅ Inserted")
   - ไฟล์: `database_connect_gui.py`, `tests/test_r26_u2_mapping_saved.py`
   - Test: unreadable-block → False ไม่เขียนไฟล์; `write_json_atomic` raise → False; สำเร็จ (temp dir) → True; `insert_and_save_mapping` (stub widgets) ข้อความ success มี/ไม่มี "📌 Mapping saved" ตามผล
   - AC: AC-44 · opus: ไม่
-- [ ] T28: `print` บน main thread/ระดับโมดูล → Execution Logs (U1a)
+  - ✅ QA: unittest ทั้งชุด 2794 OK (skipped=5, expected failures=24); test_r26_u2 10 ผ่าน; ข้อความสำเร็จเดิมไม่เปลี่ยน
+- [x] T28: `print` บน main thread/ระดับโมดูล → Execution Logs (U1a)
+  - QA T28: ผ่าน — unittest 2800 tests OK (skipped=5, expected failures=15 ทั้งหมด T29/T30/T31); diff review ไม่พบรหัสผ่าน/full path/SQL ใน logs, ทุกจุด `_log_line` เป็น main thread
   - ✅ test ล่วงหน้าความปลอดภัย (สายข้าง): `tests/test_r26_u1_redaction.py` (45: 27 ผ่าน, 16 xfail `# T28:`/`# T29:`, 2 skip = ช่องโหว่ที่รู้แล้ว) — สมมติฐาน: มี `log_note(line)` ระดับโมดูล ใช้ `_suppressed_log_sink`, fallback → logging เมื่อ sink raise TclError, จาก worker ไม่เรียก sink; ข้อความ error ไฟล์ log มีแค่ basename
   - 🟠 พบ: `on_query_error_enhanced` (~7908) print `Error in error handler: {e}` ไม่ผ่าน `redact_secrets` + `traceback.print_exc()` → URL/รหัสผ่านออก console ดิบ ต้องแก้ใน T28 (redact + traceback → logging)
   - ⚠ test เดิมที่จะแดงหลัง T28/T29 ต้องแก้ตาม design U1: `test_r13_tables_and_patterns.py::WorkerLogErrorTests` (`assert_logged`), `test_r14_run_redaction.py` (`test_ac2_debug_prints_masked`, `test_ac3_*`, `StopCancelErrorTests`), `_print` ใน `test_r11`/`_TablesBase`
@@ -177,7 +181,8 @@
   - แผนล่วงหน้า (refactorer, อ่านอย่างเดียว): `C:\Users\sarawut.s\AppData\Local\Temp\claude\s\401249158201\scratchpad\t28_t29_map.md` — 63 call (print 62 + `traceback.print_exc` 1; ไฟล์หลัก 62, `handoff_gui` 1); T28 34 จุด, T29 29 จุด
   - หัวหน้าตัดสิน (เรื่องเทคนิค): จุดที่รันบน main แต่อยู่ใน T29 (stop/cancel, busy check, run lock refresh) ใช้ `_log_line`; poll ทุก 300 ms และ auto-sync timer ลง logging อย่างเดียว (กันท่วม Execution Logs); `log_note` ใช้ระดับ WARNING; `_write_run_log`/`_init_run_log` ลง logging อย่างเดียว (กัน deadlock `_log_lock`); worker เรียก `_log_on_main_thread` ตรงๆ และใช้ `credentials[1]` ห้าม `.get()`; ตรวจว่า `preserve_unreadable_file` ถูกเรียกจาก worker ไหม
   - ผู้ใช้ตัดสิน (2026-12-23): (ก) ข้อความที่ย้ายไป Execution Logs/run log แสดงแค่ basename ไม่ใช่ path เต็ม (ข) ยอมให้บรรทัด `[Excel Parameter Debug]` (เฉพาะ debug_mode, ไม่มีค่าข้อมูล) ลง Execution Logs และ run log
-- [ ] T29: `print` ใน worker thread → Execution Logs / ลบ debug print + AST no-print (U1b)
+- [x] T29: `print` ใน worker thread → Execution Logs / ลบ debug print + AST no-print (U1b)
+  - QA T29: ผ่าน — unittest 2800 OK (skipped=5, expected failures=7 เหลือ T30/T31) + test เพิ่ม `tests/test_r26_t29_worker_tables.py` 3 ตัวผ่าน; design U1 ให้ลบ debug block จริง, Tables progress -> `_log_on_main_thread` ตรง design; worker ไม่แตะ widget, รหัสผ่านจาก `credentials[1]`, traceback -> logging
   - ✅ test ล่วงหน้า: `tests/test_r26_u1_redaction.py` (`QueryDebugBlockTests` 4 xfail, `ListTablesRedactionTests` 2 xfail) — test เรียก `_execute_query_background(sql, dialog, engine=, debug_mode=, password=)` ตาม signature ปัจจุบัน; ข้อความ "ERROR getting database list" ต้องคงไว้
   - ✅ test ล่วงหน้า (สายข้าง): `tests/test_r26_u1_logs.py` มีเฉพาะ AST no-print (expectedFailure "T29: ...") ตอนนี้ 62 จุด (main 61, `handoff_gui.py` 1); test worker/`root.after`/redaction ยังต้องเขียนเพิ่มใน T28/T29 ในไฟล์เดียวกัน
   - ไฟล์: `database_connect_gui.py` (`_execute_query_background`, `fetch_tables_in_background`, run log, stop/cancel, busy check, run lock refresh), test capture print ที่เกี่ยว (test_r11/13/14/15, test_run_engine*, test_run_lock, test_running_banner, test_bugfix_h1/m3, test_review_suggestions_w), `tests/test_r26_u1_logs.py`
@@ -186,7 +191,7 @@
   - AC: AC-43 · **opus: ใช้** (worker thread → main loop)
 
 ### นอก spec เดิม — ผู้ใช้อนุมัติเพิ่ม 2026-12-22
-- [ ] T30: `insert_and_save_mapping` ใช้ค่าเป็น regex replacement ตรงๆ (`pattern.sub(new_expr, ...)`, `rf"\1 = {value}"`)
+- [x] T30: `insert_and_save_mapping` ใช้ค่าเป็น regex replacement ตรงๆ (`pattern.sub(new_expr, ...)`, `rf"\1 = {value}"`)
   - ปัญหา: ค่าที่มี `\` (MySQL escape `\\`), `\1`, `\g<...>` ถูกตีความเป็น backreference → SQL ผิด หรือ `re.error`
   - ทำอะไร: ใช้ฟังก์ชันเป็น replacement (`lambda m: ...`) หรือ escape ค่า; ผลลัพธ์สำหรับค่าที่ไม่มี `\` ต้องเท่าเดิมทุกตัวอักษร
   - Test (เขียนให้ fail ก่อนแก้): ค่า `a\\b`, `\1`, `\g<0>`, ค่าปกติ (ผลเดิม) ทั้ง MySQL / Oracle / PostgreSQL / SQL Server
@@ -194,13 +199,44 @@
   - สาเหตุราก: closure `insert_and_save_mapping` ใน `show_enhanced_table_data_selection_dialog`: `pattern_with_cond.sub(new_expr, ...)` และ `pattern_bare.sub(rf"\1 = {value}" / rf"\1 in (...)", ...)`
   - วิธีแก้: `pattern_with_cond.sub(lambda m: new_expr, current_sql, count=1)` และ `pattern_bare.sub(lambda m: m.group(1) + suffix, current_sql, count=1)` (`suffix` = `f" = {...}"` / `f" in (...)"`); จุด `re.sub` อื่นในไฟล์ตรวจแล้วปลอดภัย
   - opus: ไม่
+  - QA T30: ผ่าน — unittest 2803 OK (skipped=5, expected failures=2 เหลือ T31) + เพิ่ม 4 test (`MappingAllShapesLiteral`) ครบ 3 รูปแบบ x 4 DB x ค่า `a\b`/`\1`/`\g<0>`/`C:\dir`/UNC; diff ถูกต้อง (group(1), count=1, flags เดิม); `re.subn` ~12546 ใช้ lambda ปลอดภัย
 
-- [ ] T31: copy `values` ก่อนส่งให้ Excel tool (แยกจาก T22 ตามที่ผู้ใช้ตัดสิน)
+- [x] T31: copy `values` ก่อนส่งให้ Excel tool (แยกจาก T22 ตามที่ผู้ใช้ตัดสิน)
   - ไฟล์: `database_connect_gui.py` (`_excel_tool_target`), test ใหม่
   - ทำอะไร: ส่ง `dict(values)` ให้ tool แทน dict ของ dialog เพื่อไม่ให้ค่าที่ tool แก้ครึ่งทางแล้ว raise รั่วเข้า state ของ dialog; กรณีสำเร็จผลเท่าเดิม
   - Test: tool แก้ in-place แล้ว raise → state ของ dialog ไม่เปลี่ยน; กรณีปกติ write-back เท่าเดิม
   - ทำหลัง T22 · opus: ไม่
   - ✅ test ล่วงหน้า: `tests/test_r26_t31_values_copy.py` (8 test: ผ่าน 6, xfail 2 ล้มที่ assertion จริง) ขับผ่านปุ่มจริงของ Edit Job/Edit Group Script; import helper จาก `test_r26_c4_excel_tool_target_characterization` (ถ้า T22 เปลี่ยนชื่อ helper ต้องแก้ import); write-back ตอนสำเร็จต้องเท่าเดิม; หลังแก้ถอด `@unittest.expectedFailure`
+  - QA T31: ผ่าน — unittest 2810 OK (skipped=5, expected failures=0); `dict(state["values"])` ถูกต้อง write-back เดิม; แก้ test_r26_c4 บรรทัด 98 เป็น assertEqual+assertIsNot และเพิ่ม 3 test (in-place แล้ว raise, in-place update สำเร็จ, key อื่นของ state ไม่เปลี่ยน)
+
+- [x] T32: `_file_error_text` ต้องไม่ปล่อย path เต็ม (ผล security-auditor 🟡1; ผู้ใช้อนุมัติ 2026-12-23 "ทำ")
+  - developer: เพิ่ม `_PATH_IN_TEXT_RE` + `_strip_paths` ใช้กับ branch ที่ไม่มี filename; test ใหม่ tests/test_r26_t32_file_error_path.py (รอ qa-tester)
+  - ปัญหา: OSError ที่ไม่มี `filename`/`strerror` หรือ error ชนิดอื่นที่ข้อความมี path ตกไป `redact_secrets(str(e))` แล้ว path เต็มหลุดลง Execution Logs/run log
+  - แก้: ใน branch นั้นแทนข้อความที่หน้าตาเป็น path (Windows `X:\...`, UNC `\\server\...`, POSIX `/...`) ด้วย basename; ไม่เปลี่ยนผลของ OSError ปกติที่มี filename
+  - test: OSError("C:\\Users\\bob\\OneDrive\\x.json broke") → ไม่มี "C:\\Users"; UNC; ValueError ที่มี path; ข้อความไม่มี path → เท่าเดิม
+  - developer (รอบแก้): ตัดบรรทัด `reason = ...` เป็นหลายบรรทัด (≤95) ไม่เปลี่ยน logic รอ qa-tester ซ้ำ
+  - QA T32: ไม่ผ่าน (คง [~]) — พฤติกรรมถูกต้อง (เพิ่ม 8 test ใน test_r26_t32 รวม 18 ผ่านหมด) แต่บรรทัด 177 ของ database_connect_gui.py (`reason = error.strerror or _strip_paths(...) or type(error).__name__`) ยาว 99 > 95 ทำให้ test_r13 `test_ac9_redact_lines_short_and_module_import` และ test_r14 `test_redact_lines_at_most_95` fail; ต้องตัดบรรทัดให้ ≤95
+  - QA T32 รอบ 2: ผ่าน — unittest 2828 OK (skipped=5); `import database_connect_gui` ไม่ error; ตัดบรรทัดแล้ว logic เท่าเดิม test_r13/test_r14 ผ่าน; ข้อสังเกตเล็กน้อย (path ลงท้าย `\`, `~/`, relative path) ผู้ใช้ตัดสินปล่อยไว้ 2026-12-23
+- [x] T33: run log ของ Tables เก็บแค่ชนิด + รหัส error (ผล security-auditor 🟡2; ผู้ใช้อนุมัติ 2026-12-23 "ทำ")
+  - `fetch_tables_in_background` → `log_error`: บรรทัดที่ไป `_log_on_main_thread` (Execution Logs + run log) ใช้ `_error_log_summary(e, credentials[1])` แบบเดียวกับ Run Script (~10465) แทนข้อความเต็ม; ข้อความเต็มที่ redact แล้ว + traceback ไป `logging` อย่างเดียว
+  - บรรทัด progress (ชื่อ database/schema, จำนวน) คงเดิม
+  - ปรับ test ของ T29 (test_r26_t29_worker_tables, test_r11, test_r13) ให้ตรวจ summary ใน results_text และข้อความเต็มใน logging โดยไม่ลดการตรวจ no-leak
+  - developer: log_error(prefix, exc) ใช้ _error_log_summary; ปรับ test r11/r13/t29 + เพิ่ม test_r26_t33_tables_error_summary.py (รอ qa-tester)
+  - QA T33: ผ่าน — unittest 2833 OK (skipped=5), import ไม่ error; เพิ่ม 2 test (ORA code + path + รหัสผ่านพิเศษ, sqlstate) ใน test_r26_t33 รวม 5 ผ่าน; ไม่มี Robot case ที่ assert ข้อความ error ของ Tables
+
+### จาก review Round 26 — ผู้ใช้อนุมัติ 2026-12-24 "ทำเลย" (🟡1, 🟡2 ใน docs/review.md)
+- [x] T34: `_PATH_IN_TEXT_RE` รับ path รูป repr (ตัวคั่น `\\` คู่) เช่น `shutil.SameFileError`, `shutil.Error`, `KeyError(path)`
+  - ไฟล์: `database_connect_gui.py` (`_PATH_IN_TEXT_RE`/`_strip_paths`), `tests/test_r26_t32_file_error_path.py`
+  - test: repr ของ path Windows/UNC (`'C:\\\\Users\\\\bob\\\\x.json'`) → เหลือ basename; test T32 เดิมผ่านเท่าเดิม; ข้อความไม่มี path ไม่เปลี่ยน
+  - developer: ตัวคั่น `\\+` แทน `\` เดี่ยว (drive + UNC), split basename ด้วย `[\\/]+`; เพิ่ม 4 test ใน test_r26_t32 (รอ qa-tester)
+  - QA T34: ผ่าน — unittest 2841 OK (skipped=5), import ไม่ error; เพิ่ม 4 test ขอบ (KeyError tuple 2 path, shutil.Error list, `\\d+`/`a\\nb` ไม่ถูกตัด, path ตามด้วย `'`/`,`) ใน test_r26_t32 รวม 26 ผ่าน
+- [x] T35: ข้อความที่เกิดตอนเปิดโปรแกรมก่อนสร้าง `results_text` (`load_profiles`, `load_jobs`, `load_table_mappings` ~3007–3045) ต้องขึ้น Execution Logs [USER-VISIBLE อนุมัติแล้ว]
+  - แนวทาง: `_log_line` ตอนที่ยังไม่มี `results_text` → เก็บลง buffer (ยังส่ง logging เหมือนเดิม) แล้ว flush ลง Execution Logs ตามลำดับทันทีหลังสร้าง `results_text`; main thread เท่านั้น
+  - test: ข้อความ "Cannot write migrated jobs back" ที่เกิดตอน init ปรากฏใน results_text หลังสร้างเสร็จ ลำดับคงเดิม ไม่ซ้ำ; ไม่มีข้อความ → ไม่มีอะไรเพิ่ม; no-leak เท่าเดิม
+  - developer: `_log_line` เก็บลง `_startup_log_buffer` ถ้ายังไม่มี `results_text`; `_flush_startup_logs()` เรียกหลัง `_install_run_log_hook()` ใน `__init__`; test `tests/test_r26_t35_startup_logs.py` (รอ qa-tester)
+  - developer รอบ 1 แก้: `_flush_startup_logs` ไม่ assign attribute แล้ว (copy list จาก `__dict__` + `.clear()` ในที่เดิม) รอ qa-tester
+  - QA T35 (รอบก่อน): [!] unittest 2848 test, fail 1: test_r26_t23_attr_defaults::test_scan_finds_only_known_names_plus_new_ones_never_fewer_than_group_c (พบ `_startup_log_buffer` ถูก assign นอก __init__/_init_runtime_state ที่ `_flush_startup_logs` บรรทัด `self._startup_log_buffer = []`). อื่นๆ ผ่าน 7 test T35 ผ่าน
+  - QA T35 รอบ 2: ผ่าน unittest 2848 test OK (skipped=5), import ok; _flush_startup_logs ไม่ assign buffer ใหม่ (copy + clear, FIFO, flush ซ้ำไม่เพิ่ม), ไม่แก้ allowlist T23
 
 ### Checklist AC → Task
 AC-1,2 T1 · AC-3,4 T9 · AC-5,6 T10 · AC-7 T11 · AC-8,9 T12 · AC-10 T13 · AC-11 T2 · AC-12 T4 · AC-13 T3 · AC-14 T4 · AC-15,16 T5 · AC-17 T6 · AC-18,19 T7 · AC-20 T8 · AC-21 T18 · AC-22 T16,T18 · AC-23 T16,T17,T19 · AC-24 T17 · AC-25 T19 (+build) · AC-26 T20,T21 · AC-27 T20,T21 · AC-28–30 T22 · AC-31,32 T23 · AC-33–39 Round 27 · AC-40–42 T14,T15 · AC-43 T28,T29 · AC-44 T27 · AC-45,46 T26 · AC-47 ไม่ใช้ (Q1) · AC-48 T24 · AC-49 T25 · AC-50,51 T13 (+design.md)

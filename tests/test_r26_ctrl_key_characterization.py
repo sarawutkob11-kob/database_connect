@@ -568,6 +568,46 @@ class ThaiLayoutBindingTests(unittest.TestCase):
 # T21: Ctrl+Alt / AltGr must not trigger a shortcut.
 # The app handler ignores any event whose state has the Alt bit.
 # ---------------------------------------------------------------------------
+def _activate_layout(lang_id):
+    """Make ``lang_id`` the calling thread's keyboard layout (Windows only).
+
+    Tk derives the keysym from the keycode with the thread's ACTIVE layout; the ``keysym=``
+    argument of event_generate has no effect. Returns the previous HKL, or 0 when nothing was
+    changed (off-Windows, already active, or the layout could not be loaded).
+    """
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.GetKeyboardLayout.restype = ctypes.c_void_p
+        user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
+        user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.ActivateKeyboardLayout.restype = ctypes.c_void_p
+        previous = user32.GetKeyboardLayout(0) or 0
+        if previous & 0xFFFF == lang_id:
+            return 0
+        target = user32.LoadKeyboardLayoutW(f"{lang_id:08X}", 1)
+        if not target:
+            return 0
+        user32.ActivateKeyboardLayout(target, 0)
+        return previous
+    except (AttributeError, OSError):
+        return 0
+
+
+def _restore_layout(hkl):
+    """Re-activate the HKL returned by ``_activate_layout`` (no-op for 0)."""
+    if not hkl or sys.platform != "win32":
+        return
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.ActivateKeyboardLayout(hkl, 0)
+
+
 def dispatch_alt(widget, keycode):
     """Ctrl+Alt press whose keysym is NOT the Latin letter.
 
@@ -576,11 +616,15 @@ def dispatch_alt(widget, keycode):
     or a non-letter fallback keeps the check layout-independent (same as the Robot keyword).
     """
     last = None
-    for keysym in ("Thai_oang", "exclam", "plus", "1"):
-        try:
-            return dispatch(widget, keycode, keysym=keysym, state=ALT_STATE | 0x4)
-        except unittest.SkipTest as exc:
-            last = exc
+    previous = _activate_layout(0x041E)
+    try:
+        for keysym in ("Thai_oang", "exclam", "plus", "1"):
+            try:
+                return dispatch(widget, keycode, keysym=keysym, state=ALT_STATE | 0x4)
+            except unittest.SkipTest as exc:
+                last = exc
+    finally:
+        _restore_layout(previous)
     raise last
 
 

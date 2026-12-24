@@ -354,8 +354,6 @@ class QueryFailureRedactionTests(unittest.TestCase):
 class QueryDebugBlockTests(unittest.TestCase):
     """Item 2: no debug block that prints the SQL / engine / row counts."""
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_no_print_with_sql_in_execute_query_background(self):
         node = function_node("_execute_query_background")
         bad = []
@@ -375,24 +373,18 @@ class QueryDebugBlockTests(unittest.TestCase):
                     bad.append(sub.lineno)
         self.assertEqual(bad, [], f"print of the SQL at lines {bad}")
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_debug_run_writes_nothing_to_print(self):
         for err in ("", ERR_FULL):
             with tempfile.TemporaryDirectory() as tmp:
                 out = run_query_case(tmp, err=err, debug=True)
                 self.assertEqual(out["sinks"].prints, [])
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_debug_query_text_not_in_any_sink(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = run_query_case(tmp, err="", debug=True)
             texts = [*out["sinks"].all_text(), *out["inserted"], out["run_log"]]
             self.assertEqual([t for t in texts if SQL_MARKERS[0] in t], [])
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_debug_row_count_and_engine_lines_gone(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = run_query_case(tmp, err="", debug=True)
@@ -426,8 +418,6 @@ class EnhancedHandlerFailureTests(unittest.TestCase):
             self.assertNotIn("Traceback (most recent call last)", out["run_log"])
             self.assertNotIn('File "', out["run_log"])
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_no_unmasked_error_or_traceback_on_console(self):
         """`Error in error handler: {e}` and traceback.print_exc() write the
         unmasked exception text (URL + password) to the console (print / stderr)."""
@@ -445,8 +435,6 @@ class EnhancedHandlerFailureTests(unittest.TestCase):
                 [],
             )
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_handler_failure_not_printed(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = self._run(tmp)
@@ -457,8 +445,6 @@ class EnhancedHandlerFailureTests(unittest.TestCase):
         node = function_node("on_query_error_enhanced")
         self.assertIn("insert", call_names(node))  # sanity: the right function
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_handler_has_no_print_exc(self):
         node = function_node("on_query_error_enhanced")
         self.assertNotIn("print_exc", call_names(node))
@@ -522,16 +508,12 @@ class RunLogErrorTests(unittest.TestCase):
                 stub._init_run_log()  # must not raise
             self.assertFalse(hasattr(stub, "results_text"))
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_write_error_goes_to_logging_not_print(self):
         with tempfile.TemporaryDirectory() as tmp:
             _stub, sinks = self._write_fail(tmp)
             self.assertEqual(sinks.prints, [], "print used")
             self.assertTrue(sinks.logs, "nothing sent to logging")
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_init_error_goes_to_logging_not_print(self):
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "logs"), "w", encoding="utf-8") as handle:
@@ -543,8 +525,6 @@ class RunLogErrorTests(unittest.TestCase):
             self.assertEqual(sinks.prints, [], "print used")
             self.assertTrue(sinks.logs, "nothing sent to logging")
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_write_error_names_basename_not_full_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             stub, sinks = self._write_fail(tmp)
@@ -553,8 +533,6 @@ class RunLogErrorTests(unittest.TestCase):
             self.assertIn(os.path.basename(stub._bad_path), text)
             self.assertNotIn(tmp, text, "full path in the message")
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_init_error_names_basename_not_full_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "logs"), "w", encoding="utf-8") as handle:
@@ -640,15 +618,11 @@ class ListTablesRedactionTests(unittest.TestCase):
             for text in ("".join(out["inserted"]), out["run_log"]):
                 self.assertNotIn("Traceback (most recent call last)", text)
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_no_print_in_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = self._run(tmp, ERR_FULL)
             self.assertEqual(out["sinks"].prints, [])
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_error_line_reaches_execution_logs_masked_via_main_thread(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = self._run(tmp, ERR_FULL)
@@ -672,8 +646,6 @@ class FallbackToLoggingTests(unittest.TestCase):
         with Sinks().capture():
             stub._handoff_log("a line")
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_handoff_log_fallback_uses_logging_not_print(self):
         stub = GUI.__new__(GUI)
         sinks = Sinks()
@@ -682,8 +654,6 @@ class FallbackToLoggingTests(unittest.TestCase):
         self.assertEqual(sinks.prints, [], "print fallback")
         self.assertTrue(any("fallback line 4711" in t for t in sinks.logs))
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_log_note_exists_and_falls_back_to_logging(self):
         self.assertTrue(hasattr(app, "log_note"), "app.log_note not added yet")
         sinks = Sinks()
@@ -693,8 +663,6 @@ class FallbackToLoggingTests(unittest.TestCase):
         self.assertTrue(any("note line 4712" in t for t in sinks.logs))
         self.assertEqual(sinks.prints, [])
 
-    # T28: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_log_note_from_worker_thread_never_calls_sink(self):
         self.assertTrue(hasattr(app, "log_note"), "app.log_note not added yet")
         sink = mock.Mock()

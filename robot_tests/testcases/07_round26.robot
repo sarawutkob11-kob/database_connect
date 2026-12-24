@@ -125,8 +125,6 @@ R26_T21_10 กล่องค้นหาปกติ: C/X ตอนมี selec
 
 # ============================== T26: IN / NOT IN ==============================
 R26_T26_1 Reset dialog: acc IN กับ acc NOT IN ต้องมีป้ายต่างกัน
-    [Tags]    round26-pending    pending-T26
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     ตั้งสถานะ Excel parameter แบบ IN-list    ${ACC_BOTH}
     ...    IN ACCOUNT_NO    '1', '2'
     ...    NOT IN ACCOUNT_NO    '9'
@@ -134,8 +132,6 @@ R26_T26_1 Reset dialog: acc IN กับ acc NOT IN ต้องมีป้า�
     ป้ายคอลัมน์ใน Reset Parameter ต้องเป็น    IN ACCOUNT_NO    NOT IN ACCOUNT_NO
 
 R26_T26_2 Edit Job: job เก่าผูก IN x แต่ template มีแค่ NOT IN ต้องข้ามการผูกและแจ้งใน Execution Logs
-    [Tags]    round26-pending    pending-T26
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     เพิ่ม Job เก่าที่ผูก Excel ไว้ในหน่วยความจำ    JOB_OLD_IN    ${ACC_NOT_ONLY}    ${ACC_NOT_ONLY}
     ...    IN ACCOUNT_NO    IN_COLUMN    '1'
     เปิดหน้าต่าง Edit Job ของ    JOB_OLD_IN
@@ -150,8 +146,6 @@ R26_T26_3 Edit Job: job ที่ผูก IN x และ template ยังม�
     Log ต้องไม่มีข้อความ    ${SKIP_TEXT}
 
 R26_T26_4 Edit Script: script เก่าผูก IN x แต่ template มีแค่ NOT IN ต้องข้ามการผูกและแจ้งใน Execution Logs
-    [Tags]    round26-pending    pending-T26
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
     เปิดหน้าต่าง Script Groups
     สร้างกลุ่ม    G_OLD
     เพิ่ม Script เก่าที่ผูก Excel ไว้ในกลุ่มในหน่วยความจำ    G_OLD    S_OLD_IN    ${ACC_NOT_ONLY}    ${ACC_NOT_ONLY}
@@ -171,8 +165,7 @@ R26_T26_5 Edit Script: script ที่ผูก IN x และ template ยั�
 
 # ============================== T27: Mapping saved ==============================
 R26_T27_1 save mapping ถูกปฏิเสธ (table_mappings อ่านไม่ได้) ข้อความสำเร็จต้องไม่มี Mapping saved
-    [Tags]    round26-pending    pending-T27
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
+    [Tags]    mapping
     ทำให้ไฟล์ table_mappings อ่านไม่ได้แล้วโหลดใหม่
     กด Insert & Save Mapping ใน Table Data    TBL    COL    variable    x
     ข้อความ Success ล่าสุดต้องมี    ✅ Inserted 1 column(s)!    {TABLE_TBL_COL}
@@ -187,8 +180,7 @@ R26_T27_2 save mapping สำเร็จ ข้อความต้องม�
 
 # ============================== T30: backslash in Table Data ==============================
 R26_T30_1 Table Data แทนเงื่อนไขเดิมด้วยค่าที่มี backslash-1 ต้องได้ค่าตรงตัว
-    [Tags]    round26-pending    pending-T30
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
+    [Tags]    mapping
     ${value}=    Evaluate    r"\\1"
     ${expected}=    Evaluate    r"SELECT * FROM T WHERE col = '\\1'"
     พิมพ์ SQL    SELECT * FROM T WHERE col = 'old'
@@ -196,8 +188,7 @@ R26_T30_1 Table Data แทนเงื่อนไขเดิมด้วย�
     SQL ในช่อง Editor ต้องเป็น    ${expected}
 
 R26_T30_2 Table Data แทนเงื่อนไขเดิมด้วยค่าที่มี backslash เช่น path ต้องไม่ error และได้ค่าตรงตัว
-    [Tags]    round26-pending    pending-T30
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
+    [Tags]    mapping
     ${value}=    Evaluate    r"C:\\dir"
     ${expected}=    Evaluate    r"SELECT * FROM T WHERE col = 'C:\\dir'"
     พิมพ์ SQL    SELECT * FROM T WHERE col = 'old'
@@ -205,8 +196,7 @@ R26_T30_2 Table Data แทนเงื่อนไขเดิมด้วย�
     SQL ในช่อง Editor ต้องเป็น    ${expected}
 
 R26_T30_3 Table Data ต่อท้ายชื่อคอลัมน์เปล่าด้วยค่าที่มี backslash-1 ต้องได้ค่าตรงตัว (แบบ bare column)
-    [Tags]    round26-pending    pending-T30
-    [Setup]    เปิดโปรแกรมเฉพาะเมื่อสั่งรันเคสที่รอ task
+    [Tags]    mapping
     ${value}=    Evaluate    r"a\\1"
     ${expected}=    Evaluate    r"SELECT * FROM T WHERE col = 'a\\1'"
     พิมพ์ SQL    SELECT * FROM T WHERE col

@@ -54,8 +54,6 @@ class NoPrintAst(unittest.TestCase):
         if (ROOT / "handoff_gui.py").is_file():
             self.assertIn("handoff_gui.py", names)
 
-    # T29: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_no_print_in_app_files(self):
         v: List[str] = []
         for path in target_files():

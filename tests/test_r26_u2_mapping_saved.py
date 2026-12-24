@@ -51,11 +51,8 @@ class SaveTableMappingsTests(unittest.TestCase):
                 self.assertEqual(json.load(f), {"T": ["A", "B"]})
 
     def test_success_returns_true(self):
-        # T26/T27: remove expectedFailure after fix
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIs(run_save(make_saver(tmp)), True)
-
-    test_success_returns_true = unittest.expectedFailure(test_success_returns_true)
 
     def test_unreadable_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,21 +65,13 @@ class SaveTableMappingsTests(unittest.TestCase):
             self.assertEqual(os.listdir(tmp), ["table_mappings.json"])
 
     def test_unreadable_returns_false(self):
-        # T26/T27: remove expectedFailure after fix
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIs(run_save(make_saver(tmp, unreadable=True)), False)
 
-    test_unreadable_returns_false = unittest.expectedFailure(test_unreadable_returns_false)
-
     def test_write_failure_returns_false_without_raising(self):
-        # T26/T27: remove expectedFailure after fix
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(app, "write_json_atomic", side_effect=OSError("locked")):
                 self.assertIs(run_save(make_saver(tmp)), False)
-
-    test_write_failure_returns_false_without_raising = unittest.expectedFailure(
-        test_write_failure_returns_false_without_raising
-    )
 
     def test_write_failure_does_not_raise(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,19 +141,13 @@ class InsertAndSaveMappingTests(unittest.TestCase):
         self.assertEqual(stub.saved_table_mappings, {"TBL": ["COL"]})
 
     def test_failed_save_hides_saved_line_but_keeps_rest(self):
-        # T26/T27: remove expectedFailure after fix
         msg, stub = run_insert(save_result=False)
         self.assertNotIn("Mapping saved", msg)
         self.assertIn("✅ Inserted 1 column(s)!", msg)
         self.assertIn("{TABLE_TBL_COL}", msg)
         self.assertIn("{TABLE_TBL_COL} ", stub.sql_context.text)
 
-    test_failed_save_hides_saved_line_but_keeps_rest = unittest.expectedFailure(
-        test_failed_save_hides_saved_line_but_keeps_rest
-    )
-
     def test_end_to_end_unreadable_mappings_file_no_saved_line(self):
-        # T26/T27: remove expectedFailure after fix
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "table_mappings.json")
             with open(path, "w", encoding="utf-8") as f:
@@ -175,10 +158,6 @@ class InsertAndSaveMappingTests(unittest.TestCase):
             self.assertNotIn("Mapping saved", msg)
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(f.read(), "{broken")
-
-    test_end_to_end_unreadable_mappings_file_no_saved_line = unittest.expectedFailure(
-        test_end_to_end_unreadable_mappings_file_no_saved_line
-    )
 
     def test_end_to_end_success_shows_saved_line_and_writes(self):
         with tempfile.TemporaryDirectory() as tmp:

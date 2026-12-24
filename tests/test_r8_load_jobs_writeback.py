@@ -54,8 +54,24 @@ def expected_jobs(first_profile: str) -> List[Dict[str, Any]]:
     return jobs
 
 
+class _LogPane:
+    """Stand-in for the Execution Logs widget (T28: load_jobs no longer prints).
+    Writes into whatever sys.stdout is patched to, so the tests keep reading
+    the text from `out`; a pane that fails must not break load_jobs."""
+
+    def insert(self, _index: Any, text: str) -> None:
+        try:
+            sys.stdout.write(text)
+        except Exception:
+            pass
+
+    def see(self, _index: Any) -> None:
+        pass
+
+
 def make_stub(tmp: str, profiles: Optional[dict] = None) -> Any:
     stub = GUI.__new__(GUI)
+    stub.results_text = _LogPane()
     stub.jobs_file = os.path.join(tmp, "saved_jobs.json")
     stub.saved_profiles = copy.deepcopy(PROFILES if profiles is None else profiles)
     stub._jobs_save_blocked = False
@@ -284,8 +300,8 @@ class WriteBackFailureTests(unittest.TestCase):
                 lines = [ln for ln in out.getvalue().splitlines() if ln.strip()]
                 self.assertEqual(len(lines), 1, lines)
                 self.assertIn("saved_jobs.json", lines[0])
-                self.assertIn(str(error), lines[0])
-                self.assertIn(stub.jobs_file, lines[0])
+                self.assertIn(error.strerror, lines[0])
+                self.assertNotIn(stub.jobs_file, lines[0])  # base name only, no full path
                 self.assertNotIn("Error loading jobs", out.getvalue())
 
     def test_ac7_cp874_console_cannot_encode_message(self):

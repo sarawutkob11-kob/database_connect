@@ -113,7 +113,13 @@ class SaveProfilesUtf8StdoutTests(unittest.TestCase):
             result = stub.save_profiles()
         self.assertIs(result, False)
         expected = "❌ Cannot save profile!\n\nError: locked\n\nPath: unused_profiles.json"
-        self.assertIn(expected, stdout.getvalue())
+        # T28: the dialog text is unchanged; the log line (Execution Logs, base name only)
+        # replaces the console print
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(
+            stub.results_text.inserted,
+            ["❌ Cannot save profile! Error: locked File: unused_profiles.json\n"],
+        )
         messagebox.showerror.assert_called_once_with("Save Error", expected)
 
     def test_success_returns_true_and_prints_nothing(self):
@@ -204,6 +210,12 @@ class OtherSaveFailurePathsTests(unittest.TestCase):
 class CallerRollbackUnderBrokenStdoutTests(unittest.TestCase):
     """R7-AC-4: callers of the real save_profiles roll back under a cp874 console."""
 
+    def drop_failure_note(self, stub):
+        """T28: save_profiles' refusal note is in Execution Logs; it is not a success line."""
+        notes = [t for t in stub.results_text.inserted if "Cannot save profile" in t]
+        self.assertEqual(len(notes), 1, stub.results_text.inserted)
+        stub.results_text.inserted.remove(notes[0])
+
     def _stub(self, folder):
         stub = make_stub()
         stub.config_file = os.path.join(folder, "db_profiles.json")
@@ -229,6 +241,7 @@ class CallerRollbackUnderBrokenStdoutTests(unittest.TestCase):
         self.assertEqual(stub.saved_profiles, before)
         stub.update_profile_list.assert_not_called()
         messagebox.showerror.assert_called_once()
+        self.drop_failure_note(stub)
         assert_no_success(self, stub, messagebox)
 
     def _run_import(self, merge_mode):
@@ -259,6 +272,7 @@ class CallerRollbackUnderBrokenStdoutTests(unittest.TestCase):
         # Only save_profiles' own "Save Error" dialog - no exception dialog from do_import
         messagebox.showerror.assert_called_once()
         self.assertEqual(messagebox.showerror.call_args[0][0], "Save Error")
+        self.drop_failure_note(stub)
         assert_no_success(self, stub, messagebox)
 
     def test_do_import_merge_rolls_back(self):

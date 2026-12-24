@@ -130,40 +130,60 @@ class MappingNormalValues(unittest.TestCase):
 
 
 class MappingSpecialValues(unittest.TestCase):
-    # T30: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_backslash_cond_branch(self):
         for db in ("Oracle", "PostgreSQL", "SQL Server"):
             self.assertEqual(run_mapping("where col = 'x'", ["a\\b"], db), "where col = 'a\\b'")
 
-    # T30: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_backslash_cond_branch_mysql(self):
         # MySQL doubles the backslash in the literal; the output must keep it as-is
         lit = app.format_sql_value("a\\b", "MySQL")
         self.assertEqual(run_mapping("where col = 'x'", ["a\\b"], "MySQL"), f"where col = {lit}")
 
-    # T30: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_group_ref_cond_branch(self):
         for db in DB_TYPES:
             lit = app.format_sql_value("\\1", db)
             self.assertEqual(run_mapping("where col = 'x'", ["\\1"], db), f"where col = {lit}")
 
-    # T30: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_g_ref_cond_branch(self):
         for db in DB_TYPES:
             lit = app.format_sql_value("\\g<0>", db)
             self.assertEqual(run_mapping("where col = 'x'", ["\\g<0>"], db), f"where col = {lit}")
 
-    # T30: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_special_bare_branch(self):
         for db in DB_TYPES:
             for v in ("a\\b", "\\1", "\\g<0>"):
                 lit = app.format_sql_value(v, db)
                 self.assertEqual(run_mapping("where col", [v], db), f"where col = {lit}")
+
+
+class MappingAllShapesLiteral(unittest.TestCase):
+    VALUES = ("a\\b", "\\1", "\\g<0>", "C:\\dir", "\\\\srv\\share")
+    SHAPES = ("where col = 'old'", "where col in ('a', 'b')", "where col")
+
+    def test_single_value_all_shapes(self):
+        for db in DB_TYPES:
+            for sql in self.SHAPES:
+                for v in self.VALUES:
+                    lit = app.format_sql_value(v, db)
+                    out = run_mapping(sql, [v], db)
+                    self.assertEqual(out, f"where col = {lit}", (db, sql, v))
+                    self.assertIn(lit, out)
+
+    def test_multi_value_all_shapes(self):
+        for db in DB_TYPES:
+            for sql in self.SHAPES:
+                lits = [app.format_sql_value(v, db) for v in self.VALUES]
+                out = run_mapping(sql, list(self.VALUES), db)
+                self.assertEqual(out, f"where col in ({', '.join(lits)})", (db, sql))
+
+    def test_mysql_doubled_backslash_stays_doubled(self):
+        out = run_mapping("where col = 'old'", ["C:\\dir"], "MySQL")
+        self.assertIn("C:\\\\dir", out)
+        self.assertNotIn("C:\\\\\\\\dir", out)
+
+    def test_text_after_condition_preserved(self):
+        out = run_mapping("where col = 'old' and x = 1", ["a\\b"], "Oracle")
+        self.assertEqual(out, "where col = 'a\\b' and x = 1")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ ui_dialog / print are patched. Nothing outside cp874 is printed to stdout.
 import ast
 import dataclasses
 import inspect as pyinspect
+import logging
 import os
 import sys
 import textwrap
@@ -579,9 +580,25 @@ class ExecuteQueryRegressionTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- list_tables
+class _LogCapture(logging.Handler):
+    """Collects the text of records sent to the app logger."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.lines: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
 class _ListTablesBase(unittest.TestCase):
     def setUp(self):
         self.prints: List[str] = []
+        # T29: the worker's traceback goes to logging, its lines to Execution Logs
+        self.logs = _LogCapture()
+        logger = logging.getLogger("database_connect_gui")
+        logger.addHandler(self.logs)
+        self.addCleanup(logger.removeHandler, self.logs)
 
     def start(self, stub):
         threads: List[_Thread] = []
@@ -619,7 +636,7 @@ class _ListTablesBase(unittest.TestCase):
             thread.run()
         for call in list(stub.root.after.call_args_list):
             if call.args and call.args[0] == 0:
-                call.args[1]()
+                call.args[1](*call.args[2:])  # T29: root.after(0, _handoff_log, line)
         stub.on_list_tables_error.assert_not_called()
         stub.on_list_tables_success.assert_called_once()
         return ce, insp
@@ -857,9 +874,14 @@ class ConnectedPasswordTests(_ListTablesBase):
         texts += [str(v) for v in dataclasses.asdict(ci).values()]
         texts += stub.results_text.inserted
         texts += self.prints
+        texts += self.logs.lines
         texts += [str(c) for c in stub._write_run_log.call_args_list]
         texts += [str(c) for c in self.messagebox.mock_calls]
-        self.assertTrue(self.prints)  # the worker did print (patched)
+        # T29: the worker's progress lines reach Execution Logs (not print)
+        self.assertEqual(self.prints, [])
+        joined = "".join(stub.results_text.inserted)
+        self.assertIn("Processing database: d1", joined)
+        self.assertIn("Processing database: d2", joined)
         for t in texts:
             self.assertNotIn(UAT_PW, t)
             self.assertNotIn("S3cr3t", t)
@@ -1015,10 +1037,19 @@ class ConnectedPasswordTests(_ListTablesBase):
         stub.get_connect_args = mock.Mock(return_value={})
         threads = self.start(stub)
         self.run_worker(stub, threads[0])
-        joined = "\n".join(self.prints)
-        self.assertIn("login failed", joined)
-        self.assertIn("RuntimeError", joined)  # the traceback is still shown
-        self.assertNotIn("S3cr3t", joined)
+        # T29: the error line -> Execution Logs, the traceback -> logging only
+        self.assertEqual(self.prints, [])
+        shown = "".join(stub.results_text.inserted)
+        logged = "\n".join(self.logs.lines)
+        # T33: the screen shows type + code only; the masked full text is in logging
+        self.assertIn("ERROR getting database list for MySQL: RuntimeError code=-", shown)
+        self.assertNotIn("login failed", shown)
+        self.assertIn("login failed", logged)
+        self.assertIn("RuntimeError", logged)  # the traceback is still kept
+        self.assertIn("Traceback (most recent call last)", logged)
+        self.assertNotIn("Traceback (most recent call last)", shown)
+        for text in (shown, logged):
+            self.assertNotIn("S3cr3t", text)
 
     def test_on_list_tables_error_is_redacted(self):
         odbc = app.build_sqlserver_odbc_connect(

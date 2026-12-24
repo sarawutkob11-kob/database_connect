@@ -363,8 +363,11 @@ class AfterRejectTests(LoadPresetBase):
                 "good (1 jobs) - 2026-01-03",
             ],
         )
-        skipped = [line for line in stdout.getvalue().splitlines() if "skipped" in line]
-        self.assertEqual(len(skipped), 2, stdout.getvalue())
+        # T28: the skip notes go to Execution Logs (results_text), not the console
+        logged = "".join(self.stub.results_text.inserted)
+        self.assertEqual(stdout.getvalue(), "")
+        skipped = [line for line in logged.splitlines() if "skipped" in line]
+        self.assertEqual(len(skipped), 2, logged)
         self.assertTrue(any("preset_corrupt.json" in line for line in skipped))
         self.assertTrue(any("preset_jobsint.json" in line for line in skipped))
         messagebox.showerror.assert_not_called()

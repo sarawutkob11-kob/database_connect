@@ -95,7 +95,9 @@ class ExcelToolTargetTests(unittest.TestCase):
             self.assertIs(self.gui.root, self.dialog)
             self.assertIs(self.gui.sql_context, self.query_text)
             self.assertEqual(self.gui.sql_template, self.state["template"])
-            self.assertIs(self.gui._excel_parameter_values, state_values)
+            # T31: the tool gets an equal copy, not the dialog's own dict
+            self.assertEqual(self.gui._excel_parameter_values, state_values)
+            self.assertIsNot(self.gui._excel_parameter_values, state_values)
             self.assertEqual(self.gui._excel_parameterized_sql, self.state["rendered"])
 
     def test_sync_runs_after_swap_before_state_is_set(self) -> None:
@@ -132,6 +134,34 @@ class ExcelToolTargetTests(unittest.TestCase):
         self.assert_main_restored()
         self.assertEqual(self.state, before)
         self.assertEqual(self.dialog.calls, ["winfo_exists", "grab_set", "focus_force"])
+
+    def test_t31_inplace_edit_then_raise_leaves_state_values_untouched(self) -> None:
+        original = {"IDS": ("{IDS}", "1, 2")}
+        values_obj = self.state["values"]
+        with self.assertRaises(ToolError):
+            with self._target():
+                self.gui._excel_parameter_values["IDS"] = ("{IDS}", "999")
+                self.gui._excel_parameter_values["LEAK"] = ("{LEAK}", "x")
+                raise ToolError("boom")
+        self.assertIs(self.state["values"], values_obj)
+        self.assertEqual(self.state["values"], original)
+        self.assertEqual(self.state["template"], _state()["template"])
+        self.assertEqual(self.state["rendered"], _state()["rendered"])
+        self.assert_main_restored()
+
+    def test_t31_inplace_update_success_is_written_back(self) -> None:
+        with self._target():
+            self.gui._excel_parameter_values.update({"IDS": ("{IDS}", "7"), "N": ("{N}", "1")})
+        self.assertEqual(self.state["values"], {"IDS": ("{IDS}", "7"), "N": ("{N}", "1")})
+        self.assert_main_restored()
+
+    def test_t31_other_state_keys_unaffected(self) -> None:
+        self.state["extra"] = ["keep"]
+        extra = self.state["extra"]
+        with self._target():
+            self.gui._excel_parameter_values["A"] = ("{A}", "1")
+        self.assertIs(self.state["extra"], extra)
+        self.assertEqual(self.state["extra"], ["keep"])
 
     def test_sync_raising_restores_all(self) -> None:
         def bad_sync() -> None:

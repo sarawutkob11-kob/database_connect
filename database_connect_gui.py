@@ -6,6 +6,7 @@ import ctypes
 import datetime as _dt
 import decimal
 import json
+import logging
 import math as _math
 import os
 import re
@@ -150,6 +151,54 @@ def log_suppressed(context: str, exc: BaseException) -> None:
             logging.getLogger("database_connect_gui").warning(line)
     except Exception:
         pass  # logging must never turn a swallowed error into a new one
+
+
+# Path-looking text inside an error message. Windows drive and UNC paths may
+# have spaces in the folder parts (the last part stops at whitespace); POSIX
+# needs 2+ parts and must not follow a word char, ':' or '/' so that "a/b" and
+# "https://host/x" are left alone.
+_PATH_IN_TEXT_RE = re.compile(
+    r"""[A-Za-z]:(?:\\+|/)(?:[^\\/:*?"<>|\r\n]+(?:\\+|/))*[^\\/:*?"<>|\s]+"""
+    r"""|\\{2,}[^\\/\s]+(?:\\+[^\\/:*?"<>|\r\n]+)*\\+[^\\/:*?"<>|\s]+"""
+    r"""|(?<![\w:/.])/(?:[^/\s'"]+/)+[^/\s'"]+"""
+)
+
+
+def _strip_paths(text: str) -> str:
+    """Replace every full path in text with its base name. A doubled
+    backslash (the repr of a path in KeyError, SameFileError...) counts as one
+    separator."""
+    return _PATH_IN_TEXT_RE.sub(lambda m: re.split(r"[\\/]+", m.group(0))[-1], text)
+
+
+def _file_error_text(error: BaseException) -> str:
+    """Error text safe for Execution Logs / the run log: an OSError with a
+    file shows its reason and the file's base name only; anything else is
+    passed through redact_secrets with full paths cut down to base names."""
+    if isinstance(error, OSError):
+        text = _strip_paths(redact_secrets(str(error)))
+        reason = error.strerror or text or type(error).__name__
+        name = os.path.basename(str(error.filename)) if error.filename else ""
+        return f"{reason}: {name}" if name else reason
+    return _strip_paths(redact_secrets(str(error)))
+
+
+def log_note(line: str) -> None:
+    """One line for module-level code or start-up code (no Execution Logs
+    yet): main thread -> the result pane when the app has set the sink, else
+    (or when the pane is gone) `logging`. Never raises; off the main thread it
+    never touches Tk."""
+    try:
+        sink = _suppressed_log_sink
+        if sink is not None and threading.current_thread() is threading.main_thread():
+            sink(line)
+            return
+    except Exception:
+        pass  # closed widget at shutdown: fall back to logging
+    try:
+        logging.getLogger("database_connect_gui").warning(line)
+    except Exception:
+        pass
 
 
 # ===================================================
@@ -331,7 +380,7 @@ def preserve_unreadable_file(path):
         shutil.copy2(path, dest)
         return dest
     except Exception as e:
-        print(f"Cannot back up unreadable file {path}: {e}")
+        log_note(f"Cannot back up unreadable file {os.path.basename(path)}: {_file_error_text(e)}")
         return None
 
 
@@ -607,7 +656,7 @@ def protect_password(plain):
         encrypted = _dpapi_transform(str(plain).encode("utf-8"), protect=True)
         return _DPAPI_PREFIX + base64.b64encode(encrypted).decode("ascii")
     except Exception as e:
-        print(f"Password encryption failed, saving as plain text: {e}")
+        log_note(f"Password encryption failed, saving as plain text: {_file_error_text(e)}")
         return plain
 
 
@@ -626,7 +675,7 @@ def unprotect_password(stored):
         return _dpapi_transform(raw, protect=False).decode("utf-8")
     except Exception as e:
         # e.g. file copied from another Windows user/computer
-        print(f"Cannot decrypt saved password (please re-enter it): {e}")
+        log_note(f"Cannot decrypt saved password (please re-enter it): {_file_error_text(e)}")
         return ""
 
 
@@ -2689,6 +2738,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     def _init_runtime_state(self) -> None:
         """Fresh mutable runtime defaults per instance (C5). Plain Python
         values only: runs first in __init__, before any Tk call."""
+        self._startup_log_buffer: List[str] = []
         self._batch_popups: List[Any] = []
         self._run_lock_extra: List[Tuple[Any, Any]] = []
         self._job_run_buttons: List[Any] = []
@@ -3683,6 +3733,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         # logs/run_YYYY-MM-DD.log (with a timestamp per line)
         self._init_run_log()
         self._install_run_log_hook()
+        self._flush_startup_logs()  # messages from load_profiles/load_jobs/etc.
 
         # --- Tab 3: Error & Debug
         debug_tab = tk.Frame(self.results_notebook, bg=UI["card"])
@@ -4710,7 +4761,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.root = dialog
             sync()
             self.sql_template = state["template"]
-            self._excel_parameter_values = state["values"]
+            # the tool gets a copy: a tool that edits it and then raises must not
+            # leak half-edited values into the dialog's state (shallow is enough,
+            # entries are (placeholder, value) tuples replaced via dict.update)
+            self._excel_parameter_values = dict(state["values"])
             self._excel_parameterized_sql = state["rendered"]
             yield
             state["template"] = self.sql_template
@@ -4798,7 +4852,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         excel_button_frame = ttk.Frame(tool_frame)
         excel_button_frame.pack(fill="x")
-        job_template, job_values, job_rendered = self._excel_state_from_job(job)
+        job_template, job_values, job_rendered = self._excel_state_for_editing(job)
         edit_excel_state = {
             "template": job_template,
             "values": job_values,
@@ -4937,7 +4991,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             skipped = f"{len(groups) - len(kept)} group entries are malformed and were skipped"
             backup = _identical_unreadable_copy(path) or preserve_unreadable_file(path)
             if backup:
-                print(f"script_groups.json: {skipped}; original kept as {backup}")
+                self._log_line(
+                    f"script_groups.json: {skipped}; original kept as {os.path.basename(backup)}"
+                )
             else:
                 self._script_groups_save_blocked = self._handle_unreadable_file(
                     path, "Script Groups", skipped, dedupe=True
@@ -5241,7 +5297,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         query_text.edit_reset()
         name_entry.focus_set()
 
-        tmpl, vals, rendered = self._excel_state_from_job(script)
+        tmpl, vals, rendered = self._excel_state_for_editing(script)
         excel_state = {"template": tmpl, "values": dict(vals), "rendered": rendered}
 
         def sync_parameter_state():
@@ -6115,7 +6171,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     )
                     preset_data[preset_listbox.size() - 1] = (preset_name, preset_path, data)
             except Exception as e:
-                print(f"Preset {preset_file} skipped: {e}")
+                self._log_line(f"Preset {preset_file} skipped: {_file_error_text(e)}")
 
         def load_selected():
             selection = preset_listbox.curselection()
@@ -6799,7 +6855,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
             column_names = list(column_data_dict.keys())
             selected_columns = [column_names[i] for i in column_selections]
-            insert_mode = insert_mode_var.get()
 
             preview_text.insert(tk.END, f"📊 {selected_table}\n")
             preview_text.insert(tk.END, f"Selected: {len(selected_columns)} column(s)\n")
@@ -6857,7 +6912,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         column_listbox.bind("<<ListboxSelect>>", update_preview)
         table_listbox.bind("<ButtonRelease-1>", on_table_select)
         column_listbox.bind("<ButtonRelease-1>", update_preview)
-        insert_mode_var.trace_add("write", lambda *args: update_preview())
 
         # Auto-select first table
         if table_names:
@@ -6924,17 +6978,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     pattern_bare = re.compile(rf"({col_esc})\s*$", re.IGNORECASE | re.MULTILINE)
 
                     if pattern_with_cond.search(current_sql):
-                        new_sql = pattern_with_cond.sub(new_expr, current_sql, count=1)
+                        # function replacement: backslashes in values stay literal
+                        new_sql = pattern_with_cond.sub(lambda m: new_expr, current_sql, count=1)
                         self.sql_context.delete(1.0, tk.END)
                         self.sql_context.insert(1.0, new_sql)
                         inserted_items.append(f"Updated: {new_expr[:100]}")
                     elif pattern_bare.search(current_sql):
                         if len(formatted_vals) == 1:
-                            replacement = rf"\1 = {formatted_vals[0]}"
+                            suffix = f" = {formatted_vals[0]}"
                         else:
                             vals_joined2 = ", ".join(formatted_vals)
-                            replacement = rf"\1 in ({vals_joined2})"
-                        new_sql = pattern_bare.sub(replacement, current_sql, count=1)
+                            suffix = f" in ({vals_joined2})"
+                        new_sql = pattern_bare.sub(
+                            lambda m: m.group(1) + suffix, current_sql, count=1
+                        )
                         self.sql_context.delete(1.0, tk.END)
                         self.sql_context.insert(1.0, new_sql)
                         inserted_items.append(f"Updated: {new_expr[:100]}")
@@ -6946,10 +7003,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if selected_table not in self.saved_table_mappings:
                 self.saved_table_mappings[selected_table] = []
             self.saved_table_mappings[selected_table] = selected_columns
-            self.save_table_mappings()
+            mapping_saved = self.save_table_mappings()
 
             success_msg = f"✅ Inserted {len(selected_columns)} column(s)!\n"
-            success_msg += "📌 Mapping saved for future use\n\n"
+            if mapping_saved:
+                success_msg += "📌 Mapping saved for future use\n"
+            success_msg += "\n"
             success_msg += "\n".join(inserted_items)
 
             if insert_mode == "variable" and self.auto_sync_enabled.get():
@@ -7037,11 +7096,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     with open(self.table_data_file, "r", encoding="utf-8") as f:
                         new_data = json.load(f)
                 except (OSError, ValueError) as error:
-                    print(f"Auto-sync: table data file not readable yet: {error}")
+                    logging.getLogger("database_connect_gui").warning(
+                        "Auto-sync: table data file not readable yet: %s", _file_error_text(error)
+                    )
                     self.schedule_next_sync_check()
                     return
                 if not isinstance(new_data, dict) or not isinstance(new_data.get("tables"), dict):
-                    print("Auto-sync: table data file has no 'tables' — keeping previous data")
+                    logging.getLogger("database_connect_gui").warning(
+                        "Auto-sync: table data file has no 'tables' — keeping previous data"
+                    )
                     self.schedule_next_sync_check()
                     return
 
@@ -7071,7 +7134,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.schedule_next_sync_check()
 
         except Exception as e:
-            print(f"Auto-sync error: {e}")
+            logging.getLogger("database_connect_gui").warning(
+                "Auto-sync error: %s", _file_error_text(e)
+            )
             self.schedule_next_sync_check()
 
     def auto_replace_table_variables(self, apply_to_editor=False):
@@ -7090,16 +7155,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.sql_context.insert(1.0, result.sql)
         return result
 
-    def save_table_mappings(self):
-        """Save table-to-column mappings"""
+    def save_table_mappings(self) -> bool:
+        """Save table-to-column mappings; return True only when the file was written"""
         if self._table_mappings_unreadable:
-            print("table_mappings.json is unreadable: not overwriting it")
-            return
+            self._log_line("table_mappings.json is unreadable: not overwriting it")
+            return False
         try:
             mappings_file = os.path.join(os.path.dirname(self.config_file), "table_mappings.json")
             write_json_atomic(mappings_file, self.saved_table_mappings)
+            return True
         except Exception as e:
-            print(f"Failed to save mappings: {e}")
+            self._log_line(f"Failed to save mappings: {_file_error_text(e)}")
+            return False
 
     def load_table_mappings(self):
         """Load saved table mappings"""
@@ -7115,7 +7182,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             # File exists but cannot be used: start empty but never save over it
             self.saved_table_mappings = {}
             self._table_mappings_unreadable = True
-            print(f"Cannot load table_mappings.json: {e}")
+            self._log_line(f"Cannot load table_mappings.json: {_file_error_text(e)}")
 
     def smart_map_all_tables(self, tables):
         """Automatically map all tables based on previous patterns"""
@@ -7259,14 +7326,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         if os.path.exists(templates_file):
             # Validate the whole file first; on any problem keep the templates
             # already in memory and leave the editor alone
+            log_error = None
             try:
                 with open(templates_file, "r", encoding="utf-8") as f:
                     loaded = json.load(f)
                 templates, error = validate_query_templates(loaded)
             except (OSError, ValueError) as read_error:
                 templates, error = None, f"Cannot read file: {read_error}"
+                log_error = f"Cannot read file: {_file_error_text(read_error)}"
             if templates is None:
-                print(f"query_templates.json rejected: {error}")
+                self._log_line(f"query_templates.json rejected: {log_error or error}")
                 messagebox.showerror(
                     "Invalid Templates File",
                     f"query_templates.json was not loaded:\n\n{error}\n\n{templates_file}",
@@ -7440,50 +7509,30 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         engine: the run's engine, taken on the main thread (None -> self.engine).
         password: the run's Connect password, used only to mask errors
         (None -> read here on the main thread for `engine`).
+        debug_mode: kept for callers; the worker prints no debug block (the
+        SQL must not reach the console or the run log). The error handler
+        shows the debug details on the main thread.
         The worker never reads self.engine or the stored password.
         """
         if engine is None:
             engine = self.engine
         if password is None:
             password = self._connected_password_for(engine)
-        if debug_mode is None:
-            debug_mode = self.debug_mode.get()
 
         def execute_in_background():
             error_details = None
 
             try:
-                # Debug logging
-                if debug_mode:
-                    print(f"\n{'='*100}")
-                    print("🔍 DEBUG: Starting query execution")
-                    print(f"Query: {sql_query}")
-                    # Not the engine/URL itself: a SQL Server URL holds the password
-                    print(f"Engine: {engine.dialect.name}")
-                    print(f"{'='*100}\n")
-
                 # Check if it's a SELECT query or data modification
                 if self.is_select_query(sql_query):
-                    if debug_mode:
-                        print("🔍 DEBUG: Detected SELECT query")
-
                     # Execute SELECT query and get results
                     df = self.read_sql_dataframe(sql_query, engine=engine)
-
-                    if debug_mode:
-                        print(f"✅ DEBUG: Query successful - {len(df)} rows, {df.shape[1]} columns")
 
                     # Update UI in main thread
                     self.root.after(0, lambda: self.on_query_success(df, sql_query, loading_dialog))
                 else:
-                    if debug_mode:
-                        print("🔍 DEBUG: Detected data modification query")
-
                     # Execute UPDATE/INSERT/DELETE statement
                     rows_affected = self._execute_modification(sql_query, engine=engine)
-
-                    if debug_mode:
-                        print(f"✅ DEBUG: Modification successful - {rows_affected} rows affected")
 
                     # Update UI in main thread with modification result
                     self.root.after(
@@ -7506,14 +7555,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     "traceback": error_traceback,
                     "query": sql_query,
                 }
-
-                if debug_mode:
-                    print(f"\n{'='*100}")
-                    print("❌ DEBUG: Query execution failed")
-                    print(f"Error Type: {error_type}")
-                    print(f"Error Message: {error_message}")
-                    print(f"Full Traceback:\n{error_traceback}")
-                    print(f"{'='*100}\n")
 
                 # Store for potential retry
                 self.last_error_details = error_details
@@ -7618,8 +7659,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.results_text.see(tk.END)
 
         except Exception as e:
-            print(f"Error in error handler: {e}")
-            traceback.print_exc()
+            password = self._connected_password_for(getattr(self, "engine", None))
+            self._log_line(f"Error in error handler: {redact_secrets(str(e), password)}")
+            logging.getLogger("database_connect_gui").error(
+                "Error in error handler:\n%s", redact_secrets(traceback.format_exc(), password)
+            )
             loading_dialog.destroy()
             self.execute_btn.config(state="normal", text="▶  Run")
 
@@ -8242,7 +8286,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         try:
             mtime = os.path.getmtime(self.table_data_file)
         except OSError as error:
-            print(f"Table data file is missing: {error}")
+            self._log_line(f"Table data file is missing: {_file_error_text(error)}")
             return None
         data = self.loaded_table_data
         if not (isinstance(data, dict) and getattr(self, "last_table_data_mtime", None) == mtime):
@@ -8250,10 +8294,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 with open(self.table_data_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
             except (OSError, ValueError) as error:
-                print(f"Cannot read table data file: {error}")
+                self._log_line(f"Cannot read table data file: {_file_error_text(error)}")
                 return None
             if not isinstance(data, dict):
-                print("Cannot read table data file: content is not a JSON object")
+                self._log_line("Cannot read table data file: content is not a JSON object")
                 return None
             self.loaded_table_data = data
             self.last_table_data_mtime = mtime
@@ -8281,13 +8325,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 if not isinstance(settings, dict):
                     raise ValueError("app_settings.json must hold a JSON object")
             except Exception as e:
-                print(f"app_settings.json is unreadable, not overwriting it: {e}")
+                self._log_line(
+                    f"app_settings.json is unreadable, not overwriting it: {_file_error_text(e)}"
+                )
                 return
         settings[key] = value
         try:
             write_json_atomic(path, settings)
         except Exception as e:
-            print(f"Cannot save app_settings.json: {e}")
+            self._log_line(f"Cannot save app_settings.json: {_file_error_text(e)}")
 
     def _result_windows_checkbox(self, parent, bg):
         """Checkbox bound to the shared 'open result windows' setting."""
@@ -8508,7 +8554,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 ):
                     os.remove(path)
         except Exception as e:
-            print(f"Run log: {e}")
+            logging.getLogger("database_connect_gui").warning("Run log: %s", _file_error_text(e))
         self._refresh_log_file_label()
 
     def _run_log_path(self):
@@ -8543,7 +8589,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 with open(self._run_log_path(), "a", encoding="utf-8") as f:
                     f.writelines(out)
             except Exception as e:
-                print(f"Run log: cannot write: {e}")
+                logging.getLogger("database_connect_gui").warning(
+                    "Run log: cannot write: %s", _file_error_text(e)
+                )
         self._refresh_log_file_label()
 
     def _log_run_context(self, target: Optional[RunTarget] = None) -> None:
@@ -8586,7 +8634,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 cancel()
                 cancelled += 1
             except Exception as e:
-                print(f"Stop: cancel failed: {redact_secrets(str(e), password)}")
+                self._log_line(f"Stop: cancel failed: {redact_secrets(str(e), password)}")
         if cancelled:
             msg = f"\n⏹ Stop requested — cancelled {cancelled} running query(ies); remaining jobs are skipped.\n"
         else:
@@ -8614,7 +8662,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         try:
             busy = self._is_busy()
         except Exception as e:  # never let a failed check stop this poll
-            print(f"Busy check failed: {e}")
+            logging.getLogger("database_connect_gui").warning(
+                "Busy check failed: %s", _file_error_text(e)
+            )
             self._poll_root().after(300, self._refresh_stop_buttons)
             return
         try:
@@ -8634,7 +8684,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         try:
             self._apply_run_lock(busy)
         except Exception as e:  # never let the lock step stop this poll
-            print(f"Run lock refresh failed: {e}")
+            logging.getLogger("database_connect_gui").warning(
+                "Run lock refresh failed: %s", _file_error_text(e)
+            )
         self._poll_root().after(300, self._refresh_stop_buttons)
 
     def _register_run_lock_button(self, button, idle_state: Callable[[], str]) -> None:
@@ -9661,10 +9713,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         # Execute in background thread
         def fetch_tables_in_background(credentials=connection_credentials):
-            def log_error(message: str) -> None:
-                """print the error + traceback with the password masked."""
-                print(redact_secrets(message, credentials[1]))
-                print(redact_secrets(traceback.format_exc(), credentials[1]), end="")
+            def log_progress(line: str) -> None:
+                """One progress line -> Execution Logs via the Tk main loop."""
+                self._log_on_main_thread(line)
+
+            def log_error(prefix: str, exc: BaseException) -> None:
+                """Execution Logs + run log get the prefix with the error type and
+                code only; the full message and traceback go to logging only
+                (all with the password masked)."""
+                pw = credentials[1]
+                try:
+                    summary = _error_log_summary(exc, pw)
+                except Exception:
+                    summary = f"{type(exc).__name__} code=-"
+                self._log_on_main_thread(f"{prefix}: {summary}")
+                logging.getLogger("database_connect_gui").warning(
+                    "Tables: %s: %s\n%s",
+                    prefix.strip(),
+                    redact_secrets(str(exc), pw),
+                    redact_secrets(traceback.format_exc(), pw),
+                )
 
             try:
                 table_list = []
@@ -9706,11 +9774,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                     ORDER BY name
                                 """))
                                 databases_to_check = [row[0] for row in result]
-                                print(f"\n{SEPARATOR_LINE}")
-                                print(f"SQL Server - Found {len(databases_to_check)} databases:")
+                                log_progress(f"\n{SEPARATOR_LINE}")
+                                log_progress(
+                                    f"SQL Server - Found {len(databases_to_check)} databases:"
+                                )
                                 for db in databases_to_check:
-                                    print(f"  - {db}")
-                                print(f"{SEPARATOR_LINE}\n")
+                                    log_progress(f"  - {db}")
+                                log_progress(f"{SEPARATOR_LINE}\n")
                             elif db_type == "Oracle":
                                 result = conn.execute(
                                     text(
@@ -9719,14 +9789,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 )
                                 databases_to_check = [row[0] for row in result]
                     except Exception as e:
-                        log_error(f"\n❌ ERROR getting database list for {db_type}: {e}")
+                        log_error(f"\n❌ ERROR getting database list for {db_type}", e)
                         databases_to_check = []
 
                     # For each database, connect and get tables
                     for database in databases_to_check:
                         try:
-                            print(f"\n{'─'*150}")
-                            print(f"📁 Processing database: {database}")
+                            log_progress(f"\n{'─'*150}")
+                            log_progress(f"📁 Processing database: {database}")
                             if db_type == "Oracle":
                                 # For Oracle, use current connection with schema
                                 inspector = inspect(engine)
@@ -9752,14 +9822,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                     credentials[3],
                                     database,
                                 )
-                                print(f"   🔌 Connecting to {database}...")
+                                log_progress(f"   🔌 Connecting to {database}...")
                                 temp_engine = create_engine(
                                     temp_conn_str, connect_args=self.get_connect_args(db_type)
                                 )
                                 try:
                                     temp_inspector = inspect(temp_engine)
                                     temp_schemas = temp_inspector.get_schema_names()
-                                    print(
+                                    log_progress(
                                         f"   ✅ Connected! Found {len(temp_schemas)} schemas: {temp_schemas}"
                                     )
 
@@ -9785,7 +9855,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                     schema_count = 0
                                     for schema in temp_schemas:
                                         if schema.lower() in skip_schemas:
-                                            print(f"      ⏭️  Skipping system schema: {schema}")
+                                            log_progress(
+                                                f"      ⏭️  Skipping system schema: {schema}"
+                                            )
                                             continue
 
                                         try:
@@ -9809,7 +9881,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                                 )
 
                                             if len(tables) > 0:
-                                                print(
+                                                log_progress(
                                                     f"      ✅ Schema '{schema}': {len(tables)} tables"
                                                 )
                                                 schema_count += 1
@@ -9822,12 +9894,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                                         }
                                                     )
                                             else:
-                                                print(
+                                                log_progress(
                                                     f"      ⚠️  Schema '{schema}': 0 tables (skipping)"
                                                 )
                                         except Exception as schema_err:
                                             log_error(
-                                                f"      ❌ Error reading schema '{schema}': {schema_err}"
+                                                f"      ❌ Error reading schema '{schema}'",
+                                                schema_err,
                                             )
                                             # Skip this schema and continue with others
                                             continue
@@ -9837,11 +9910,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 total_tables = len(
                                     [t for t in table_list if t["Database"] == database]
                                 )
-                                print(
+                                log_progress(
                                     f"   📊 Completed {database}: {schema_count} schemas, {total_tables} tables total"
                                 )
                         except Exception as e:
-                            log_error(f"   ❌ ERROR accessing database {database}: {e}")
+                            log_error(f"   ❌ ERROR accessing database {database}", e)
                 else:
                     # List tables from currently connected database only
                     inspector = inspect(engine)
@@ -10044,7 +10117,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     modified = True
 
         except Exception as e:
-            print(f"Error loading jobs: {e}")
+            self._log_line(f"Error loading jobs: {_file_error_text(e)}")
             self._jobs_save_blocked = self._handle_unreadable_file(self.jobs_file, "Saved Jobs", e)
             return []
 
@@ -10056,10 +10129,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 # อ่านไฟล์ได้แล้ว: เก็บ Job ไว้ (migrate ใน memory แล้ว)
                 # save_jobs() ครั้งถัดไปที่สำเร็จจะเขียนลงดิสก์เอง
                 # ไฟล์ .tmp ที่ call นี้สร้าง write_json_atomic ลบให้เองแล้ว
-                try:
-                    print(f"Cannot write migrated jobs back to {self.jobs_file}: {e}")
-                except Exception:
-                    pass  # console ที่ encode ไม่ได้ / ถูกปิด ต้องไม่ทำให้การโหลดล้ม
+                self._log_line(
+                    "Cannot write migrated jobs back to "
+                    f"{os.path.basename(self.jobs_file)}: {_file_error_text(e)}"
+                )
 
         return jobs
 
@@ -11503,7 +11576,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     decrypt_profile_password(profile)
                 return profiles
             except Exception as e:
-                print(f"Error loading profiles: {e}")
+                self._log_line(f"Error loading profiles: {_file_error_text(e)}")
                 self._profiles_save_blocked = self._handle_unreadable_file(
                     self.config_file, "Profiles", e
                 )
@@ -11549,10 +11622,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         except Exception as e:
             error_msg = f"❌ Cannot save profile!\n\nError: {str(e)}\n\nPath: {self.config_file}"
-            try:
-                print(error_msg)
-            except Exception:
-                pass  # console that cannot encode / is closed must not break return False
+            self._log_line(
+                "❌ Cannot save profile! "
+                f"Error: {_file_error_text(e)} File: {os.path.basename(self.config_file)}"
+            )
             messagebox.showerror("Save Error", error_msg)
             return False
 
@@ -11575,7 +11648,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 data = self._profiles_for_disk(last_used_profile=profile_name)
             write_json_atomic(self.config_file, data)
         except Exception as e:
-            print(f"Failed to save last used profile: {str(e)}")
+            self._log_line(f"Failed to save last used profile: {_file_error_text(e)}")
 
     def get_last_used_profile(self):
         """ดึง profile ล่าสุดที่ใช้"""
@@ -12334,9 +12407,58 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             return query, {}, None
         return template, values, query
 
+    @classmethod
+    def _drop_unrenderable_in_bindings(cls, template, values):
+        """Split values into (kept, skipped_keys): an IN/NOT IN binding whose
+        list is no longer in the template cannot be rendered."""
+        kept, skipped = {}, []
+        for key, data in values.items():
+            if data[0] == cls.IN_COLUMN_PARAMETER:
+                column, negated = cls._in_list_key_parts(key)
+                try:
+                    cls._replace_column_in_list(template, column, "", negated)
+                except ValueError:
+                    skipped.append(key)
+                    continue
+            kept[key] = data
+        return kept, skipped
+
+    def _log_line(self, line):
+        """Main thread: add one line to Execution Logs. Before results_text
+        exists (startup), keep the line and show it once the pane is built."""
+        if getattr(self, "results_text", None) is None:
+            self.__dict__.setdefault("_startup_log_buffer", []).append(line)
+        self._handoff_log(line)
+
+    def _flush_startup_logs(self) -> None:
+        """Main thread: write lines logged before results_text existed."""
+        buffer = self.__dict__.get("_startup_log_buffer")
+        pending = list(buffer) if buffer else []
+        if buffer:
+            buffer.clear()
+        for line in pending:
+            self._handoff_log(line)
+
+    def _excel_state_for_editing(self, job):
+        """Like _excel_state_from_job, but skips (and reports in Execution
+        Logs) old IN/NOT IN bindings the template can no longer render."""
+        template, values, rendered = self._excel_state_from_job(job)
+        if template is None or not values:
+            return template, values, rendered
+        values, skipped = self._drop_unrenderable_in_bindings(template, values)
+        for key in skipped:
+            column, negated = self._in_list_key_parts(key)
+            self._log_line(
+                f"⚠ ข้ามการผูก Excel เดิม '{key}': "
+                f"SQL template ไม่มี {column} {'NOT ' if negated else ''}IN (...) แล้ว"
+            )
+        if not values:
+            return _query_text(job), {}, None
+        return template, values, rendered
+
     def _apply_job_excel_state(self, job):
         """Restore Excel parameter state in the main editor for a loaded job."""
-        template, values, rendered = self._excel_state_from_job(job)
+        template, values, rendered = self._excel_state_for_editing(job)
         self.sql_template = template
         self._excel_parameter_values = values
         self._excel_parameterized_sql = rendered
@@ -12355,7 +12477,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self._excel_parameter_values.clear()
             self._excel_parameterized_sql = None
             if self.debug_mode.get():
-                print("[Excel Parameter Debug] Captured new SQL template")
+                self._log_line("[Excel Parameter Debug] Captured new SQL template")
 
         return self.sql_template
 
@@ -12475,29 +12597,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         return self._append_where_conditions(rendered_sql, where_conditions)
 
-    def reset_single_parameter(self, parameter_key):
-        if parameter_key not in self._excel_parameter_values:
-            return
-
-        previous_value = self._excel_parameter_values[parameter_key]
-        emptied = self._reset_parameter_value(self.sql_template, previous_value[0], [])
-        if emptied is None:
-            self._excel_parameter_values.pop(parameter_key)
-        else:  # kept in place, so the order of the conditions does not change
-            self._excel_parameter_values[parameter_key] = emptied
-        try:
-            rendered_sql = (
-                self._render_sql_template() if self._excel_parameter_values else self.sql_template
-            )
-        except Exception as error:
-            self._excel_parameter_values[parameter_key] = previous_value
-            messagebox.showerror("Reset Error", str(error), parent=self.root)
-            return
-
-        self.sql_context.delete("1.0", tk.END)
-        self.sql_context.insert("1.0", rendered_sql)
-        self._excel_parameterized_sql = rendered_sql if self._excel_parameter_values else None
-
     def reset_all_parameters(self):
         self._excel_parameter_values.clear()
         self._excel_parameterized_sql = None
@@ -12505,7 +12604,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.sql_context.delete("1.0", tk.END)
             self.sql_context.insert("1.0", self.sql_template)
         if self.debug_mode.get():
-            print("[Excel Parameter Debug] All parameters reset to SQL template")
+            self._log_line("[Excel Parameter Debug] All parameters reset to SQL template")
         messagebox.showinfo(
             "Reset SQL Template", "All parameters have been reset.", parent=self.root
         )
@@ -12748,7 +12847,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if self._excel_parameter_values[key][0] == self.AUTO_WHERE_PARAMETER:
                 return key[len("WHERE ") :]
             if self._excel_parameter_values[key][0] == self.IN_COLUMN_PARAMETER:
-                return self._in_list_key_parts(key)[0]
+                column, negated = self._in_list_key_parts(key)
+                return f"NOT IN {column}" if negated else f"IN {column}"
             if key == "__FIRST_IN_LIST__":
                 return "First IN (...) list"
             return key
@@ -12931,7 +13031,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self._excel_parameter_values.update(new_values)
             write_sql(rendered_sql)
             if self.debug_mode.get():
-                print(
+                self._log_line(
                     "[Excel Parameter Debug] Reset values; remaining="
                     f"{list(self._excel_parameter_values)}"
                 )
@@ -13579,7 +13679,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self._excel_parameterized_sql = rendered_sql
             self.loaded_excel_data = dataframe
             if self.debug_mode.get():
-                print(
+                self._log_line(
                     f"[Excel Parameter Debug] file={os.path.basename(file_path)!r}, "
                     f"sheet={sheet_var.get()!r}, columns={used_columns!r}, "
                     f"parameter={parameter!r}, values={len(values)}, "

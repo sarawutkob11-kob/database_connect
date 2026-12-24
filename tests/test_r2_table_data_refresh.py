@@ -64,6 +64,8 @@ class _TableDataCase(unittest.TestCase):
         stub.loaded_table_data = None
         stub.last_table_data_mtime = None
         stub.table_data_file = self.path
+        stub.logged = []  # T28: refusal notes go to _log_line (Execution Logs)
+        stub._log_line = stub.logged.append
         stub._current_table_data_tables = lambda: GUI._current_table_data_tables(stub)
         return stub
 

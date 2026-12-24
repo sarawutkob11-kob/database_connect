@@ -20,7 +20,6 @@ from test_r26_module_surface import SQL_RESET_CLASS_NAMES  # noqa: E402
 KEPT_IN_MAIN = (
     "_sql_identifier_db_type",
     "_render_sql_template",
-    "reset_single_parameter",
     "reset_all_parameters",
     "show_reset_parameter_dialog",
 )

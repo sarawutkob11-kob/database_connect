@@ -71,8 +71,6 @@ class _Base:
         c4._button(dialog, text).invoke()
 
     # -- tests -----------------------------------------------------------
-    # T31: remove expectedFailure after fix
-    @unittest.expectedFailure
     def test_inplace_edit_then_raise_does_not_leak_into_dialog_state(self):
         def action(gui):
             gui._excel_parameter_values["IDS"] = ("{IDS}", "999")  # change existing

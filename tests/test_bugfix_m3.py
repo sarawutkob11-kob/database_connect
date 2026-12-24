@@ -144,9 +144,9 @@ class DebugModeSnapshotTests(unittest.TestCase):
             worker_thread.join()
 
         stub.read_sql_dataframe.assert_called_once_with("SELECT 1", engine=engine)
-        self.assertTrue(
-            any("Starting query execution" in str(call) for call in debug_print.call_args_list)
-        )
+        # T29: the worker no longer prints a debug block (the SQL must not
+        # reach the console); it still never reads the Tk variable (forbid_get)
+        debug_print.assert_not_called()
         self.assertEqual(len(stub.root.after_calls), 1)
 
 

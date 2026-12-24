@@ -69,15 +69,12 @@ def job_with(query, template, excel):
 
 class ColumnLabelTests(unittest.TestCase):
     def test_in_and_not_in_labels_differ(self):
-        # T26/T27: remove expectedFailure after fix
         stub = stub_with({"IN acc": (IN_COL, "'1'"), "NOT IN acc": (IN_COL, "'9'")})
         label = make_column_label(stub)
         a, b = label("IN acc"), label("NOT IN acc")
         self.assertNotEqual(a, b)
         self.assertEqual(a, LABEL_IN.format(col="acc"))
         self.assertEqual(b, LABEL_NOT_IN.format(col="acc"))
-
-    test_in_and_not_in_labels_differ = unittest.expectedFailure(test_in_and_not_in_labels_differ)
 
     def test_other_parameter_labels_unchanged(self):
         stub = stub_with(
@@ -117,7 +114,6 @@ class DropUnrenderableTests(unittest.TestCase):
 
     # --- new (design U3) ---
     def test_drop_removes_only_unrenderable_in_binding(self):
-        # T26/T27: remove expectedFailure after fix
         values = {
             "IN acc": (IN_COL, "'1'"),
             "NOT IN acc": (IN_COL, "'2'"),
@@ -128,20 +124,11 @@ class DropUnrenderableTests(unittest.TestCase):
         self.assertEqual(skipped_keys_of((kept, skipped)), ["IN acc"])
         self.assertEqual(set(kept), {"NOT IN acc", "WHERE x", ":P"})
 
-    test_drop_removes_only_unrenderable_in_binding = unittest.expectedFailure(
-        test_drop_removes_only_unrenderable_in_binding
-    )
-
     def test_drop_keeps_everything_when_renderable(self):
-        # T26/T27: remove expectedFailure after fix
         values = {"IN acc": (IN_COL, "'1'"), "NOT IN acc": (IN_COL, "'2'")}
         kept, skipped = GUI._drop_unrenderable_in_bindings(BOTH, values)
         self.assertEqual(kept, values)
         self.assertEqual(skipped, [])
-
-    test_drop_keeps_everything_when_renderable = unittest.expectedFailure(
-        test_drop_keeps_everything_when_renderable
-    )
 
 
 class ExcelStateForEditingTests(unittest.TestCase):
@@ -151,7 +138,6 @@ class ExcelStateForEditingTests(unittest.TestCase):
         return stub
 
     def test_stale_in_binding_skipped_and_logged(self):
-        # T26/T27: remove expectedFailure after fix
         stub = self._stub()
         job = job_with(
             "SELECT * FROM t WHERE acc NOT IN ('9')", NOT_ONLY, {"IN acc": [IN_COL, "'1'"]}
@@ -163,12 +149,7 @@ class ExcelStateForEditingTests(unittest.TestCase):
         self.assertIn(SKIP_MARKER, message)
         self.assertIn("'IN acc'", message)
 
-    test_stale_in_binding_skipped_and_logged = unittest.expectedFailure(
-        test_stale_in_binding_skipped_and_logged
-    )
-
     def test_mixed_state_keeps_renderable_binding(self):
-        # T26/T27: remove expectedFailure after fix
         template = "SELECT * FROM t WHERE acc NOT IN ('9') AND st IN ('A')"
         stub = self._stub()
         job = job_with("rendered", template, {"IN acc": [IN_COL, "'1'"], "IN st": [IN_COL, "'B'"]})
@@ -179,44 +160,62 @@ class ExcelStateForEditingTests(unittest.TestCase):
         stub._log_line.assert_called_once()
         self.assertIn("'IN acc'", stub._log_line.call_args.args[0])
 
-    test_mixed_state_keeps_renderable_binding = unittest.expectedFailure(
-        test_mixed_state_keeps_renderable_binding
-    )
-
     def test_renderable_state_untouched_no_log(self):
-        # T26/T27: remove expectedFailure after fix
         stub = self._stub()
         job = job_with("rendered", BOTH, {"IN acc": [IN_COL, "'1'"], "NOT IN acc": [IN_COL, "'9'"]})
         result = stub._excel_state_for_editing(job)
         self.assertEqual(result, GUI._excel_state_from_job(job))
         stub._log_line.assert_not_called()
 
-    test_renderable_state_untouched_no_log = unittest.expectedFailure(
-        test_renderable_state_untouched_no_log
-    )
-
     def test_job_without_excel_state_returns_query(self):
-        # T26/T27: remove expectedFailure after fix
         stub = self._stub()
         result = stub._excel_state_for_editing({"query": "SELECT 1"})
         self.assertEqual(result, ("SELECT 1", {}, None))
         stub._log_line.assert_not_called()
 
-    test_job_without_excel_state_returns_query = unittest.expectedFailure(
-        test_job_without_excel_state_returns_query
-    )
-
     def test_two_stale_keys_log_one_line_each(self):
-        # T26/T27: remove expectedFailure after fix
         stub = self._stub()
         job = job_with("q", NOT_ONLY, {"IN acc": [IN_COL, "'1'"], "IN other": [IN_COL, "'2'"]})
         result = stub._excel_state_for_editing(job)
         self.assertEqual(result, ("q", {}, None))
         self.assertEqual(stub._log_line.call_count, 2)
 
-    test_two_stale_keys_log_one_line_each = unittest.expectedFailure(
-        test_two_stale_keys_log_one_line_each
-    )
+    def test_stale_not_in_binding_skipped_when_template_only_has_in(self):
+        stub = self._stub()
+        job = job_with("q", "SELECT * FROM t WHERE acc IN ('1')", {"NOT IN acc": [IN_COL, "'1'"]})
+        self.assertEqual(stub._excel_state_for_editing(job), ("q", {}, None))
+        stub._log_line.assert_called_once()
+        message = stub._log_line.call_args.args[0]
+        self.assertIn("'NOT IN acc'", message)
+        self.assertIn("acc NOT IN (...)", message)
+
+    def test_real_log_line_without_results_text_does_not_raise(self):
+        stub = GUI.__new__(GUI)  # no results_text attribute at all
+        job = job_with("q", NOT_ONLY, {"IN acc": [IN_COL, "'1'"]})
+        with mock.patch("builtins.print") as printed, self.assertLogs(
+            "database_connect_gui", level="WARNING"
+        ) as logs:
+            result = stub._excel_state_for_editing(job)
+        self.assertEqual(result, ("q", {}, None))
+        printed.assert_not_called()  # T28: no console print, the line goes to logging
+        self.assertTrue(any(SKIP_MARKER in line for line in logs.output))
+
+    def test_real_log_line_writes_to_results_text(self):
+        stub = GUI.__new__(GUI)
+        stub.results_text = mock.Mock()
+        job = job_with("q", NOT_ONLY, {"IN acc": [IN_COL, "'1'"]})
+        stub._excel_state_for_editing(job)
+        text = stub.results_text.insert.call_args.args[1]
+        self.assertIn(SKIP_MARKER, text)
+
+    def test_apply_job_excel_state_sets_filtered_state(self):
+        stub = GUI.__new__(GUI)
+        stub._log_line = mock.Mock()
+        job = job_with("q", NOT_ONLY, {"IN acc": [IN_COL, "'1'"]})
+        stub._apply_job_excel_state(job)
+        self.assertEqual(stub.sql_template, "q")
+        self.assertEqual(stub._excel_parameter_values, {})
+        self.assertIsNone(stub._excel_parameterized_sql)
 
 
 if __name__ == "__main__":

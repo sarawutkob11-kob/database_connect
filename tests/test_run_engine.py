@@ -308,11 +308,9 @@ class QueryBackgroundEngineTests(unittest.TestCase):
                     df, sql, dlg = stub.on_query_success.call_args.args
                     self.assertEqual(list(df["a"]), ["from_A"])
                     self.assertIs(dlg, dialog)
-                    if debug:
-                        printed_text = " ".join(
-                            str(c.args[0]) for c in printed.call_args_list if c.args
-                        )
-                        self.assertIn("Engine: sqlite", printed_text)
+                    # T29: the debug block (SQL / engine name) is gone; the
+                    # start engine is proven by the rows ("from_A") above
+                    printed.assert_not_called()
 
     def test_modify_goes_to_start_engine(self):
         for debug in (False, True):

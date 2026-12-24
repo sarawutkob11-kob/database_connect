@@ -7,6 +7,7 @@ messagebox / print patched (nothing reaches the real console).
 """
 
 import inspect as pyinspect
+import logging
 import os
 import sys
 import unittest
@@ -21,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import database_connect_gui as app  # noqa: E402
 from test_r11_connection_target_snapshot import (  # noqa: E402
     UAT_SCREEN,
+    _LogCapture,
     _Thread,
     make_stub,
 )
@@ -52,6 +54,11 @@ class _TablesBase(unittest.TestCase):
     def setUp(self) -> None:
         self.prints: List[str] = []
         self.after_calls: List[Tuple[Any, Callable[[], None]]] = []
+        # T29: worker tracebacks go to logging (the error line to Execution Logs)
+        self.logs = _LogCapture()
+        logger = logging.getLogger("database_connect_gui")
+        logger.addHandler(self.logs)
+        self.addCleanup(logger.removeHandler, self.logs)
 
     def _print(self, *args: Any, **_kw: Any) -> None:
         self.prints.append(" ".join(str(a) for a in args))
@@ -86,7 +93,7 @@ class _TablesBase(unittest.TestCase):
         with mock.patch.object(app, "messagebox") as mb:
             for call in list(stub.root.after.call_args_list):
                 if call.args and call.args[0] == 0:
-                    call.args[1]()
+                    call.args[1](*call.args[2:])  # T29: root.after(0, _handoff_log, line)
         return mb
 
 
@@ -191,12 +198,22 @@ class WorkerLogErrorTests(_TablesBase):
         stub._replace_engine(engine, PG_ALL_INFO, password=PW)
         return stub, engine
 
-    def assert_logged(self, needle: str) -> None:
-        joined = "\n".join(self.prints)
-        self.assertIn(needle, joined)
-        self.assertIn("Traceback (most recent call last)", joined)
-        self.assertNotIn("NameError", joined)
-        self.assert_no_leak(self.prints)
+    def assert_logged(self, stub: Any, needle: str, full: str = "") -> None:
+        """T29/T33: the error line (prefix + type + code) reaches Execution Logs
+        (via root.after); the masked full message + traceback go to logging only
+        (full = text expected there); nothing is printed, nothing leaks."""
+        shown = "".join(stub.results_text.inserted)
+        logged = "\n".join(self.logs.lines)
+        self.assertEqual(self.prints, [])
+        self.assertIn(needle, shown)
+        if full:
+            self.assertNotIn(full, shown)
+            self.assertIn(full, logged)
+        self.assertIn("Traceback (most recent call last)", logged)
+        self.assertNotIn("Traceback (most recent call last)", shown)
+        for text in (shown, logged):
+            self.assertNotIn("NameError", text)
+        self.assert_no_leak([*stub.results_text.inserted, *self.logs.lines, *self.prints])
 
     def test_database_list_error_is_logged_redacted(self):
         stub, engine = self._all_db_stub([])
@@ -206,8 +223,11 @@ class WorkerLogErrorTests(_TablesBase):
         self.run_after_callbacks(stub)
         stub.on_list_tables_error.assert_not_called()
         stub.on_list_tables_success.assert_called_once()
-        self.assert_logged("ERROR getting database list for PostgreSQL")
-        self.assert_logged("Login failed for user 'u'")
+        self.assert_logged(
+            stub,
+            "ERROR getting database list for PostgreSQL: RuntimeError code=-",
+            "Login failed for user 'u'",
+        )
 
     def test_schema_and_database_errors_are_logged_redacted(self):
         stub, _engine = self._all_db_stub(["d1", "d2"])
@@ -228,8 +248,12 @@ class WorkerLogErrorTests(_TablesBase):
         stub.on_list_tables_error.assert_not_called()
         stub.on_list_tables_success.assert_called_once()
         self.assertEqual(stub.on_list_tables_success.call_args.args[0], [])
-        self.assert_logged("❌ Error reading schema 's1': bad password *** for u")
-        self.assert_logged("❌ ERROR accessing database d2: mssql+pyodbc")
+        self.assert_logged(
+            stub,
+            "❌ Error reading schema 's1': RuntimeError code=-",
+            "bad password *** for u",
+        )
+        self.assert_logged(stub, "❌ ERROR accessing database d2: RuntimeError code=-", "mssql+pyodbc")
         self.assertEqual(stub.get_connection_string.call_args_list[0].args[2], PW)
 
 

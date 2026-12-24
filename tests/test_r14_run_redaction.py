@@ -145,6 +145,18 @@ class R14Case(unittest.TestCase):
     def _print(self, *args, **_kw):
         self.prints.append(" ".join(str(a) for a in args))
 
+    @staticmethod
+    def _cancel_lines(stub):
+        """T28: the cancel error goes to Execution Logs (results_text), one line each."""
+        return [
+            text[:-1] if text.endswith("\n") else text
+            for text in stub.results_text.inserted
+            if text.startswith("Stop: cancel failed: ")
+        ]
+
+    def _sinks(self, stub):
+        return [*self.prints, *stub.results_text.inserted]
+
     def assert_no_leak(self, label: str, texts) -> None:
         for number, text in enumerate(texts):
             text = str(text)
@@ -325,15 +337,21 @@ class RunWorkerTests(R14Case):
                     )
 
     def test_ac2_debug_prints_masked(self):
-        for label, err, _keep in SECRET_ERRORS:
+        """T29: the worker's debug block is gone (nothing printed, the SQL is not
+        copied anywhere); the masked message + traceback are still shown by the
+        error handler in Execution Logs, the SQL stays in the error details."""
+        for label, err, keep in SECRET_ERRORS:
             with self.subTest(error=label):
                 self.prints.clear()
-                self._run(err, debug=True)
-                self.assert_no_leak("print", self.prints)
-                joined = "\n".join(self.prints)
-                self.assertIn("Error Message: ", joined)
-                self.assertIn("Full Traceback:\n", joined)
-                self.assertIn(f"Query: {SQL}", joined)  # the user's SQL is not touched
+                _stub, out = self._run(err, debug=True)
+                self.assertEqual(self.prints, [])
+                self.assert_no_leak("results_text", out["inserted"])
+                self.assert_no_leak("run log", out["run_log"])
+                lines = [t for t in out["inserted"] if t.startswith("Error Message: ")]
+                self.assertEqual(len(lines), 1)
+                self.assert_kept("Error Message", lines[0], keep)
+                self.assertIn("Debug Traceback:\n", out["inserted"])
+                self.assertEqual(out["details"]["query"], SQL)  # the user's SQL is not touched
 
     def test_ac17_details_keys_hold_no_password(self):
         _stub, out = self._run(ERR1)
@@ -511,18 +529,16 @@ class RunPasswordSourceTests(R14Case):
 
 # ---------------------------------------------------------------- AC-15 (P12)
 class StopCancelErrorTests(R14Case):
-    def _cancel_lines(self):
-        return [p for p in self.prints if p.startswith("Stop: cancel failed: ")]
-
     def test_ac15_cancel_error_masked(self):
         for label, err, keep in SECRET_ERRORS:
             with self.subTest(error=label):
                 self.prints.clear()
                 stub = stop_with_cancel_error(err)
-                lines = self._cancel_lines()
+                lines = self._cancel_lines(stub)
                 self.assertEqual(len(lines), 1)
-                self.assert_no_leak("print", self.prints)
-                self.assert_kept("print", lines[0], keep)
+                self.assertEqual(self.prints, [])
+                self.assert_no_leak("results_text", self._sinks(stub))
+                self.assert_kept("results_text", lines[0], keep)
                 self.assertTrue(stub._stop_event.is_set())
                 self.assertEqual(stub.db_password.get_calls, 0)
 
@@ -531,19 +547,19 @@ class StopCancelErrorTests(R14Case):
         for label, err, _keep in SECRET_ERRORS:
             with self.subTest(error=label):
                 self.prints.clear()
-                stop_with_cancel_error(err, engine=False)
-                lines = self._cancel_lines()
+                stub = stop_with_cancel_error(err, engine=False)
+                lines = self._cancel_lines(stub)
                 self.assertEqual(len(lines), 1)
                 if err is ERR3:
-                    self.assert_same("print", lines[0], "Stop: cancel failed: " + err)
+                    self.assert_same("results_text", lines[0], "Stop: cancel failed: " + err)
                 else:
-                    self.assert_no_leak("print", self.prints)
+                    self.assert_no_leak("results_text", self._sinks(stub))
 
     def test_ac15_engine_without_stored_password(self):
         self.prints.clear()
-        stop_with_cancel_error(ERR1, password=None)
-        self.assert_no_leak("print", self.prints)
-        self.assertEqual(len(self._cancel_lines()), 1)
+        stub = stop_with_cancel_error(ERR1, password=None)
+        self.assert_no_leak("results_text", self._sinks(stub))
+        self.assertEqual(len(self._cancel_lines(stub)), 1)
 
 
 # ---------------------------------------------------------------- AC-16 (P1-P6, P12)
@@ -589,8 +605,10 @@ class RunPlainErrorUnchangedTests(R14Case):
                                 actual["showerror"],
                                 [["Query Error", f"Failed to execute query:\n\n{err}"]],
                             )
-                        if debug:
-                            self.assertIn(f"Error Message: {err}", actual["prints"])
+                        # T29: no debug block on the console (debug or not)
+                        self.assertEqual(actual["prints"], [])
+                        if debug and dialog_open:
+                            self.assertIn("Debug Traceback:\n", actual["inserted"])
 
     def test_ac16_on_query_error_direct_unchanged(self):
         for label, err in PLAIN_ERRORS:
@@ -606,12 +624,14 @@ class RunPlainErrorUnchangedTests(R14Case):
                     "Query Error", f"Failed to execute query:\n\n{err}"
                 )
 
-    def test_ac16_stop_print_unchanged(self):
+    def test_ac16_stop_line_unchanged(self):
+        """Same text as before, now in Execution Logs instead of the console."""
         for label, err in PLAIN_ERRORS:
             with self.subTest(error=label):
                 self.prints.clear()
-                stop_with_cancel_error(err)
-                self.assertEqual(self.prints, [f"Stop: cancel failed: {err}"])
+                stub = stop_with_cancel_error(err)
+                self.assertEqual(self.prints, [])
+                self.assertEqual(self._cancel_lines(stub), [f"Stop: cancel failed: {err}"])
 
 
 # ---------------------------------------------------------------- AC-17 (static)

@@ -5,6 +5,7 @@ threading.Thread is patched so the worker only runs when the test says so;
 root.after callbacks are collected. No Tk window.
 """
 
+import functools
 import os
 import sys
 import tempfile
@@ -112,7 +113,10 @@ def make_stub(engine, info=None):
     stub.profile_combo = _Entry("P1")
     stub.root = mock.Mock(name="root")
     stub.after_calls = []
-    stub.root.after.side_effect = lambda _ms, fn: stub.after_calls.append(fn)
+    # T29: workers also queue root.after(0, _handoff_log, line)
+    stub.root.after.side_effect = lambda _ms, fn, *args: stub.after_calls.append(
+        functools.partial(fn, *args)
+    )
     stub._prepare_run_sql = mock.Mock(side_effect=lambda jobs: [j["query"] for j in jobs])
     stub._confirm_data_change = mock.Mock(return_value=True)
     stub._start_stoppable_run = mock.Mock()

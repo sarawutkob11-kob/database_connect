@@ -4,6 +4,7 @@ Mixed into DatabaseConnectorGUI. Never import database_connect_gui here: the
 app runs as __main__, so an import would load a second copy of the module.
 """
 
+import logging
 import tkinter as tk
 from typing import Optional
 
@@ -334,4 +335,4 @@ class HandoffGlueMixin:
             self.results_text.insert(tk.END, line + "\n")
             self.results_text.see(tk.END)
         except (AttributeError, tk.TclError):
-            print(line)
+            logging.getLogger("database_connect_gui").warning(line)
