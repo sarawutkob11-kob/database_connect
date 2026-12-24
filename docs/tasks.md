@@ -7,4 +7,4 @@
 ### Round 27 (เลื่อน)
 - กลุ่ม D (D1–D4, AC-33..AC-39) ดู `docs/spec.md`; 🟢 6 ข้อใน `docs/review.md`
 - จากผลตรวจ 2026-12-24: Load Excel/Reset Parameter dialog ช้าเมื่อค่าหลายพัน (checkbox ต่อค่า; หน้าตาจะเปลี่ยน); บรรทัด SQL เดียวยาวมากยังไฮไลต์ช้า; Export CSV บน main thread (100k ค้าง 3.3 s); Export Excel write-only ตาม FIX_PLAN 11.4 (100k ใช้ 1.3 GB); Y1 auto-sync timer ผูก dialog ของ Excel tool; Y2 Stop ไม่หยุด Tables; Y3 Connect บน main thread (Oracle ค้างถึง 20 s); Y4 `*.tmp.xlsx` ค้างเมื่อปิดระหว่าง export; Y5 handoff ไม่ปิด pipe handle เมื่อ error ติดกัน
-- จาก review T37–T39: Stop ยกเลิก query PostgreSQL ไม่ได้ (pg8000 ไม่มี cancel → `pg_cancel_backend` คู่กับ Y2); pin `pg8000>=1.31,<2` (T37 พึ่ง `_usock`); 🟢 อื่นใน `docs/review.md`
+- จาก review T37–T39: Stop ยกเลิก query PostgreSQL ไม่ได้ (pg8000 ไม่มี cancel → `pg_cancel_backend` คู่กับ Y2); Test Connection ของ PostgreSQL ไม่มีเพดานเวลาหลัง connect (ผู้ใช้เลือกทำคู่กับ Y3); 🟢 อื่นใน `docs/review.md`

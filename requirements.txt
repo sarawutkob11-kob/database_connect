@@ -1,0 +1,5 @@
+# Version pins the code depends on. Not a full dependency list.
+
+# unblock_pg_socket() (T37) uses pg8000's private socket attribute `_usock`
+# (checked on 1.31.5). Without it, PostgreSQL queries over 10 s fail again.
+pg8000>=1.31,<2
