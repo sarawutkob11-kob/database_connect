@@ -2,7 +2,7 @@
 
 Pure source analysis: nothing is imported except in the final smoke test.
 Files checked: database_connect_gui.py, handoff_*.py and the new modules
-sql_classify.py, sql_reset.py, ui_theme.py (skipped when absent).
+sql_classify.py, sql_reset.py, ui_theme.py, pg_session.py (skipped when absent).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
 
-EXTRA_MODULES = ("sql_classify.py", "sql_reset.py", "ui_theme.py")
+EXTRA_MODULES = ("sql_classify.py", "sql_reset.py", "ui_theme.py", "pg_session.py")
 
 # Allowlists: {(file name, "reason")} -- an import that truly must sit mid-file.
 # Key = (file name, imported module name). Keep empty unless a real need exists

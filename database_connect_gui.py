@@ -44,6 +44,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 
 # --- Local ---
+import pg_session
 from handoff_gui import HandoffGlueMixin
 from sql_reset import SqlInListResetMixin
 from sql_classify import (  # noqa: F401
@@ -2923,6 +2924,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     # ---------------------------------------------------------------
     _active_profile: Optional[str] = None
     _batch_running: bool = False
+    _cancelling: bool = False  # Stop is cancelling PostgreSQL queries; main thread only
     _connect_closing: Optional[threading.Event] = None  # tells the Connect worker we are closing
     _connecting: bool = False  # main thread only
     _jobs_save_blocked: bool = False
@@ -3265,6 +3267,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             ),
         )
         self._active_db_connections = {}  # pool record -> DBAPI connection in use
+        self._pg_queries: Dict[Any, pg_session.PgQuery] = {}  # the PostgreSQL ones among them
         self._active_db_lock = threading.Lock()
 
         self.load_table_mappings()
@@ -8589,16 +8592,24 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         check-in an invalidated connection arrives as None, which used to
         leave the entry behind (app looked busy forever). Connections still
         running on a previous engine are kept, so Stop can still cancel them
-        after a reconnect.
+        after a reconnect. PostgreSQL ones are also kept as PgQuery, which
+        knows the server and login its query has to be cancelled with.
         """
+        is_pg = _is_pg8000(engine)
+        pg_queries = self.__dict__.setdefault("_pg_queries", {})
 
         def _on_checkout(dbapi_connection, record, _proxy):
             with self._active_db_lock:
                 self._active_db_connections[record] = dbapi_connection
+                if is_pg:
+                    pg_queries[record] = pg_session.PgQuery(record, dbapi_connection, engine)
 
         def _on_checkin(_dbapi_connection, record):
             with self._active_db_lock:
                 self._active_db_connections.pop(record, None)
+                query = pg_queries.pop(record, None)
+            if query is not None:
+                pg_session.mark_finished(query)  # may wait for a cut in progress
 
         event.listen(engine, "checkout", _on_checkout)
         event.listen(engine, "checkin", _on_checkin)
@@ -8615,19 +8626,22 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def _is_busy(self) -> bool:
         """A run is in progress: a query/batch/export is running, a single job
-        (▶) is running, the Tables button shows 'Loading', or Connect is waiting."""
+        (▶) is running, the Tables button shows 'Loading', Connect is waiting, or a
+        Stop is still cancelling."""
         return (
             self._is_query_running()
             or bool(getattr(self, "_running_job_ids", None))
             or "Loading" in str(self.inspect_btn.cget("text"))
             or self._connecting
+            or self._cancelling
         )
 
     def _log_blocked(self, action: str) -> None:
         """Write why `action` was refused to Execution Logs. No popup."""
+        # Stop is disabled during Connect, so do not suggest it then
+        hint = "รอให้ Connect เสร็จก่อน" if self._connecting else "รอให้งานเสร็จหรือกด ⏹ Stop ก่อน"
         self.results_text.insert(
-            tk.END,
-            f"⏳ {action}: ทำไม่ได้ระหว่างที่มีงานรันอยู่ — " "รอให้งานเสร็จหรือกด ⏹ Stop ก่อน\n",
+            tk.END, f"⏳ {action}: ทำไม่ได้ระหว่างที่มีงานรันอยู่ — {hint}\n"
         )
         self.results_text.see(tk.END)
 
@@ -8848,11 +8862,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def stop_running_queries(self):
         """Stop button: cancel the query in progress and skip remaining jobs."""
-        if self._connecting or not self._is_busy():  # Connect cannot be stopped
+        # Connect cannot be stopped; a Stop still cancelling must not be sent twice
+        if self._connecting or self._cancelling or not self._is_busy():
             return
         self._stop_event.set()
         with self._active_db_lock:
-            connections = list(self._active_db_connections.values())
+            pg_queries = dict(getattr(self, "_pg_queries", {}))
+            connections = [
+                connection
+                for record, connection in self._active_db_connections.items()
+                if record not in pg_queries
+            ]
         # Only to mask cancel errors; Stop may come before any Connect (no engine yet)
         password = self._connected_password_for(getattr(self, "engine", None))
         cancelled = 0
@@ -8865,6 +8885,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 cancelled += 1
             except Exception as e:
                 self._log_line(f"Stop: cancel failed: {redact_secrets(str(e), password)}")
+        if pg_queries:
+            self._cancel_pg_queries(list(pg_queries.values()), cancelled)
+            return
         if cancelled:
             msg = f"\n⏹ Stop requested — cancelled {cancelled} running query(ies); remaining jobs are skipped.\n"
         else:
@@ -8872,9 +8895,87 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 "\n⏹ Stop requested — remaining jobs are skipped. "
                 "This database driver cannot cancel a running query, so the current one finishes first.\n"
             )
-        self.results_text.insert(tk.END, msg)
-        self._add_stop_line(msg)
+        self._write_stop_line(msg)
+
+    def _write_stop_line(self, line: str) -> None:
+        """Main thread: a Stop line that stays when the end of the run clears the Logs."""
+        self.results_text.insert(tk.END, line)
+        self._add_stop_line(line)
         self.results_text.see(tk.END)
+
+    def _cancel_pg_queries(self, queries: List[pg_session.PgQuery], cancelled: int) -> None:
+        """Main thread: cancel PostgreSQL queries in the background and report as the
+        results come in. `cancelled`: queries of other databases already cancelled."""
+        self._write_stop_line(
+            f"\n⏹ Stop requested — cancelling {len(queries) + cancelled} running query(ies); "
+            "remaining jobs are skipped.\n"
+        )
+        pending = list(queries)
+
+        def on_event(result: Optional[pg_session.CancelResult]) -> bool:
+            nonlocal cancelled
+            if result is not None:
+                pending.remove(result.query)
+                cancelled += result.outcome is pg_session.CancelOutcome.CANCELLED
+                self._report_pg_stop(result)
+                return False
+            self._cancelling = False
+            for query in pending:  # their threads could not be started
+                self._report_pg_stop(self._cut_pg_query(query, "can't start new thread"))
+            if cancelled:
+                self._write_stop_line(
+                    f"\n⏹ Stop requested — cancelled {cancelled} running query(ies); "
+                    "remaining jobs are skipped.\n"
+                )
+            return True
+
+        events: "queue.SimpleQueue" = queue.SimpleQueue()
+        self._cancelling = True
+        try:
+            threading.Thread(
+                target=pg_session.stop_queries, args=(queries, events), daemon=True
+            ).start()
+        except RuntimeError:  # out of threads
+            events.put(None)
+        self._poll_events(events, on_event)
+
+    @staticmethod
+    def _cut_pg_query(query: pg_session.PgQuery, reason: str) -> pg_session.CancelResult:
+        """Cut a query that could not be cancelled. Does not wait for it to end."""
+        outcome = (
+            pg_session.CancelOutcome.CANCEL_FAILED
+            if pg_session.sever(query)
+            else pg_session.CancelOutcome.ALREADY_ENDED
+        )
+        return pg_session.CancelResult(query, outcome, reason)
+
+    def _report_pg_stop(self, result: pg_session.CancelResult) -> None:
+        """Main thread: log how one PostgreSQL query was stopped (a cancelled one
+        is only counted, in the last line)."""
+        outcome, query = result.outcome, result.query
+        if outcome is pg_session.CancelOutcome.CANCELLED:
+            return
+        if outcome is pg_session.CancelOutcome.ALREADY_ENDED:
+            self._write_stop_line("⏹ Stop — query จบก่อนที่คำสั่งยกเลิกมีผล\n")
+            return
+        if outcome is pg_session.CancelOutcome.CANCEL_FAILED:
+            reason = redact_secrets(result.reason, query.engine.url.password)
+            cause = f"ยกเลิก query ไม่สำเร็จ ({reason})"
+        else:
+            cause = (
+                "ส่งคำสั่งยกเลิกแล้ว แต่ query ไม่จบภายใน "
+                f"{pg_session.QUERY_END_TIMEOUT_S:g} s"
+            )
+        if not query.severed:
+            self._write_stop_line(
+                f"⏹ Stop — {cause} และตัด connection ไม่ได้ — งานอาจยังรอ server อยู่\n"
+            )
+            return
+        self._write_stop_line(f"⏹ Stop — {cause} จึงตัด connection ของ query นี้\n")
+        self._write_stop_line(
+            "⚠ ไม่ทราบว่า INSERT/UPDATE (หรือคำสั่งแก้ข้อมูลอื่น) สำเร็จบน server หรือไม่ "
+            "— ตรวจสอบก่อนรันซ้ำ\n"
+        )
 
     def _register_stop_button(self, button):
         self._stop_buttons.append(button)

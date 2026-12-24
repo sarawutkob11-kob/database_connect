@@ -30,6 +30,7 @@ FOUND_OUTSIDE_INIT = {
     "_active_profile",
     "_batch_popups",
     "_batch_running",
+    "_cancelling",  # T43, class-level default
     "_connect_closing",  # T41, class-level default
     "_connecting",  # T41, class-level default
     "_dbg_details_btn",
@@ -76,6 +77,7 @@ EXPECTED_DEFAULTS = {
     "_active_profile": None,
     "_batch_popups": [],
     "_batch_running": False,
+    "_cancelling": False,
     "_connect_closing": None,
     "_connecting": False,
     "_jobs_save_blocked": False,
