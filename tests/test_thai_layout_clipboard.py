@@ -13,6 +13,8 @@ from tkinter import ttk
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_clipboard  # noqa: E402
 
 THAI = "Thai_sarau"  # any non-latin keysym
 
@@ -38,6 +40,7 @@ class ThaiLayoutClipboardTest(unittest.TestCase):
             cls.root = tk.Tk()
         except tk.TclError:
             raise unittest.SkipTest("no display")
+        _fake_clipboard.install(cls.root)
         cls.root.geometry("200x100+0+0")
         app.install_thai_layout_clipboard_bindings(cls.root)
         app.install_thai_layout_clipboard_bindings(cls.root)  # idempotent

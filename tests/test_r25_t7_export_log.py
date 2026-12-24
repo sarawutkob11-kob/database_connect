@@ -13,6 +13,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_clipboard  # noqa: E402
 from test_r7_excel_cell_limit import _ExportCase  # noqa: E402
 
 BAD = "\x0b\x00\x01\x08\x0e\x1f"
@@ -89,6 +91,7 @@ class PasteNotLoggedTests(unittest.TestCase):
             self.root = app.tk.Tk()
         except app.tk.TclError as e:  # pragma: no cover
             self.skipTest(f"Tk not available: {e}")
+        _fake_clipboard.install(self.root)
         self.root.withdraw()
         self.addCleanup(self._destroy)
         tmp = tempfile.TemporaryDirectory()

@@ -27,6 +27,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_clipboard  # noqa: E402
 
 # Windows keycodes of the letter keys (locked here on purpose; T21 turns them
 # into named constants but the values stay).
@@ -78,6 +80,7 @@ class _MainWindowBase(unittest.TestCase):
             cls.root = tk.Tk()
         except tk.TclError as exc:
             raise unittest.SkipTest(f"no display: {exc}")
+        _fake_clipboard.install(cls.root)
         cls.root.geometry("+0+0")
         cls._tmp = tempfile.TemporaryDirectory()
         cls._patches = [
@@ -368,6 +371,7 @@ class SearchCtrlKeyTests(unittest.TestCase):
             cls.root = tk.Tk()
         except tk.TclError as exc:
             raise unittest.SkipTest(f"no display: {exc}")
+        _fake_clipboard.install(cls.root)
         cls.root.geometry("+0+0")
         cls._tmp = tempfile.TemporaryDirectory()
         cls._patches = [
@@ -507,6 +511,7 @@ class ThaiLayoutBindingTests(unittest.TestCase):
             cls.root = tk.Tk()
         except tk.TclError as exc:
             raise unittest.SkipTest(f"no display: {exc}")
+        _fake_clipboard.install(cls.root)
         cls.root.geometry("+0+0")
 
     @classmethod

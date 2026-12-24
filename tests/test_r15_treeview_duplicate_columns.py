@@ -19,6 +19,8 @@ from tkinter import ttk  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_clipboard  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -28,6 +30,7 @@ def _make_root():
         root = tk.Tk()
     except tk.TclError as exc:  # no display
         raise unittest.SkipTest(f"Tk not available: {exc}")
+    _fake_clipboard.install(root)
     root.withdraw()
     return root
 

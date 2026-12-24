@@ -15,6 +15,8 @@ from tkinter import ttk
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_clipboard  # noqa: E402
 
 KC_A, KC_C, KC_V, KC_X, KC_Y, KC_Z = 65, 67, 86, 88, 89, 90
 EN = "c"
@@ -41,6 +43,7 @@ class _TkCase(unittest.TestCase):
             cls.root = tk.Tk()
         except tk.TclError as exc:
             raise unittest.SkipTest(f"Tk unavailable: {exc}")
+        _fake_clipboard.install(cls.root)
         cls.root.withdraw()
 
     @classmethod

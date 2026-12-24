@@ -12,6 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import database_connect_gui as app  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fake_clipboard  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -61,6 +63,7 @@ class RealTkTests(unittest.TestCase):
     def setUpClass(cls):
         try:
             cls.root = tk.Tk()
+            _fake_clipboard.install(cls.root)
             cls.root.withdraw()
         except tk.TclError as exc:
             raise unittest.SkipTest(f"no display: {exc}")
