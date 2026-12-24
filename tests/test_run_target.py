@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 ConnectionInfo = app.ConnectionInfo
@@ -270,7 +271,7 @@ class NoPasswordTests(unittest.TestCase):
         with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
             app, "messagebox"
         ):
-            stub.connect_database()
+            connect_and_wait(stub)
         ci = stub._run_target.info
         texts = [
             repr(ci),
@@ -297,7 +298,7 @@ class ConnectSnapshotTests(unittest.TestCase):
         with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
             app, "messagebox"
         ) as mb:
-            stub.connect_database()
+            connect_and_wait(stub)
         mb.showerror.assert_not_called()
         return engine
 
@@ -354,7 +355,7 @@ class ConnectSnapshotTests(unittest.TestCase):
         ), mock.patch.object(GUI, "_show_connection_error") as show_err, mock.patch.object(
             GUI, "_track_engine_connections"
         ):
-            stub.connect_database()
+            connect_and_wait(stub)
         show_err.assert_called_once()
         self.assertIsNone(stub.engine)
         self.assertIsNone(stub._run_target)

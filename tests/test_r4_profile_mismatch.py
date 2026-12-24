@@ -9,6 +9,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -269,7 +270,7 @@ class ProfileMismatchEntryPointTests(unittest.TestCase):
         with mock.patch.object(app, "create_engine", return_value=new_engine), mock.patch.object(
             app, "messagebox"
         ) as messagebox:
-            stub.connect_database()
+            connect_and_wait(stub)
 
         self.assertIs(stub.engine, new_engine)
         self.assertIsInstance(stub._run_target, app.RunTarget)

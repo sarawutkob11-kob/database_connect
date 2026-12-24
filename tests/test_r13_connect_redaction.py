@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 from test_r11_connection_target_snapshot import UAT_SCREEN, make_stub  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
@@ -79,7 +80,7 @@ class _ConnectBase(_LeakAsserts):
         with mock.patch.object(app, "create_engine", **ce_kw), mock.patch.object(
             app, "messagebox"
         ) as mb, mock.patch("builtins.print", side_effect=self._print):
-            stub.connect_database()
+            connect_and_wait(stub)
         return engine, mb
 
 

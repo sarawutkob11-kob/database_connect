@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 
 BLOCK_PREFIX = "⏳ "
 
@@ -188,7 +189,7 @@ class ConnectIdleTests(unittest.TestCase):
         with mock.patch.object(
             app, "create_engine", return_value=new_engine
         ) as ce, mock.patch.object(app, "messagebox") as mb:
-            stub.connect_database()
+            connect_and_wait(stub)
         ce.assert_called_once()
         self.assertIs(stub.engine, new_engine)
         old_engine.dispose.assert_called_once_with()

@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 ConnectionInfo = app.ConnectionInfo
@@ -238,7 +239,7 @@ def connect(stub, engine=None, fail=False, refused=False):
     else:
         kw = dict(return_value=engine if engine is not None else mock.MagicMock(name="eng"))
     with mock.patch.object(app, "create_engine", **kw), mock.patch.object(app, "messagebox") as mb:
-        stub.connect_database()
+        connect_and_wait(stub)
     if not fail and not refused:
         mb.showerror.assert_not_called()
     return mb
@@ -895,7 +896,7 @@ class ConnectedPasswordTests(_ListTablesBase):
         with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
             app, "messagebox"
         ) as mb, mock.patch("builtins.print", side_effect=self._capture_print):
-            stub.connect_database()
+            connect_and_wait(stub)
         mb.showerror.assert_not_called()
         self.assertEqual(stub._connected_password_for(engine), UAT_PW)
         ci = stub._run_target.info

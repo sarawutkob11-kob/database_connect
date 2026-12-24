@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_handoff_group as tg  # noqa: E402
 import test_r15_export_duplicate_columns as te  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 
 app = tg.app
 hw = tg.hw
@@ -195,6 +196,7 @@ class DisposeCallSiteTests(_EngineSites):
         stub.inspect_btn = mock.Mock()
         stub.status_label = mock.Mock()
         stub._show_connection_error = mock.Mock()
+        stub.profile_combo = mock.Mock(get=mock.Mock(return_value=""))
         stub._track_engine_connections = mock.Mock()
         stub.get_connection_string = mock.Mock(return_value="mysql+pymysql://u@h/db")
         stub.get_connect_args = mock.Mock(return_value={})
@@ -215,7 +217,7 @@ class DisposeCallSiteTests(_EngineSites):
         with mock.patch.object(app, "_suppressed_log_sink", lines.append), mock.patch.object(
             app, "create_engine", return_value=bad
         ), mock.patch.object(app, "messagebox", mock.Mock()):
-            stub.connect_database()
+            connect_and_wait(stub)
         bad.dispose.assert_called_once()
         stub._replace_engine.assert_called_once_with(None)
         stub.status_label.config.assert_called()

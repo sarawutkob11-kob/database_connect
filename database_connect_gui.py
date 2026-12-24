@@ -10,6 +10,7 @@ import json
 import logging
 import math as _math
 import os
+import queue
 import re
 import sys
 import tempfile
@@ -17,7 +18,7 @@ import threading
 import time
 import traceback
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     Any,
     BinaryIO,
@@ -370,6 +371,26 @@ def _error_log_summary(exc: BaseException, *secrets: Optional[str]) -> str:
     return f"{type_name} {code or 'code=-'}"
 
 
+# Longest wait for one server reply while a PostgreSQL connection is being opened
+# or tested; queries run after that have no limit.
+PG_RESPONSE_TIMEOUT_S = 10
+
+
+def _is_pg8000(engine: Any) -> bool:
+    return isinstance(engine, Engine) and engine.dialect.driver == "pg8000"
+
+
+def _set_pg_socket_timeout(dbapi_connection: Any, seconds: Optional[float]) -> None:
+    try:
+        sock = dbapi_connection._usock
+        if sock is not None:  # None: pg8000 has already closed the connection
+            sock.settimeout(seconds)
+    except (AttributeError, OSError) as error:
+        logging.getLogger("database_connect_gui").warning(
+            "PostgreSQL socket timeout not changed (%s)", type(error).__name__
+        )
+
+
 def unblock_pg_socket(engine: Any, db_type: str) -> None:
     """Make a PostgreSQL engine's sockets blocking once connected.
 
@@ -380,17 +401,26 @@ def unblock_pg_socket(engine: Any, db_type: str) -> None:
         return
 
     def _on_connect(dbapi_connection: Any, _record: Any) -> None:
-        try:
-            dbapi_connection._usock.settimeout(None)
-        except (AttributeError, OSError) as error:
-            import logging
+        _set_pg_socket_timeout(dbapi_connection, None)
 
-            logging.getLogger("database_connect_gui").warning(
-                "PostgreSQL socket timeout not cleared (%s)", type(error).__name__
-            )
+    # appended: SQLAlchemy's own on-connect queries stay under the connect timeout
+    event.listen(engine, "connect", _on_connect)
 
-    # insert=True: ahead of SQLAlchemy's own on-connect queries
-    event.listen(engine, "connect", _on_connect, insert=True)
+
+def probe_connection(engine: Any, db_type: str) -> None:
+    """SELECT 1 for Connect and Test Connection; PostgreSQL keeps the reply limit."""
+    query = "SELECT 1 FROM DUAL" if db_type == "Oracle" else "SELECT 1"
+    limited = None
+    try:
+        with engine.connect() as connection:
+            if _is_pg8000(engine):
+                limited = connection.connection.dbapi_connection
+                _set_pg_socket_timeout(limited, PG_RESPONSE_TIMEOUT_S)
+            connection.execute(text(query))
+    finally:
+        # lifted only after the rollback on check-in, which also waits for a reply
+        if limited is not None:
+            _set_pg_socket_timeout(limited, None)
 
 
 def preserve_unreadable_file(path):
@@ -871,6 +901,63 @@ class RunTarget:
 
     engine: Any
     info: Optional[ConnectionInfo]  # None only for engines set without connect_database
+
+
+@dataclass(frozen=True)
+class ConnectRequest:
+    """Everything one Connect needs, captured on the main thread when it is pressed."""
+
+    db_type: str
+    connection_string: str = field(repr=False)
+    password: str = field(repr=False)
+    connect_args: Dict[str, Any]
+    info: ConnectionInfo
+    database: str  # as typed, for the success message (info.database is stripped)
+    odbc_driver: Optional[str] = None  # SQL Server only
+
+
+@dataclass(frozen=True)
+class ConnectFailure:
+    """What _connect_worker sends instead of an engine."""
+
+    error: BaseException
+    dispose_error: Optional[BaseException] = None
+
+
+def _connect_worker(
+    request: ConnectRequest, results: "queue.SimpleQueue", closing: threading.Event
+) -> None:
+    """Background part of Connect: puts the tested engine or a ConnectFailure in
+    `results`, exactly once. Knows nothing about the GUI, so it cannot touch Tk.
+    """
+    engine, db_type = None, request.db_type
+    try:
+        engine = create_engine(
+            request.connection_string,
+            connect_args=request.connect_args,
+            # Check a pooled connection before each use and reconnect if the
+            # server/firewall dropped it while idle (e.g. ORA-03113, DPI-1080)
+            pool_pre_ping=True,
+            # Never reuse a connection older than 30 minutes
+            pool_recycle=1800,
+        )
+        unblock_pg_socket(engine, db_type)
+        probe_connection(engine, db_type)
+    except BaseException as error:  # anything lost here would leave Connect waiting forever
+        dispose_error = None
+        if engine is not None:
+            try:
+                engine.dispose()
+            except Exception as e:
+                dispose_error = e
+        results.put(ConnectFailure(error, dispose_error))
+        return
+    results.put(engine)
+    if closing.is_set():  # the window is gone: nobody will read the result
+        try:
+            engine.dispose()
+        except Exception as dispose_error:
+            log_suppressed("Dispose of engine after close", dispose_error)
 
 
 _TARGET_MISMATCH_NOTE = "  ·  ⚠ ช่อง Details ไม่ตรงกับ connection — กด Connect เพื่อใช้ค่าใหม่"
@@ -2060,6 +2147,27 @@ def ui_tooltip(widget, text, delay_ms=400, wraplength=720):
     widget.bind("<Destroy>", _leave, add="+")
 
 
+def _grab_window(widget: Any) -> str:
+    """Tk path of the window holding this app's grab, "" when none. A path, not a
+    widget: tkinter does not know the list window of an open ttk.Combobox."""
+    try:
+        return str(widget.tk.call("grab", "current", widget._w))
+    except tk.TclError:
+        return ""  # window closed
+
+
+def _return_grab(widget: Any, window: str) -> None:
+    """Give the grab back to `window` after a dialog above it has closed."""
+    if not window or _grab_window(widget):
+        return  # nothing to return, or a newer dialog is modal now
+    try:
+        # a grab on a hidden window would lock the whole app
+        if widget.tk.getboolean(widget.tk.call("winfo", "viewable", window)):
+            widget.tk.call("grab", "set", window)
+    except tk.TclError:
+        pass  # closed meanwhile
+
+
 def ui_dialog(
     parent,
     title,
@@ -2164,11 +2272,13 @@ def ui_dialog(
     except tk.TclError:
         x, y = 200, 200
     dialog.geometry(f"{w}x{h}+{max(x, 0)}+{max(y, 0)}")
+    grab_before = _grab_window(parent)
     try:
         dialog.grab_set()
     except tk.TclError:
         pass
     dialog.wait_window()
+    _return_grab(parent, grab_before)
     return result["value"]
 
 
@@ -2813,6 +2923,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     # ---------------------------------------------------------------
     _active_profile: Optional[str] = None
     _batch_running: bool = False
+    _connect_closing: Optional[threading.Event] = None  # tells the Connect worker we are closing
+    _connecting: bool = False  # main thread only
     _jobs_save_blocked: bool = False
     _last_run_results: Optional[Dict[str, Any]] = None
     _log_buffer: str = ""
@@ -3928,13 +4040,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 if not status_bar.winfo_exists():
                     return
                 busy = self._is_busy()
-                if busy and _run_clock["start"] is None:
+                running = busy and not self._connecting  # Connect has no banner
+                if running and _run_clock["start"] is None:
                     _run_clock["start"] = time.time()
-                elif not busy:
+                elif not running:
                     _run_clock["start"] = None
 
                 # Running banner
-                if busy:
+                if running:
                     elapsed = int(time.time() - (_run_clock["start"] or time.time()))
                     text, value = self._running_banner_state(elapsed)
                     if value is not None:
@@ -7952,7 +8065,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def get_connect_args(self, db_type):
         if db_type == "PostgreSQL":
-            return {"timeout": 10}
+            return {"timeout": PG_RESPONSE_TIMEOUT_S}
         if db_type == "MySQL":
             return {"connect_timeout": 10}
         if db_type == "Microsoft SQL Server":
@@ -7977,56 +8090,67 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             )
             return
 
-        engine = None
         try:
             self.results_text.insert(tk.END, f"Connecting to {db_type} database...\n")
             self.results_text.see(tk.END)
             connection_string = self.get_connection_string(
                 db_type, user, password, host, port, database
             )
-            engine = create_engine(
-                connection_string,
-                connect_args=self.get_connect_args(db_type),
-                # Check a pooled connection before each use and reconnect if the
-                # server/firewall dropped it while idle (e.g. ORA-03113, DPI-1080)
-                pool_pre_ping=True,
-                # Never reuse a connection older than 30 minutes
-                pool_recycle=1800,
-            )
-            unblock_pg_socket(engine, db_type)
-            self._track_engine_connections(engine)
-            with engine.connect() as connection:
-                connection.execute(
-                    text("SELECT 1 FROM DUAL" if db_type == "Oracle" else "SELECT 1")
-                )
         except Exception as error:
-            # The failed engine is never used; the previous connection is
-            # closed too, so Run cannot go to a target the status says is gone
-            if engine is not None:
-                try:
-                    engine.dispose()
-                except Exception as dispose_error:
-                    log_suppressed("Dispose of failed engine", dispose_error)
-            self._replace_engine(None)
-            self.execute_btn.config(state="disabled")
-            self.inspect_btn.config(state="disabled")
-            self.status_label.config(text="❌ Connection Failed", foreground="#e74c3c")
-            # A driver error can echo the connection string (SQL Server: PWD=...)
-            message = redact_secrets(str(error), password)
-            self.results_text.insert(tk.END, f"❌ Connection Error: {message}\n\n")
-            self.results_text.see(tk.END)
-            self._show_connection_error(message)
+            self._connect_failed(error, db_type, password)
             return
 
-        info = ConnectionInfo(
-            profile=self.profile_combo.get() or "",
+        request = ConnectRequest(
             db_type=db_type,
-            user=user.strip(),
-            host=host.strip(),
-            port=port,
-            database=database.strip(),
+            connection_string=connection_string,
+            password=password,
+            connect_args=self.get_connect_args(db_type),
+            info=ConnectionInfo(
+                profile=self.profile_combo.get() or "",
+                db_type=db_type,
+                user=user.strip(),
+                host=host.strip(),
+                port=port,
+                database=database.strip(),
+            ),
+            database=database,
+            odbc_driver=(
+                self.sqlserver_odbc_driver if db_type == "Microsoft SQL Server" else None
+            ),
         )
-        self._replace_engine(engine, info, password=password)
+        self._connecting = True
+        self.status_label.config(text="⏳ Connecting...", foreground="#f39c12")
+        self._apply_run_lock(True)  # now, not at the next 300 ms poll
+        results: "queue.SimpleQueue" = queue.SimpleQueue()
+        self._connect_closing = threading.Event()
+        threading.Thread(
+            target=_connect_worker, args=(request, results, self._connect_closing), daemon=True
+        ).start()
+        self._poll_events(results, lambda outcome: self._finish_connect(request, outcome))
+
+    EVENT_POLL_MS = 50
+
+    def _poll_events(self, events: "queue.SimpleQueue", handle: Callable[[Any], bool]) -> None:
+        """Main thread: pass what a worker puts in `events` to `handle` until it
+        returns True. The poll ends with the main window."""
+        while not events.empty():  # this poll is the only reader
+            if handle(events.get()):
+                return
+        self._poll_root().after(self.EVENT_POLL_MS, lambda: self._poll_events(events, handle))
+
+    def _finish_connect(self, request: ConnectRequest, outcome: Any) -> bool:
+        """Main thread: apply the result of _connect_worker."""
+        self._connecting = False  # before any popup: it blocks this callback until closed
+        if isinstance(outcome, ConnectFailure):
+            if outcome.dispose_error is not None:
+                log_suppressed("Dispose of failed engine", outcome.dispose_error)
+            self._connect_failed(outcome.error, request.db_type, request.password)
+            return True
+
+        db_type, database = request.db_type, request.database
+        self._track_engine_connections(outcome)
+        self._replace_engine(outcome, request.info, password=request.password)
+        self._apply_run_lock(False)
         try:
             self.status_label.config(text=f"✅ Connected ({db_type})", foreground="#27ae60")
             self.execute_btn.config(state="normal")
@@ -8034,7 +8158,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             db_info = f"{db_type} database" + (f": {database}" if database else "")
             self.results_text.insert(tk.END, f"✅ Successfully connected to {db_info}\n")
             if db_type == "Microsoft SQL Server":
-                driver = self.sqlserver_odbc_driver
+                driver = request.odbc_driver
                 encrypted = str(driver).lower() in _SQLSERVER_MODERN_DRIVERS
                 self.results_text.insert(
                     tk.END,
@@ -8045,6 +8169,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             messagebox.showinfo("Success", f"Connected to {db_type} database successfully!")
         except tk.TclError:
             pass
+        return True
+
+    def _connect_failed(self, error: BaseException, db_type: str, password: str) -> None:
+        """Main thread: Connect did not work. The previous connection is closed
+        too, so Run cannot go to a target the status says is gone."""
+        self._replace_engine(None)
+        self._apply_run_lock(False)
+        self.execute_btn.config(state="disabled")
+        self.inspect_btn.config(state="disabled")
+        self.status_label.config(text="❌ Connection Failed", foreground="#e74c3c")
+        # A driver error can echo the connection string (SQL Server: PWD=...)
+        message = redact_secrets(str(error), password)
+        self.results_text.insert(tk.END, f"❌ Connection Error: {message}\n\n")
+        self.results_text.see(tk.END)
+        self._show_connection_error(message, db_type)
 
     def _replace_engine(
         self,
@@ -8148,10 +8287,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             return False
         return True
 
-    def _show_connection_error(self, error):
+    def _show_connection_error(self, error, db_type: Optional[str] = None):
         """Connection failed: show the database message and what to check.
         `error` is the message the caller already redacted (or an exception
-        that carries no password) — it is shown as-is."""
+        that carries no password) — it is shown as-is. db_type: the one that was
+        tried (the field may have been edited since); None -> the field."""
         profile = self.profile_combo.get() or "-"
 
         def body(frame):
@@ -8189,7 +8329,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.root,
             "Connection Error",
             "เชื่อมต่อฐานข้อมูลไม่สำเร็จ",
-            f"Profile {profile} ต่อ {self.db_type.get()} ไม่ได้ ข้อความจากฐานข้อมูล:",
+            f"Profile {profile} ต่อ {db_type or self.db_type.get()} ไม่ได้ ข้อความจากฐานข้อมูล:",
             tone="danger",
             build_body=body,
             buttons=(
@@ -8475,11 +8615,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def _is_busy(self) -> bool:
         """A run is in progress: a query/batch/export is running, a single job
-        (▶) is running, or the Tables button shows 'Loading'."""
+        (▶) is running, the Tables button shows 'Loading', or Connect is waiting."""
         return (
             self._is_query_running()
             or bool(getattr(self, "_running_job_ids", None))
             or "Loading" in str(self.inspect_btn.cget("text"))
+            or self._connecting
         )
 
     def _log_blocked(self, action: str) -> None:
@@ -8707,7 +8848,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def stop_running_queries(self):
         """Stop button: cancel the query in progress and skip remaining jobs."""
-        if not self._is_busy():
+        if self._connecting or not self._is_busy():  # Connect cannot be stopped
             return
         self._stop_event.set()
         with self._active_db_lock:
@@ -8757,7 +8898,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self._poll_root().after(300, self._refresh_stop_buttons)
             return
         try:
-            state = "normal" if busy else "disabled"
+            state = "normal" if busy and not self._connecting else "disabled"
             alive = []
             for button in self._stop_buttons:
                 try:
@@ -11831,6 +11972,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             # Export Excel / Run all / single jobs use the engine from a thread
             or self._is_query_running()
             or bool(getattr(self, "_running_job_ids", None))
+            or self._connecting
         )
         if busy:
             self._cancel_deferred_connection_reset()  # never stack two timers
@@ -12045,8 +12187,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             )
             unblock_pg_socket(engine, db_type)
             try:
-                with engine.connect() as conn:
-                    conn.execute(text("SELECT 1 FROM DUAL" if db_type == "Oracle" else "SELECT 1"))
+                probe_connection(engine, db_type)
             finally:
                 engine.dispose()
             elapsed_ms = int((time.perf_counter() - start) * 1000)
@@ -13820,7 +13961,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def on_closing(self):
         """Handle window close event - save current profile as last used"""
-        if self._is_busy() and not messagebox.askyesno(
+        if self._is_busy() and not self._connecting and not messagebox.askyesno(
             "Confirm Exit",
             "A task is still running. Are you sure you want to close the application?",
             parent=self.root,
@@ -13829,6 +13970,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         current_profile = self.profile_combo.get()
         if current_profile and current_profile in self.saved_profiles:
             self.save_last_used_profile(current_profile)
+        if self._connect_closing is not None:
+            self._connect_closing.set()  # before destroy: a late Connect cleans up after itself
         self.stop_handoff_listener()
         self.root.destroy()
 

@@ -14,6 +14,7 @@ own functions and widgets, in an isolated test folder:
 """
 
 import datetime
+import gc
 import json
 import os
 import re
@@ -409,6 +410,9 @@ class DBConnectorLibrary:
             pass
         self.root = None
         self.app = None
+        # Free the closed window's Tk images here: if a later Connect or run thread
+        # collects them, each one blocks that thread for 1 s ("not in main loop")
+        gc.collect()
 
     def _on_tk_error(self, exc, val, tb):
         import traceback
@@ -625,6 +629,12 @@ class DBConnectorLibrary:
     @keyword("เชื่อมต่อฐานข้อมูลทดสอบ")
     def connect(self):
         self.app.connect_database()
+        # Connect runs in a worker thread; its result is applied by the event loop
+        end = time.time() + 15
+        while self.app._connecting:
+            if time.time() > end:
+                raise AssertionError("Connect did not finish within 15 s")
+            self._pump(50)
         self._pump(200)
         self.connection_status_should_be("Connected")
 

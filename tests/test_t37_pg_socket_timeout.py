@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import create_engine, text  # noqa: E402
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 
 TIMEOUT_S = 0.5  # connect timeout used here instead of the app's 10 s
 SLOW_S = 1.2  # server delay for statements containing "slow"
@@ -245,10 +246,11 @@ class PgSocketTimeoutEdgeTests(unittest.TestCase):
 
         return mock.patch(f"{__name__}._result", delayed)
 
-    def test_dialect_setup_queries_run_after_the_reset(self) -> None:
+    def test_dialect_setup_queries_stay_under_the_connect_timeout(self) -> None:
         engine = self._unblocked_engine()
-        with self._slow_server("version"), engine.connect() as conn:
-            self.assertIsNone(self._socket_timeout(conn))
+        with self._slow_server("version"), self.assertRaises(Exception) as caught:
+            engine.connect()
+        self.assertIn("timed out", str(caught.exception))
 
     def test_every_pooled_connection_is_blocking(self) -> None:
         engine = self._unblocked_engine()
@@ -299,7 +301,7 @@ class PgSocketTimeoutEdgeTests(unittest.TestCase):
         with mock.patch.object(app, "messagebox"), mock.patch.object(
             app, "text", lambda _sql: text("select 'slow'")
         ):
-            app.DatabaseConnectorGUI.connect_database(stub)
+            connect_and_wait(stub)
         stub._show_connection_error.assert_not_called()
         engine = stub._track_engine_connections.call_args[0][0]
         self.addCleanup(engine.dispose)

@@ -30,6 +30,8 @@ FOUND_OUTSIDE_INIT = {
     "_active_profile",
     "_batch_popups",
     "_batch_running",
+    "_connect_closing",  # T41, class-level default
+    "_connecting",  # T41, class-level default
     "_dbg_details_btn",
     "_excel_selected_values",
     "_job_run_buttons",
@@ -74,6 +76,8 @@ EXPECTED_DEFAULTS = {
     "_active_profile": None,
     "_batch_popups": [],
     "_batch_running": False,
+    "_connect_closing": None,
+    "_connecting": False,
     "_jobs_save_blocked": False,
     "_last_run_results": None,
     "_popup_cascade": -1,

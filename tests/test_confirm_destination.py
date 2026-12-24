@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import database_connect_gui as app  # noqa: E402
+from _connect import connect_and_wait  # noqa: E402
 from test_run_target import (  # noqa: E402
     capture_confirm_dialog,
     make_stub,
@@ -131,7 +132,7 @@ class ProfileSnapshotTests(unittest.TestCase):
         with mock.patch.object(app, "create_engine", return_value=engine), mock.patch.object(
             app, "messagebox"
         ):
-            stub.connect_database()
+            connect_and_wait(stub)
         stub.profile_combo.set("P2")
         stub.db_host.set("host2")
         _r, labels, _c = capture_confirm_dialog(stub, DML)
