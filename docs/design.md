@@ -5,7 +5,7 @@
 ## ข้อจำกัดที่รู้แล้ว — Stop กับ PostgreSQL (`pg_session.py`, Round 27)
 - พึ่ง private attribute ของ pg8000 (`_usock`, `_backend_key_data`); ถ้าหาย Stop จะยกเลิกหรือตัดไม่ได้
 - ห้ามใช้ execution option `isolation_level` กับ engine PostgreSQL
-- ช่วงก่อน checkout Stop ยกเลิกไม่ได้; เพดาน 10 s มีเฉพาะการต่อ connection ใหม่ ไม่รวม pre-ping (ดู 🟠 ใน `docs/review.md`)
+- ช่วงก่อน checkout ไม่มี query ให้ยกเลิก: การต่อ connection ใหม่และ pre-ping มีเพดาน 10 s ต่อการรอคำตอบหนึ่งครั้ง และถ้ากด Stop แล้ว `_hold_when_stopped` จะไม่ส่งคำสั่ง (Run / Job / Run all / Export; ไม่รวม Tables)
 
 ## ข้อจำกัดที่รู้แล้ว — การแยก/จำแนก SQL (หลัง Round 24)
 
