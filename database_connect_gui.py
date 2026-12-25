@@ -614,8 +614,9 @@ def _excel_writer_saved_on_success(handle: BinaryIO) -> Iterator[Any]:
     writer.close()
 
 
-# Waits (seconds) before each retry of the final rename. Antivirus / OneDrive
-# often hold a just-closed file for a moment: PermissionError only, then give up.
+# Waits (seconds) before each retry of the final rename or the temp delete.
+# Antivirus / OneDrive often hold a just-closed file for a moment:
+# PermissionError only, then give up.
 EXPORT_REPLACE_RETRY_DELAYS: Tuple[float, ...] = (0.2, 0.5, 1.0)
 
 
@@ -633,8 +634,16 @@ def _replace_export_with_retry(temp_path: str, file_path: str) -> None:
 
 
 def _discard_export_temp(temp_path: str) -> Optional[str]:
-    """Best-effort delete; returns "<Type>: <message>" when it failed, else None."""
+    """Best-effort delete, retried on PermissionError like the final rename;
+    returns "<Type>: <message>" when it failed, else None. It sleeps between
+    tries, so call it from a worker thread only."""
     try:
+        for delay in EXPORT_REPLACE_RETRY_DELAYS:
+            try:
+                os.remove(temp_path)
+                return None
+            except PermissionError:
+                time.sleep(delay)
         os.remove(temp_path)
     except FileNotFoundError:
         return None
@@ -11607,7 +11616,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
             self.root.after(0, _write)
 
-        def on_done(ok, failed, skipped, warnings, elapsed, fatal_error):
+        def on_done(ok, failed, skipped, warnings, elapsed, fatal_error, not_exported):
             self.export_excel_btn.config(state="normal", text="⇩  Export")
             self.results_text.insert(tk.END, f"\n{SEPARATOR_LINE}\n")
             if fatal_error:
@@ -11616,6 +11625,27 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 self.results_text.insert(tk.END, f"Error: {fatal_error}\n\n")
                 self.results_text.see(tk.END)
                 messagebox.showerror("Export Error", f"Export Excel ไม่สำเร็จ:\n\n{fatal_error}")
+                return
+            if not_exported:
+                kept = os.path.exists(file_path)
+                self.results_text.insert(tk.END, f"⏹ Export Excel Stopped ({elapsed:.2f}s)\n")
+                self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
+                self.results_text.insert(tk.END, f"❌ Failed: {failed}\n")
+                self.results_text.insert(tk.END, f"⏭️ Skipped (not SELECT): {skipped}\n")
+                self.results_text.insert(
+                    tk.END,
+                    "📁 Not exported — "
+                    + ("existing file was not changed" if kept else "no file was created")
+                    + f": {file_path}\n",
+                )
+                self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
+                self.results_text.see(tk.END)
+                messagebox.showinfo(
+                    "Export Stopped",
+                    "⏹ หยุดแล้ว ไม่ได้ export ข้อมูล\n\n"
+                    + ("ไฟล์เดิมไม่ถูกเปลี่ยน" if kept else "ไม่ได้สร้างไฟล์")
+                    + f"\n📁 {file_path}\n\nFailed: {failed} | Skipped: {skipped}",
+                )
                 return
             self.results_text.insert(tk.END, f"🏁 Export Excel Completed ({elapsed:.2f}s)\n")
             self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
@@ -11655,6 +11685,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             used_names = set()
             ok = failed = skipped = warnings = 0
             fatal_error = None
+            not_exported = False  # stopped before any job exported its data
             start_all = time.time()
 
             def strip_illegal(value):
@@ -12018,18 +12049,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                             )
                             force_literal_strings(writer.sheets[sheet])
 
+                    # Decided once here: a Stop pressed later must not change it
+                    not_exported = stop_event.is_set() and ok + warnings == 0
                     if not writer.sheets:
-                        # Stopped before the first job: a workbook needs one sheet
-                        pd.DataFrame(
-                            {
-                                "Status": ["Stopped"],
-                                "Message": ["Export was stopped before any job ran"],
-                            }
-                        ).to_excel(writer, sheet_name="Export", index=False)
+                        # Stopped before any sheet: the temp workbook needs one to be saved
+                        pd.DataFrame().to_excel(writer, sheet_name="Export", index=False)
 
                 temp_handle.close()  # flush fully before replace (Windows: close before rename)
                 try:
-                    _replace_export_with_retry(temp_path, file_path)
+                    if not not_exported:  # else the temp file is discarded below
+                        _replace_export_with_retry(temp_path, file_path)
                 except OSError as replace_err:
                     keep_temp = True
                     fatal_error = (
@@ -12040,7 +12069,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         "Close the file, then rename the kept file to replace it."
                     )
                 else:
-                    temp_path = None  # nothing left to delete
+                    if not not_exported:
+                        temp_path = None  # nothing left to delete
 
             except Exception as e:
                 fatal_error = f"{type(e).__name__}: {redact_secrets(str(e), export_password)}"
@@ -12056,7 +12086,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         log(f"⚠️ Could not delete temporary file: {temp_path} ({remove_error})\n")
 
             elapsed = time.time() - start_all
-            self.root.after(0, lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error))
+            self.root.after(
+                0,
+                lambda: on_done(
+                    ok, failed, skipped, warnings, elapsed, fatal_error, not_exported
+                ),
+            )
 
         threading.Thread(target=_with_stop_event(stop_event, worker), daemon=True).start()
 

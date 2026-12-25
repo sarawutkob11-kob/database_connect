@@ -990,18 +990,15 @@ class StopTests(_R10Case):
         self.assertEqual(len(self.replace_calls), 1)
         self.assert_no_temp_left()
 
-    def test_ac17_stop_before_first_job_writes_the_export_sheet(self):
+    def test_ac17_stop_before_first_job_keeps_the_old_file(self):
         self.make_old_file()
         self.stop_event.set()
 
         self.run_export(standard_jobs())
 
         self.assertEqual(self.read_sql_calls, [])
-        self.assertEqual(sheet_names(self.export_path), ["Export"])
-        cells = dict((c, v) for c, v, _ in workbook_cells(self.export_path)[0][1])
-        self.assertEqual(cells["A1"], "Status")
-        self.assertEqual(cells["A2"], "Stopped")
-        self.assertEqual(len(self.replace_calls), 1)
+        self.assert_target_unchanged()
+        self.assertEqual(self.replace_calls, [])
         self.assert_no_temp_left()
 
 
