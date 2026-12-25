@@ -150,9 +150,15 @@ class NoLimitAfterConnectTests(_FakeServerCase):
     def test_slow_pre_ping_and_the_query_after_it(self) -> None:
         with self.engine.connect() as conn:
             old = conn.connection.dbapi_connection
-        self.server.delay_match = ""  # every statement, the pre-ping included
+        # every statement is slow but under the limit, the pre-ping included (R1:
+        # a pre-ping over the limit is a dead connection); the query is over it
+        ping_delay = LIMIT_S * 0.5
+        self.server.delay_match, self.server.delay_s = "", ping_delay
+        started = time.perf_counter()
         with self.engine.connect() as conn:
+            self.assertGreaterEqual(time.perf_counter() - started, ping_delay)
             self.assertIs(conn.connection.dbapi_connection, old)
+            self.server.delay_match, self.server.delay_s = "slow", self.SLOW_S
             self._slow_query(conn)
 
 

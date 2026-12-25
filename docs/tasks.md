@@ -4,9 +4,20 @@
 
 ## งานเปิด
 
+### แก้จาก review Round 27 (ผู้ใช้อนุมัติ 2026-12-25)
+- [x] R1: PostgreSQL ที่ค้างช่วง pre-ping ต้องจบเอง (🟠 ใน `docs/review.md`)
+  - ไฟล์: `database_connect_gui.py` (`unblock_pg_socket`)
+  - เกณฑ์ผ่าน: Connect สำเร็จแล้ว server รับข้อมูลแต่ไม่ตอบ เมื่อสั่ง Run / Job / Export / Tables งานจบแบบล้มเหลวภายใน 10 s ต่อการรอคำตอบหนึ่งครั้ง (เผื่อ 2 s), ปุ่มกลับมาใช้ได้, connection ที่ค้างไม่ถูกใช้ซ้ำ และรันใหม่ได้เมื่อ server กลับมาตอบ; query ที่ช้ากว่าเพดานยังสำเร็จทั้ง connection แรก, connection ใหม่ใน pool และหลังใช้ connection ซ้ำ (AC-61); ฐานข้อมูลอื่นไม่เปลี่ยน; test ต้อง fail กับโค้ดก่อนแก้
+- [x] R2: Stop บน PostgreSQL ตอนไม่มี query รันอยู่ ไม่บอกว่า driver ยกเลิกไม่ได้ (🟡)
+  - ไฟล์: `database_connect_gui.py` (`stop_running_queries`)
+  - เกณฑ์ผ่าน: engine ที่เป็น pg8000 และไม่มี query ให้ยกเลิก Logs บอกแค่ว่างานที่เหลือถูกข้าม; ข้อความของ Oracle / MySQL / SQL Server และกรณี PostgreSQL มี query รันอยู่คงเดิมทุกตัวอักษร
+- [x] R3: กด Stop ก่อนคำสั่ง PostgreSQL ถูกส่ง แล้วคำสั่งนั้นต้องไม่ถูกส่ง (🟡 ใน `docs/review.md`; ผู้ใช้อนุมัติ 2026-12-25; ทำหลัง R1/R2 ผ่าน)
+  - ไฟล์: `database_connect_gui.py`
+  - Thread: **แตะ thread — เรียก `developer` ด้วย model opus**
+  - เกณฑ์ผ่าน: PostgreSQL ที่ pre-ping ช้าแต่ไม่ค้าง สั่ง Run / Job / Run all / Export ที่เป็น SELECT หรือ UPDATE แล้วกด Stop ก่อน pre-ping เสร็จ → server ไม่ได้รับคำสั่งนั้น ไม่มี commit, Logs บอกว่าหยุดก่อนส่งคำสั่ง ไม่ขึ้นเป็น error, งานที่เหลือถูกข้าม, ปุ่มกลับ และรันใหม่ได้; Stop ของงานก่อนไม่กระทบงานใหม่; กด Stop หลังคำสั่งถูกส่งแล้วทำงานเหมือนเดิม; ฐานข้อมูลอื่นไม่เปลี่ยน; test ต้อง fail กับโค้ดก่อนแก้
+
 ### รอผู้ใช้
 - ตรวจมือ AC-62 และ AC-75 (ขั้นตอนใน `docs/spec.md`)
-- ตัดสินใจ 🟠 ใน `docs/review.md`: PostgreSQL ค้างช่วง pre-ping แล้ว Stop หยุดไม่ได้
 
 ### งานเลื่อน (ยังไม่กำหนดรอบ)
 - กลุ่ม D (D1–D4, AC-33..AC-39) ดู `docs/spec.md`; 🟢 ที่เหลือใน `docs/review.md`

@@ -40,6 +40,7 @@ class PgQuery:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     finished: threading.Event = field(default_factory=threading.Event, repr=False)
     severed: bool = False  # True only when the socket was really closed
+    unsent: bool = False  # True when Stop held the statement back
 
 
 class CancelOutcome(Enum):

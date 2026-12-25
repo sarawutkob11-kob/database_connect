@@ -465,6 +465,10 @@ class AllDatabasesTests(_TablesCase):
         self.run_hang()
         self.stop_and_finish()
         self.assertTrue(self.gui._stop_event.is_set())
+        # not busy can come before the Run has given the Tables button back
+        self.assertTrue(
+            self.pump_until(lambda: t41.state_of(self.gui.inspect_btn) == "normal")
+        )
         self.assertEqual(self.rows(), before_rows)
         self.assertEqual(self.log_text(), before_log)
 

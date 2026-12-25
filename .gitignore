@@ -15,7 +15,7 @@ logs/
 # Real bank data: presets and copies of unreadable data files
 preset_*.json
 *_unreadable_*.json
-robot_tests/results/
+robot_tests/results*/
 
 # Robot Framework output when run from the project root
 /log.html

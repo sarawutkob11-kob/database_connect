@@ -2,6 +2,7 @@
 import array
 import base64
 import contextlib
+import contextvars
 import copy
 import ctypes
 import datetime as _dt
@@ -372,8 +373,8 @@ def _error_log_summary(exc: BaseException, *secrets: Optional[str]) -> str:
     return f"{type_name} {code or 'code=-'}"
 
 
-# Longest wait for one server reply while a PostgreSQL connection is being opened
-# or tested; queries run after that have no limit.
+# Longest wait for one server reply while a PostgreSQL connection is being opened,
+# tested or checked before reuse; the queries of a run have no limit.
 PG_RESPONSE_TIMEOUT_S = 10
 
 
@@ -393,35 +394,65 @@ def _set_pg_socket_timeout(dbapi_connection: Any, seconds: Optional[float]) -> N
 
 
 def unblock_pg_socket(engine: Any, db_type: str) -> None:
-    """Make a PostgreSQL engine's sockets blocking once connected.
+    """Limit the wait for a reply on a PostgreSQL connection only while it is not
+    checked out.
 
     pg8000 keeps its connect `timeout` on the socket, so any query slower than
-    it failed and left a broken connection in the pool.
+    it failed and left a broken connection in the pool. The pool's pre-ping needs
+    the limit: Stop cannot see a connection that is not checked out yet.
     """
     if db_type != "PostgreSQL" or not isinstance(engine, Engine):
         return
 
-    def _on_connect(dbapi_connection: Any, _record: Any) -> None:
+    def _on_checkout(dbapi_connection: Any, _record: Any, _proxy: Any) -> None:
         _set_pg_socket_timeout(dbapi_connection, None)
 
-    # appended: SQLAlchemy's own on-connect queries stay under the connect timeout
-    event.listen(engine, "connect", _on_connect)
+    def _on_checkin(dbapi_connection: Any, _record: Any) -> None:
+        if dbapi_connection is not None:  # None: invalidated, already closed
+            _set_pg_socket_timeout(dbapi_connection, PG_RESPONSE_TIMEOUT_S)
+
+    # "checkout" fires after the pre-ping, "checkin" after the closing rollback
+    event.listen(engine, "checkout", _on_checkout)
+    event.listen(engine, "checkin", _on_checkin)
+
+
+class StoppedBeforeSend(Exception):
+    """Stop was pressed before the statement went to the server: nothing was sent."""
+
+
+STOPPED_BEFORE_SEND_TEXT = "หยุดก่อนส่งคำสั่งไปที่ server"
+
+# The Stop event of the run a worker thread belongs to; None outside such a worker.
+_run_stop_event: "contextvars.ContextVar[Optional[threading.Event]]" = contextvars.ContextVar(
+    "run_stop_event", default=None
+)
+
+
+def _with_stop_event(
+    stop_event: Optional[threading.Event], worker: Callable[[], Any]
+) -> Callable[[], Any]:
+    """Thread target: `worker` bound to its own run's Stop, whatever starts later."""
+
+    def run() -> Any:
+        token = _run_stop_event.set(stop_event)
+        try:
+            return worker()
+        finally:
+            _run_stop_event.reset(token)
+
+    return run
 
 
 def probe_connection(engine: Any, db_type: str) -> None:
     """SELECT 1 for Connect and Test Connection; PostgreSQL keeps the reply limit."""
     query = "SELECT 1 FROM DUAL" if db_type == "Oracle" else "SELECT 1"
-    limited = None
-    try:
-        with engine.connect() as connection:
-            if _is_pg8000(engine):
-                limited = connection.connection.dbapi_connection
-                _set_pg_socket_timeout(limited, PG_RESPONSE_TIMEOUT_S)
-            connection.execute(text(query))
-    finally:
-        # lifted only after the rollback on check-in, which also waits for a reply
-        if limited is not None:
-            _set_pg_socket_timeout(limited, None)
+    with engine.connect() as connection:
+        if _is_pg8000(engine):
+            # also covers the rollback on check-in; the next checkout lifts it
+            _set_pg_socket_timeout(
+                connection.connection.dbapi_connection, PG_RESPONSE_TIMEOUT_S
+            )
+        connection.execute(text(query))
 
 
 def preserve_unreadable_file(path):
@@ -7747,6 +7778,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         ),
                     )
 
+            except StoppedBeforeSend:
+                self.root.after(0, lambda: self.on_query_not_sent(loading_dialog))
+
             except Exception as e:
                 # Comprehensive error logging
                 error_type = type(e).__name__
@@ -7770,7 +7804,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 )
 
         # Start background thread
-        thread = threading.Thread(target=execute_in_background, daemon=True)
+        stop_event = getattr(self, "_stop_event", None)
+        thread = threading.Thread(
+            target=_with_stop_event(stop_event, execute_in_background), daemon=True
+        )
         thread.start()
 
     def on_query_error_enhanced(self, error_details, loading_dialog):
@@ -8389,7 +8426,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         dbapi_connection.outputtypehandler = _output_type_handler
                     driver_cursor.arraysize = 1000
 
-                cursor.execute(sql)
+                with (
+                    self._hold_when_stopped(dbapi_connection)
+                    if _is_pg8000(engine)
+                    else contextlib.nullcontext()
+                ):
+                    cursor.execute(sql)
                 if cursor.description is None:
                     return pd.DataFrame()
                 columns = [str(column[0]) for column in cursor.description]
@@ -8422,7 +8464,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         changes_session = changes_session_state(sql)
         with engine.connect() as conn:
             try:
-                result = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
+                with (
+                    self._hold_when_stopped(conn.connection.dbapi_connection)
+                    if _is_pg8000(engine)
+                    else contextlib.nullcontext()
+                ):
+                    result = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
                 rows_affected = result.rowcount
                 conn.commit()
             finally:
@@ -8431,6 +8478,49 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     # to the pool: the next job would run in the wrong schema.
                     _discard_session_connection(conn, notify=self._log_on_main_thread)
         return rows_affected
+
+    @contextlib.contextmanager
+    def _hold_when_stopped(self, dbapi_connection: Any) -> Iterator[None]:
+        """Worker thread: run the user's statement on a checked-out pg8000 connection
+        inside this. Raises StoppedBeforeSend instead of sending it when this run's
+        Stop was pressed.
+
+        pg8000 sends "begin transaction" and waits for the answer just before the
+        statement, so a check made before cursor.execute() would miss a Stop pressed
+        during that wait; this one runs right before each send.
+
+        Order matters: check-out has already put the connection in _pg_queries, and Stop
+        sets the event before it reads _pg_queries. A Stop this check misses therefore
+        finds the query and cancels it.
+        """
+        stop_event = _run_stop_event.get()
+        if stop_event is None:
+            yield
+            return
+        send = dbapi_connection.execute_simple
+
+        def stopped() -> StoppedBeforeSend:
+            with self._active_db_lock:
+                for query in self._pg_queries.values():
+                    if query.dbapi_connection is dbapi_connection:
+                        query.unsent = True
+            return StoppedBeforeSend(STOPPED_BEFORE_SEND_TEXT)
+
+        def send_unless_stopped(statement: str) -> Any:
+            if stop_event.is_set():
+                raise stopped()
+            try:
+                return send(statement)
+            except Exception as error:
+                if statement == "begin transaction" and stop_event.is_set():
+                    raise stopped() from error  # ended by the cancel or the cut
+                raise
+
+        dbapi_connection.execute_simple = send_unless_stopped
+        try:
+            yield
+        finally:
+            del dbapi_connection.execute_simple  # back to the class's own method
 
     def _log_on_main_thread(self, line: str) -> None:
         """Safe from a worker thread: the line is added to Execution Logs
@@ -8725,7 +8815,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     def _start_stoppable_run(self, target: Optional[RunTarget] = None) -> None:
         """Called when a run starts: forget any earlier Stop request."""
         self._stop_lines = []
-        self._stop_event.clear()
+        # A new event per run: a worker of an earlier run keeps its own Stop
+        self._stop_event = threading.Event()
         self._log_run_context(target)
 
     def _current_stop_lines(self) -> List[str]:
@@ -8890,6 +8981,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             return
         if cancelled:
             msg = f"\n⏹ Stop requested — cancelled {cancelled} running query(ies); remaining jobs are skipped.\n"
+        elif not connections and _is_pg8000(getattr(self, "engine", None)):
+            # nothing to cancel right now, e.g. between two queries of Tables
+            msg = "\n⏹ Stop requested — remaining jobs are skipped.\n"
         else:
             msg = (
                 "\n⏹ Stop requested — remaining jobs are skipped. "
@@ -8956,6 +9050,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         if outcome is pg_session.CancelOutcome.CANCELLED:
             return
         if outcome is pg_session.CancelOutcome.ALREADY_ENDED:
+            if query.unsent:
+                return  # the run itself reports that nothing was sent
             self._write_stop_line("⏹ Stop — query จบก่อนที่คำสั่งยกเลิกมีผล\n")
             return
         if outcome is pg_session.CancelOutcome.CANCEL_FAILED:
@@ -8972,6 +9068,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             )
             return
         self._write_stop_line(f"⏹ Stop — {cause} จึงตัด connection ของ query นี้\n")
+        if query.unsent:
+            return  # no statement whose outcome could be unknown
         self._write_stop_line(
             "⚠ ไม่ทราบว่า INSERT/UPDATE (หรือคำสั่งแก้ข้อมูลอื่น) สำเร็จบน server หรือไม่ "
             "— ตรวจสอบก่อนรันซ้ำ\n"
@@ -9358,6 +9456,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.execute_btn.config(state="normal", text="▶  Run")
 
         messagebox.showerror("Query Error", f"Failed to execute query:\n\n{error_text}")
+
+    def on_query_not_sent(self, loading_dialog: Any) -> None:
+        """Run ended by ⏹ Stop before its statement was sent. Not an error."""
+        try:
+            loading_dialog.destroy()
+        except (tk.TclError, AttributeError):
+            pass  # already closed by the user
+        self._clear_results_keep_stop_lines()
+        self.results_text.insert(tk.END, f"⏹ Stopped — {STOPPED_BEFORE_SEND_TEXT}\n")
+        self.results_text.see(tk.END)
+        self.execute_btn.config(state="normal", text="▶  Run")
 
     # ------------------------------------------------------------------
     # Results Drawer UI (presentation only — reuses export_to_csv,
@@ -10826,6 +10935,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 self.inspect_btn.config(state="normal")
                 self.save_job_btn.config(state="normal")
             self._start_job_result_report(keep_stop_lines=True)
+            if status == "stopped":
+                self.results_text.insert(
+                    tk.END, f"⏹ Stopped — {job.get('name', '')}: {STOPPED_BEFORE_SEND_TEXT}\n"
+                )
+                self.results_text.see(tk.END)
+                self._clear_results_grid(f"⏹ {job.get('name', '')} stopped")
+                return
             self.update_job_status(
                 job_index,
                 job,
@@ -10866,6 +10982,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     0, lambda: finish("success", result_data, query_type, query_time=elapsed)
                 )
 
+            except StoppedBeforeSend:
+                self.root.after(0, lambda: finish("stopped"))
+
             except Exception as e:
                 elapsed = time.perf_counter() - start_time
                 # A driver error that cannot be rendered must still reach finish()
@@ -10888,7 +11007,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     ),
                 )
 
-        threading.Thread(target=run_in_background, daemon=True).start()
+        stop_event = getattr(self, "_stop_event", None)
+        threading.Thread(
+            target=_with_stop_event(stop_event, run_in_background), daemon=True
+        ).start()
 
     def run_selected_job(self, jobs_override=None):
         """Run checked jobs (or all profile jobs) sequentially into Results.
@@ -10964,6 +11086,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.inspect_btn.config(state="disabled")
         self.save_job_btn.config(state="disabled")
 
+        stop_event = getattr(self, "_stop_event", None)
+
         # Run jobs in background thread
         def run_all_jobs():
 
@@ -10974,7 +11098,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 error_count = 0
 
                 for idx, job in enumerate(profile_jobs, 1):
-                    if self._stop_event.is_set():
+                    if stop_event.is_set():
                         not_run = len(profile_jobs) - idx + 1
                         self.root.after(
                             0,
@@ -11058,6 +11182,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 ),
                             )
                             success_count += 1
+                    except StoppedBeforeSend:
+                        # the check at the top of the loop reports the jobs after this one
+                        self.root.after(
+                            0,
+                            lambda name=job["name"]: self.results_text.insert(
+                                tk.END, f"⏹ Stopped — {name}: {STOPPED_BEFORE_SEND_TEXT}\n"
+                            ),
+                        )
                     except Exception as e:
                         elapsed_time = time.time() - start_time
 
@@ -11117,7 +11249,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 self.root.after(0, lambda err=batch_err: self.show_batch_error(err))
 
         # Start background thread
-        thread = threading.Thread(target=run_all_jobs, daemon=True)
+        thread = threading.Thread(target=_with_stop_event(stop_event, run_all_jobs), daemon=True)
         thread.start()
 
     def update_job_status(
@@ -11514,6 +11646,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 table_data_source_text(self.loaded_table_data, self.last_table_data_mtime),
             )
 
+        stop_event = getattr(self, "_stop_event", None)
+
         def worker():
 
             illegal_chars = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -11597,7 +11731,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 temp_handle, temp_path = _create_export_temp_file(file_path)
                 with _excel_writer_saved_on_success(temp_handle) as writer:
                     for idx, job in enumerate(jobs, 1):
-                        if self._stop_event.is_set():
+                        if stop_event.is_set():
                             log(f"⏹ Stopped — {len(jobs) - idx + 1} job(s) not exported\n")
                             break
                         job_name = job.get("name", f"Job {idx}")
@@ -11857,6 +11991,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 ok += 1
                                 log(f"   Status: ✅ Success ({time.time() - t0:.2f}s)\n")
                             log(f"   Rows: {len(df):,} | Columns: {df.shape[1]}\n\n")
+                        except StoppedBeforeSend:
+                            # the check at the top of the loop reports the jobs after this one
+                            log(f"⏹ Stopped — {job_name}: {STOPPED_BEFORE_SEND_TEXT}\n")
                         except Exception as job_err:
                             failed += 1
                             import traceback
@@ -11921,7 +12058,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             elapsed = time.time() - start_all
             self.root.after(0, lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error))
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=_with_stop_event(stop_event, worker), daemon=True).start()
 
     def show_batch_error(self, error):
         """Show batch execution error"""
