@@ -1,12 +1,6 @@
-# Code Review — 2026-12-25 (Round 27: T40–T44, AC-52 ถึง AC-76)
+# Code Review — ข้อที่ยังเปิด
 
-## สรุป
-**ผ่าน (ไม่มี 🔴)** — 🔴 0, 🟠 1, 🟡 2, 🟢 6 (นับเฉพาะรอบนี้ ข้อเปิดเดิมอยู่ด้านล่าง)
-
-ขอบเขต: `git diff f9ebd2e` (b2789dd, 802d1b1 และ T44 ใน working tree) กับ `tests/test_t44_tables_stop.py`. ทดลองกับ fake server ในโฟลเดอร์ temp ไม่ได้ต่อ database จริง. AC-62 และ AC-75 ยังรอตรวจมือ
-
-## 🔴 Critical (ต้องแก้ก่อน merge)
-- ไม่มี
+> review ฉบับเต็ม Round 27 (T40–T44, ไม่มี 🔴): `git show dd313f3:docs/review.md`
 
 ## 🟠 High (ผู้ใช้ตัดสินใจตอนอนุมัติ)
 - [database_connect_gui.py:395-408, 936-944, 8603-8616, 8863-8898] Stop หยุดงาน PostgreSQL ที่ค้างในช่วง pre-ping ไม่ได้ และช่วงนี้ไม่มีเพดานเวลา
@@ -27,17 +21,6 @@
 - [database_connect_gui.py:8125] (รู้แล้ว) ป้าย "⏳ Connecting..." แสดงเป็นสีแดง ทั้งที่โค้ดตั้ง `#f39c12` — อาจดูเหมือน error ชั่วขณะ
 - [database_connect_gui.py:5110] (รู้แล้ว) Edit Job บันทึกด้วย `self.saved_jobs[job_idx]` — ไม่พบทางที่รายการเปลี่ยนขณะ dialog เปิด เพราะ dialog เป็น modal และรอบนี้คืน grab หลัง dialog error แล้ว; ถ้าจะกันให้เก็บ object ของ job แทนลำดับ
 
-## จุดที่ขอให้เน้น — ผลตรวจ
-- **Thread / สถานะ:** `_connect_worker` และ `pg_session` ไม่รู้จัก Tk; `_connecting` และ `_cancelling` คืนทุกทางออกที่ตรวจ ยกเว้น 🟢 ข้อแรก
-- **Profile / engine:** ค่าทั้งหมดถูกเก็บตอนกด Connect; ทางเข้าที่รันงานหรือเปลี่ยน Profile ผ่าน `_is_busy()`; engine, `ConnectionInfo` และรหัสผ่านเปลี่ยนพร้อมกันใน `_replace_engine`
-- **ยกเลิกไม่โดน query อื่น:** `PgQuery` สร้างใหม่ทุก checkout, ปิดสิทธิ์ส่งใต้ lock, record ที่ไม่รู้ผลถูก soft-invalidate, งานใหม่ถูกกันจนยกเลิกจบ
-- **การตัด:** `sever` กับ `mark_finished` ใช้ lock เดียวกัน; record ถูก invalidate ก่อนปิด socket จึงไม่ถูกใช้ซ้ำ; มีคำเตือน INSERT/UPDATE ทุกครั้งที่ตัดจริง
-- **รหัสผ่าน:** ข้อความ error, เหตุผลการตัด และ repr ของ `ConnectRequest` ไม่มีรหัสผ่าน
-- **Tables:** ตัดสินผลที่ `finish()` จุดเดียว, event ใหม่ทุกการรัน, `temp_engine` ถูก dispose ใน `finally`
-- **Test:** AC อัตโนมัติมี test ที่ assert ผลจริง; ที่ขาดคือ server เงียบตอน pre-ping (🟠)
-
----
-
 # ข้อที่ยังเปิดจาก review ก่อนหน้า
 
 > review ฉบับเต็ม: Round 26 `git show 6edc0d8:docs/review.md`, T37–T39 `git show fe64c17:docs/review.md`
@@ -55,7 +38,7 @@
 - [tests/test_r26_ctrl_key_characterization.py:407-445, robot_tests/DBConnectorLibrary.py:1368-1396] `LoadKeyboardLayoutW(..., KLF_ACTIVATE)` โหลด layout ไทยเข้า session ของผู้ใช้โดยไม่ `UnloadKeyboardLayout` — เครื่องที่ไม่ได้ติดตั้งภาษาไทยจะเห็นภาษาไทยโผล่ในแถบภาษาหลังรัน test; restore ทำแค่ `ActivateKeyboardLayout(previous)` — พิจารณา unload เมื่อเป็นคนโหลดเอง (เช็คจาก `GetKeyboardLayoutList` ก่อนโหลด)
 - [tests/test_r8_load_jobs_writeback.py:1033-1037 `_LogPane.insert`] `except Exception: pass` ใน stub กลืน error ของ stdout ที่ patch ไว้ — ถ้า test ตั้งใจจำลอง console เสีย (cp874) ให้เขียน comment ว่าทำไม หรือใช้ list แยกแทนการเขียนลง `sys.stdout`
 
-## ข้อเปิดจาก review เดิม (ยังไม่ทำ — เลื่อนไป Round 27 ตาม Q4)
+## ข้อเปิดจาก review เดิม (ยังไม่ทำ — ยังไม่กำหนดรอบ)
 - D1 แตก `__init__` (~1,200 บรรทัด) เป็น `_build_*()`
 - D2 แตก dialog ยักษ์ (`show_enhanced_table_data_selection_dialog` ยังไม่มี test, `load_excel_template_dialog`, `export_jobs_to_excel`, `show_script_groups_dialog`, `show_reset_parameter_dialog`, `list_tables` indent 15 ระดับ)
 - D3 รวม debounce/search/values canvas ที่ซ้ำระหว่าง reset dialog กับ Excel dialog
