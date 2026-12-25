@@ -5,6 +5,8 @@ Speaks just enough of the v3 protocol for pg8000 + SQLAlchemy.
 For cancel tests: every connection gets its own backend pid, a statement
 containing "hang" stays running until `finish(pid)` or a successful
 `pg_cancel_backend(pid)`, and the transaction status follows begin / rollback.
+`hang_match` makes one statement hang that does not say "hang" itself (for
+statements the program builds), and `replies` gives a statement several rows.
 Pass `ssl_context` to answer the SSLRequest with TLS.
 """
 
@@ -58,6 +60,14 @@ def _rows(value: bytes) -> bytes:
     return row + _msg(b"C", b"SELECT 1\x00")
 
 
+def _many_rows(values: List[str]) -> bytes:
+    rows = b""
+    for value in values:
+        data = value.encode()
+        rows += _msg(b"D", struct.pack("!hi", 1, len(data)) + data)
+    return rows + _msg(b"C", f"SELECT {len(values)}\x00".encode())
+
+
 def _result(sql: str) -> bytes:
     if not _returns_rows(sql):
         return _msg(b"C", b"SET\x00")
@@ -99,6 +109,11 @@ class FakePgServer:
         self.delay_s = 0.0  # applied before replying to matching statements
         self.delay_match = "slow"
         self.statements: List[str] = []
+        # the next statement containing this hangs, after `hang_skip` were let by
+        self.hang_match = ""
+        self.hang_skip = 0
+        # lower-case part of a statement -> the rows it returns; first key wins
+        self.replies: Dict[str, List[str]] = {}
         # pg_cancel_backend: "true", "false", "error", "silent" or
         # "noeffect" (answers true, the query keeps running)
         self.cancel_mode = "true"
@@ -237,11 +252,23 @@ class FakePgServer:
         cancel = _CANCEL_CALL.search(lowered)
         if cancel:
             return self._cancel_reply(int(cancel.group(1)), session)
-        if "hang" in lowered and self._hang(session.pid):
+        if self._should_hang(lowered) and self._hang(session.pid):
             return self._fail(
                 session, "57014", "canceling statement due to user request"
             )
+        for part, values in self.replies.items():
+            if part in lowered:
+                return _many_rows(values)
         return _result(sql)
+
+    def _should_hang(self, lowered: str) -> bool:
+        if self.hang_match and self.hang_match in lowered:
+            if self.hang_skip:
+                self.hang_skip -= 1
+            else:
+                self.hang_match = ""
+                return True
+        return "hang" in lowered
 
     def _hang(self, pid: int) -> bool:
         """Stay running until released; True when released by a cancel."""

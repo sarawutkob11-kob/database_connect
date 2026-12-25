@@ -354,7 +354,8 @@ class CancelTests(_PgCase):
 
 
 class CutTests(_PgCase):
-    def _cut(self, cause: str) -> str:
+    def _cut(self, *causes: str) -> str:
+        """`causes`: the reasons accepted; exactly one of them has to be logged."""
         self.run_hang()
         self.stop()
         gaps, last = [0.0], [time.monotonic()]
@@ -370,7 +371,9 @@ class CutTests(_PgCase):
         self.pump(0.2)
         log = self.log_text()
         self.assertIn(FIRST.format(1), log)
-        self.assertIn(f"⏹ Stop — {cause} {CUT}", log)
+        logged = [c for c in causes if f"⏹ Stop — {c} {CUT}" in log]
+        self.assertEqual(len(logged), 1, log)
+        (cause,) = logged
         self.assertEqual(log.count(CHECK_DATA), 1, log)
         self.assertNotIn(LAST.format(1), log)
         self.assertNotIn(NO_CANCEL, log)
@@ -399,7 +402,18 @@ class CutTests(_PgCase):
 
     def test_ac71_no_answer(self) -> None:
         self.server.cancel_mode = "silent"
-        self._cut("ยกเลิก query ไม่สำเร็จ (no answer within 1 s)")
+        # The overall limit and the cancel socket's limit are the same length:
+        # whichever is noticed first words the reason.
+        self._cut(
+            "ยกเลิก query ไม่สำเร็จ (no answer within 1 s)",
+            "ยกเลิก query ไม่สำเร็จ (timed out)",
+        )
+
+    def test_ac71_no_answer_socket_limit_noticed_first(self) -> None:
+        self.server.cancel_mode = "silent"
+        # the coordinator wakes up late, as on a loaded machine
+        with mock.patch.object(pg_session, "_POLL_S", CEILING_S + 0.6):
+            self._cut("ยกเลิก query ไม่สำเร็จ (timed out)")
 
     def test_ac71_cancel_sent_but_query_does_not_end(self) -> None:
         self.server.cancel_mode = "noeffect"

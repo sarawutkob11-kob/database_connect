@@ -482,42 +482,78 @@ class SqlEditorStopTests(_Base):
 
 
 # =================================================================== AC-4
+def tables_stopped(count: int) -> str:
+    """T44 (AC-67): the closing line of a Tables run ended by Stop."""
+    return f"⏹ Tables หยุดแล้ว — ผลไม่ครบ: พบ {count} table ก่อนหยุด\n"
+
+
+TABLES_START = "Fetching database schema information...\n\n"
+
+
 class TablesStopTests(_Base):
+    """R16 keeps the Stop line(s) of a Tables run; T44 ends the run without a
+    result window, an error or a popup."""
+
+    def assert_no_result(self, stub: GUI) -> None:
+        stub.show_table_popup.assert_not_called()
+        self.assertEqual(self.mb.mock_calls, [])
+
+    def run_stopped_while_reading(self, stub: GUI, outcome: Any) -> None:
+        """Stop is pressed while get_schema_names is waiting; `outcome` is then
+        what the call gives back (an exception is raised)."""
+        threads = self.start_tables(stub)
+        inspector = mock.Mock(name="inspector")
+
+        def schemas() -> Any:
+            self.press_stop(stub)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        inspector.get_schema_names.side_effect = schemas
+        with mock.patch.object(app, "inspect", return_value=inspector):
+            threads.run()
+        drain(stub)
+        inspector.get_table_names.assert_not_called()
+
     def test_success_with_tables(self):
         stub = make_stub()
         threads = self.start_tables(stub)
         self.press_stop(stub, _CancelConn())
         self.finish_tables(stub, threads)
-        self.assertEqual(logs(stub), STOP_CANCELLED + TABLES_OK)
+        self.assertEqual(logs(stub), TABLES_START + STOP_CANCELLED + tables_stopped(0))
         self.assertEqual(run_log_stop_count(stub), 1)
-        stub.show_table_popup.assert_called_once()
+        self.assert_no_result(stub)
+
+    def test_stop_after_the_worker_ended(self):
+        stub = make_stub()
+        threads = self.start_tables(stub)
+        inspector = mock.Mock(name="inspector")
+        inspector.get_schema_names.return_value = ["public"]
+        inspector.get_table_names.return_value = ["t1"]
+        with mock.patch.object(app, "inspect", return_value=inspector):
+            threads.run()
+        self.press_stop(stub)
+        drain(stub)
+        self.assertEqual(logs(stub), TABLES_START + STOP_NO_CANCEL + tables_stopped(1))
+        self.assert_no_result(stub)
 
     def test_error_path_keeps_one_line(self):
         stub = make_stub()
-        threads = self.start_tables(stub)
-        self.press_stop(stub)
-        self.finish_tables(stub, threads, error=RuntimeError("ORA-01013: user requested cancel"))
-        self.assertEqual(
-            logs(stub),
-            "Fetching database schema information...\n\n"
-            + STOP_NO_CANCEL
-            + "❌ Error: ORA-01013: user requested cancel\n\n",
+        self.run_stopped_while_reading(
+            stub, RuntimeError("ORA-01013: user requested cancel")
         )
+        self.assertEqual(logs(stub), TABLES_START + STOP_NO_CANCEL + tables_stopped(0))
         self.assertEqual(logs(stub).count("Stop requested"), 1)
         self.assertEqual(run_log_stop_count(stub), 1)
+        self.assert_no_result(stub)
 
     def test_empty_list_keeps_one_line(self):
         stub = make_stub()
-        threads = self.start_tables(stub)
-        self.press_stop(stub)
-        self.finish_tables(stub, threads, tables=())
-        self.assertEqual(
-            logs(stub),
-            "Fetching database schema information...\n\n"
-            + STOP_NO_CANCEL
-            + "⚠️ No tables found in database\n\n",
-        )
+        self.run_stopped_while_reading(stub, [])
+        self.assertEqual(logs(stub), TABLES_START + STOP_NO_CANCEL + tables_stopped(0))
         self.assertEqual(run_log_stop_count(stub), 1)
+        self.assert_no_result(stub)
 
     def test_two_presses_in_order(self):
         stub = make_stub()
@@ -525,8 +561,12 @@ class TablesStopTests(_Base):
         self.press_stop(stub, _CancelConn())
         self.press_stop(stub)
         self.finish_tables(stub, threads)
-        self.assertEqual(logs(stub), STOP_CANCELLED + STOP_NO_CANCEL + TABLES_OK)
+        self.assertEqual(
+            logs(stub),
+            TABLES_START + STOP_CANCELLED + STOP_NO_CANCEL + tables_stopped(0),
+        )
         self.assertEqual(run_log_stop_count(stub), 2)
+        self.assert_no_result(stub)
 
 
 # =================================================================== AC-5
@@ -598,6 +638,12 @@ class NoStopUnchangedTests(_Base):
         self.assertEqual(
             logs(stub), "Fetching database schema information...\n\n❌ Error: boom\n\n"
         )
+        stub = make_stub()
+        self.finish_tables(stub, self.start_tables(stub), tables=())
+        self.assertEqual(
+            logs(stub),
+            "Fetching database schema information...\n\n⚠️ No tables found in database\n\n",
+        )
 
     def test_no_stop_no_extra_insert_calls(self):
         """Replay writes nothing when there was no Stop (only the delete)."""
@@ -639,7 +685,7 @@ class PreviousRunStopNotCarriedTests(_Base):
     def test_c_list_tables_event_still_set(self):
         stub = self._job_a_stopped()
         threads = self.start_tables(stub)
-        self.assertTrue(stub._stop_event.is_set())  # Tables does not clear the event
+        self.assertFalse(stub._stop_event.is_set())  # the earlier Stop is forgotten
         self.assertEqual(stub._stop_lines, [])
         self.finish_tables(stub, threads)
         self.assertEqual(logs(stub), TABLES_OK)

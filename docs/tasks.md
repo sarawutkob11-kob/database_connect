@@ -52,7 +52,7 @@
   - รอตรวจมือ: AC-75 (1) เปิด exe ที่ build ใหม่ ต่อ PostgreSQL จริง (2) รัน `SELECT pg_sleep(60)` แล้วกด ⏹ Stop: Logs ต้องขึ้น "cancelling 1 running query(ies)" ทันที แล้วตามด้วย "cancelled 1 running query(ies)" และ query จบภายในไม่กี่วินาที ไม่มีบรรทัด "ตัด connection" (3) จาก client อื่นรัน `SELECT pid, state, query FROM pg_stat_activity WHERE query LIKE '%pg_sleep%' AND state = 'active'`: ต้องไม่พบ (ไม่นับแถวของคำสั่งตรวจเอง) (4) รัน `SELECT 1` ในโปรแกรม: ต้องสำเร็จ
   - ผลทดสอบ (2026-12-24): `test_t43_stop_pg.py` 26 ข้อผ่าน; ทั้งชุด 2972 ข้อ fail 1 (skipped=5) คือ `test_r26_t23_attr_defaults` ที่รายชื่อ attribute ยังไม่มี `_cancelling` (test ล้าสมัย) เติมแล้วรันเฉพาะไฟล์นั้นผ่าน 13 ข้อ ยังไม่ได้รันทั้งชุดซ้ำ
 
-- [ ] T44: Stop หยุด Tables (ทำหลัง T43)
+- [x] T44: Stop หยุด Tables (ทำหลัง T43)
   - ไฟล์: `database_connect_gui.py` (`list_tables`, ใหม่ `on_list_tables_stopped`)
   - ทำอะไร: ตาม design ข้อ 5
   - Thread: **แตะ thread — เรียก `developer` ด้วย model opus**
@@ -77,15 +77,15 @@
 | AC-62 | T41 | รอตรวจมือ (ขั้นตอนใต้ T41) |
 | AC-63 | T40 | `test_t40_pg_connect_ceiling.py` `SilentServerTests.test_test_connection_*`, `ConnectionTestButtonTests` |
 | AC-64 | T40 | `test_t40_pg_connect_ceiling.py` `OtherDatabaseTests`, `NormalServerTests` |
-| AC-65 | T44 | |
-| AC-66 | T44 | |
-| AC-67 | T44 | |
-| AC-68 | T44 | |
+| AC-65 | T44 | `test_t44_tables_stop.py` `StepTests.test_ac65_*`, `AllDatabasesTests.test_ac65_*` |
+| AC-66 | T44 | `test_t44_tables_stop.py` `StepTests.test_ac66_*`, `OneDatabaseTests.test_ac66_*` |
+| AC-67 | T44 | `test_t44_tables_stop.py` `StepTests`, `AllDatabasesTests.test_ac67_*`; `test_r16_stop_lines.py` `TablesStopTests` |
+| AC-68 | T44 | `test_t44_tables_stop.py` `StepTests.test_ac68_*`, `AllDatabasesTests.test_ac68_*`, `OneDatabaseTests.test_ac68_*` |
 | AC-69 | T43 | `test_t43_stop_pg.py` `CancelTests.test_ac69_*`, `RealCeilingTests` |
 | AC-70 | T42, T43 | T42 (ตรรกะ): `test_t42_pg_session.py` `DestinationTests`; T43: `test_t43_stop_pg.py` `CancelTests.test_ac70_*` |
 | AC-71 | T42, T43 | T42 (ตรรกะและเวลา): `test_t42_pg_session.py` `CancelSucceedsTests`, `CutTests`, `UnknownResultTests`, `MissingPrivateAttributeTests`, `RaceTests`, `TlsTests`; T43: `test_t43_stop_pg.py` `CutTests`, `CancelTests.test_ac71_*`, `NotCutAndFailureTests.test_ac71_*` |
 | AC-72 | T42, T43 | T42 (เวลาและการกัน Stop เก่า): `test_t42_pg_session.py` `CutTests.test_ac72_*`, `UnknownResultTests.test_ac72_*`, `ReportingTests`, `RaceTests.test_ac72_*`; T43: `test_t43_stop_pg.py` `CancelTests.test_ac69_ac72_*`, `NotCutAndFailureTests.test_ac72_*`, `RealCeilingTests`, `CloseWhileCancellingTests` |
-| AC-73 | T44 | |
+| AC-73 | T44 | `test_t44_tables_stop.py` `AllDatabasesTests.test_ac73_*`, `OneDatabaseTests.test_ac73_*` |
 | AC-74 | T43 | `test_t43_stop_pg.py` `OtherDatabaseMessageTests`, `CancelTests.test_ac69_ac74_*` |
 | AC-75 | T43 | manual: รอตรวจมือ (ขั้นตอนใต้ T43) |
 | AC-76 | T40 | `test_t40_pg_connect_ceiling.py` `SilentServerTests.test_*_silent_from_the_start` |

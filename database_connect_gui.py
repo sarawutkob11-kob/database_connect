@@ -10032,6 +10032,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             )
 
         self._stop_lines = []
+        # A new event per run: an earlier Stop must not end this one
+        stop_event = self._stop_event = threading.Event()
         self.results_text.insert(tk.END, "Fetching database schema information...\n\n")
         self.results_text.see(tk.END)
 
@@ -10041,6 +10043,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         # Create loading dialog (with its own Stop button: the dialog grabs input)
         loading_dialog = self._create_list_tables_loading_dialog()
+
+        table_list: List[Dict[str, str]] = []
+
+        def finish(show_result: Callable[[], None]) -> None:
+            """Main thread: the only place that decides stopped or not, so a Stop
+            pressed after the worker has ended still counts."""
+            if not stop_event.is_set():
+                show_result()
+            elif self._cancelling:  # stay "Loading" until the cancel is over
+                self._poll_root().after(self.EVENT_POLL_MS, lambda: finish(show_result))
+            else:
+                self.on_list_tables_stopped(len(table_list), loading_dialog)
 
         # Execute in background thread
         def fetch_tables_in_background(credentials=connection_credentials):
@@ -10066,10 +10080,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 )
 
             try:
-                table_list = []
-
                 # Check if we should list all databases or just current
-                if not current_db_name:
+                if stop_event.is_set():
+                    pass  # stopped before the first query
+                elif not current_db_name:
                     # List all databases - need to query database list first
                     databases_to_check = []
 
@@ -10120,17 +10134,22 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 )
                                 databases_to_check = [row[0] for row in result]
                     except Exception as e:
-                        log_error(f"\n❌ ERROR getting database list for {db_type}", e)
+                        if not stop_event.is_set():
+                            log_error(f"\n❌ ERROR getting database list for {db_type}", e)
                         databases_to_check = []
 
                     # For each database, connect and get tables
                     for database in databases_to_check:
+                        if stop_event.is_set():
+                            break
                         try:
                             log_progress(f"\n{'─'*150}")
                             log_progress(f"📁 Processing database: {database}")
                             if db_type == "Oracle":
                                 # For Oracle, use current connection with schema
                                 inspector = inspect(engine)
+                                if stop_event.is_set():
+                                    break
                                 try:
                                     tables = inspector.get_table_names(schema=database)
                                     for table in tables:
@@ -10142,6 +10161,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                             }
                                         )
                                 except Exception as e:
+                                    if stop_event.is_set():
+                                        break
                                     log_suppressed(f"Cannot list tables of schema {database}", e)
                             else:
                                 # Create connection for specific database
@@ -10159,7 +10180,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 )
                                 unblock_pg_socket(temp_engine, db_type)
                                 try:
+                                    if _is_pg8000(temp_engine):  # Stop can cancel its queries
+                                        self._track_engine_connections(temp_engine)
+                                    if stop_event.is_set():
+                                        break
                                     temp_inspector = inspect(temp_engine)
+                                    if stop_event.is_set():
+                                        break
                                     temp_schemas = temp_inspector.get_schema_names()
                                     log_progress(
                                         f"   ✅ Connected! Found {len(temp_schemas)} schemas: {temp_schemas}"
@@ -10186,6 +10213,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
                                     schema_count = 0
                                     for schema in temp_schemas:
+                                        if stop_event.is_set():
+                                            break
                                         if schema.lower() in skip_schemas:
                                             log_progress(
                                                 f"      ⏭️  Skipping system schema: {schema}"
@@ -10230,6 +10259,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                                     f"      ⚠️  Schema '{schema}': 0 tables (skipping)"
                                                 )
                                         except Exception as schema_err:
+                                            if stop_event.is_set():
+                                                break
                                             log_error(
                                                 f"      ❌ Error reading schema '{schema}'",
                                                 schema_err,
@@ -10239,6 +10270,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 finally:
                                     temp_engine.dispose()
 
+                                if stop_event.is_set():
+                                    break
                                 total_tables = len(
                                     [t for t in table_list if t["Database"] == database]
                                 )
@@ -10246,13 +10279,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                     f"   📊 Completed {database}: {schema_count} schemas, {total_tables} tables total"
                                 )
                         except Exception as e:
+                            if stop_event.is_set():
+                                break
                             log_error(f"   ❌ ERROR accessing database {database}", e)
                 else:
                     # List tables from currently connected database only
                     inspector = inspect(engine)
-                    schemas = inspector.get_schema_names()
+                    schemas = [] if stop_event.is_set() else inspector.get_schema_names()
 
                     for schema in schemas:
+                        if stop_event.is_set():
+                            break
                         skip_schemas = [
                             "information_schema",
                             "pg_catalog",
@@ -10278,13 +10315,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                     {"Database": current_db_name, "Schema": schema, "Table": table}
                                 )
                         except Exception as e:
+                            if stop_event.is_set():
+                                break
                             log_suppressed(f"Cannot list tables of schema {schema}", e)
 
                 # Update UI in main thread
                 self.root.after(
                     0,
-                    lambda: self.on_list_tables_success(
-                        table_list, loading_dialog, bool(current_db_name), db_type=db_type
+                    lambda: finish(
+                        lambda: self.on_list_tables_success(
+                            table_list, loading_dialog, bool(current_db_name), db_type=db_type
+                        )
                     ),
                 )
 
@@ -10292,8 +10333,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 # Handle error in main thread
                 self.root.after(
                     0,
-                    lambda err=e, pw=credentials[1]: self.on_list_tables_error(
-                        err, loading_dialog, pw
+                    lambda err=e, pw=credentials[1]: finish(
+                        lambda: self.on_list_tables_error(err, loading_dialog, pw)
                     ),
                 )
 
@@ -10417,6 +10458,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.results_text.insert(tk.END, f"❌ Error: {message}\n\n")
         self.results_text.see(tk.END)
         messagebox.showerror("Error", f"Failed to list tables:\n{message}")
+
+    def on_list_tables_stopped(self, count: int, loading_dialog: Any) -> None:
+        """Tables ended by ⏹ Stop: `count` tables had been read. No result window."""
+        try:
+            loading_dialog.destroy()
+        except (tk.TclError, AttributeError):
+            pass  # already closed by the user
+        self.inspect_btn.config(state="normal", text="▦  Tables")
+        self.results_text.insert(
+            tk.END, f"⏹ Tables หยุดแล้ว — ผลไม่ครบ: พบ {count} table ก่อนหยุด\n"
+        )
+        self.results_text.see(tk.END)
 
     def load_jobs(self):
         """Load saved jobs from file"""
