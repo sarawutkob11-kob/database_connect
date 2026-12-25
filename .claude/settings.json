@@ -5,6 +5,10 @@
       "Bash(git push *)",
       "PowerShell(git commit *)",
       "PowerShell(git push *)"
+    ],
+    "deny": [
+      "Read(/db_profiles.json)",
+      "Read(/db_profiles_backup.json)"
     ]
   }
 }
