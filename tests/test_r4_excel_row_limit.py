@@ -1,334 +1,98 @@
-"""Focused QA for the Round 4 Excel worksheet row limit."""
+"""Focused QA for the Round 4 Excel worksheet row limit (real workbook, X2 writer)."""
 
 import os
 import sys
-import tempfile
-import threading
 import unittest
-from collections import defaultdict
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(TESTS_DIR))
+if TESTS_DIR not in sys.path:
+    sys.path.append(TESTS_DIR)
 
-import database_connect_gui as app  # noqa: E402
+import test_x2_export_excel_characterization as x2  # noqa: E402  (module only: no re-run)
 
-GUI = app.DatabaseConnectorGUI
+app = x2.app
+pd = app.pd
 
-
-class _FakeEntry:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-
-class _FakeButton:
-    def __init__(self):
-        self.config_calls = []
-
-    def config(self, **kwargs):
-        self.config_calls.append(kwargs)
+SQL = "SELECT 1"
+FAILED = ["Status", "Error", "Query"]
+FULL = "SQL annotation not added because the worksheet is full (Excel limit: 1,048,576 rows)."
 
 
-class _FakeText:
-    def __init__(self):
-        self.inserted = []
-        self.deleted = []
-        self.seen = []
-
-    def insert(self, _index, value):
-        self.inserted.append(value)
-
-    def delete(self, *args):
-        self.deleted.append(args)
-
-    def see(self, index):
-        self.seen.append(index)
+def job(name, rows, query=SQL):
+    """A job that reuses a result of `rows` rows (no query is run)."""
+    return {"name": name, "query": query, "_export_dataframe": pd.DataFrame({"value": range(rows)})}
 
 
-class _FakeCell:
-    def __init__(self):
-        self.value = None
-        self.fill = None
-        self.border = None
-        self.number_format = None
-        self.data_type = "s"
+def column_a(ws):
+    return [row[0] for row in ws.iter_rows(values_only=True)]
 
 
-class _FakeColumnDimension:
-    width = None
+class ExcelRowLimitExportTests(x2._X2Case):
+    def lower_limit(self, rows):
+        """Writing a million real rows takes minutes: the limit is lowered instead."""
+        patcher = mock.patch.object(app, "EXCEL_MAX_DATA_ROWS", rows)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
+    def test_real_limit_is_one_header_row_less_than_an_excel_sheet(self):
+        self.assertEqual(app.EXCEL_MAX_DATA_ROWS, 1_048_575)
 
-class _FakeWorksheet:
-    def __init__(self):
-        self.max_column = 1
-        self.max_row = 1
-        self.header = [_FakeCell()]
-        self.freeze_panes = None
-        self.column_dimensions = defaultdict(_FakeColumnDimension)
-        self.cell_writes = []
+    def test_over_limit_job_fails_without_writing_its_result_rows(self):
+        wb = self.export([job("TooMany", app.EXCEL_MAX_DATA_ROWS + 1)])
 
-    def __getitem__(self, _key):
-        return self.header
-
-    def cell(self, row, column, value=None):
-        self.cell_writes.append((row, column, value))
-        self.max_row = max(self.max_row, row)
-        self.max_column = max(self.max_column, column)
-        cell = _FakeCell()
-        cell.value = value
-        return cell
-
-    def iter_rows(self, **_kwargs):
-        return [[_FakeCell()]]
-
-
-class _FakeWriter:
-    def __init__(self):
-        self.sheets = {}
-        self.writes = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return False
-
-    def close(self):
-        # R10-Q-5 harness: the export now saves through writer.close()
-        pass
-
-    def add_sheet(self, sheet_name, max_row=1):
-        worksheet = _FakeWorksheet()
-        worksheet.max_row = max_row
-        self.sheets[sheet_name] = worksheet
-
-
-class _FakeSeries:
-    dtype = object
-
-    def map(self, function):
-        return _FakeSeries([function(value) for value in self.values])
-
-    def astype(self, _type):
-        return _FakeSeries([str(value) for value in self.values])
-
-    def max(self):
-        return max(self.values, default=0)
-
-    def __init__(self, values=("sample",)):
-        self.values = list(values)
-
-
-class _FakeResultFrame:
-    """Represents a large result by its row count, without allocating rows."""
-
-    def __init__(self, row_count, writer):
-        self.row_count = row_count
-        self.writer = writer
-        self.columns = ["value"]
-        self.shape = (row_count, 1)
-        self.empty = row_count == 0
-        self.value = _FakeSeries(["sample"])
-
-    def __len__(self):
-        return self.row_count
-
-    def copy(self):
-        return _FakeResultFrame(self.row_count, self.writer)
-
-    def __getitem__(self, _column):
-        return self.value
-
-    def __setitem__(self, _column, series):
-        self.value = series
-
-    def head(self, _count):
-        return self
-
-    def to_excel(self, writer, sheet_name, index):
-        self.writer.writes.append(
-            {"kind": "result", "sheet": sheet_name, "rows": len(self), "index": index}
+        self.assertEqual(wb.sheetnames, ["TooMany"])
+        ws = wb["TooMany"]
+        self.assert_plain_sheet(
+            ws,
+            [FAILED, ["Failed", "Excel worksheet limit is 1,048,575 data rows; got 1,048,576.", SQL]],
         )
-        writer.add_sheet(sheet_name, max_row=self.row_count + 1)
-
-
-class _FakeFailureFrame:
-    def __init__(self, values, writer):
-        self.values = values
-        self.writer = writer
-
-    def to_excel(self, writer, sheet_name, index):
-        self.writer.writes.append(
-            {
-                "kind": "failed",
-                "sheet": sheet_name,
-                "values": self.values,
-                "index": index,
-            }
-        )
-        writer.add_sheet(sheet_name, max_row=2)
-
-
-class _ImmediateThread:
-    def __init__(self, target, daemon=None):
-        self.target = target
-        self.daemon = daemon
-
-    def start(self):
-        self.target()
-
-
-class _StopEvent:
-    def is_set(self):
-        return False
-
-
-def make_stub(jobs):
-    stub = GUI.__new__(GUI)
-    stub.profile_combo = _FakeEntry("Profile A")
-    stub.results_text = _FakeText()
-    stub.export_excel_btn = _FakeButton()
-    stub.root = mock.Mock(name="root")
-    stub.root.after.side_effect = lambda _delay, callback: callback()
-    stub._stop_event = _StopEvent()
-    stub._block_if_busy = mock.Mock(return_value=False)
-    stub._block_if_profile_mismatch = mock.Mock(return_value=False)
-    engine = mock.Mock(name="engine")
-    stub.engine = engine
-    stub._capture_run_target = mock.Mock(
-        return_value=app.RunTarget(
-            engine,
-            app.ConnectionInfo(
-                profile="Profile A",
-                db_type="PostgreSQL",
-                user="user",
-                host="localhost",
-                port="5432",
-                database="db",
-            ),
-        )
-    )
-    stub._reuse_last_run_results = mock.Mock(side_effect=lambda export_jobs: export_jobs)
-    stub._start_stoppable_run = mock.Mock()
-    return stub
-
-
-def run_export(test_case, jobs, row_counts):
-    stub = make_stub(jobs)
-    writer = _FakeWriter()
-    frames = {id(job): _FakeResultFrame(row_counts[job["name"]], writer) for job in jobs}
-
-    def dataframe_factory(values):
-        return _FakeFailureFrame(values, writer)
-
-    # R10-Q-5 harness: export into a temporary folder, never the repo's cwd
-    export_dir = tempfile.TemporaryDirectory()
-    test_case.addCleanup(export_dir.cleanup)
-    export_path = os.path.join(export_dir.name, "export.xlsx")
-
-    with mock.patch.object(app.pd, "ExcelWriter", return_value=writer), mock.patch.object(
-        app.pd, "DataFrame", side_effect=dataframe_factory
-    ), mock.patch.object(
-        app.filedialog, "asksaveasfilename", return_value=export_path
-    ), mock.patch.object(
-        app.threading, "Thread", side_effect=lambda **kwargs: _ImmediateThread(**kwargs)
-    ), mock.patch.object(
-        app, "messagebox"
-    ) as messagebox:
-        with mock.patch.object(
-            stub,
-            "_reuse_last_run_results",
-            side_effect=lambda export_jobs: [
-                dict(job, _export_dataframe=frames[id(job)]) for job in export_jobs
-            ],
-        ):
-            stub.export_jobs_to_excel(jobs_override=jobs)
-
-    test_case.assertFalse(messagebox.showerror.called)
-    test_case.assertFalse(messagebox.showwarning.called)
-    return stub, writer
-
-
-class ExcelRowLimitExportTests(unittest.TestCase):
-    def test_over_limit_job_fails_without_writing_its_result_frame(self):
-        job = {"name": "TooMany", "query": "SELECT 1"}
-        stub, writer = run_export(
-            self,
-            [job],
-            {"TooMany": app.EXCEL_MAX_DATA_ROWS + 1},
-        )
-
-        self.assertIn("TooMany", writer.sheets)
-        result_writes = [write for write in writer.writes if write["kind"] == "result"]
-        failed_writes = [write for write in writer.writes if write["kind"] == "failed"]
-        self.assertEqual(result_writes, [])
-        self.assertEqual(len(failed_writes), 1)
-        self.assertIn("Failed", failed_writes[0]["values"]["Status"])
-        self.assertIn("1,048,575", failed_writes[0]["values"]["Error"][0])
-        self.assertTrue(any("Success: 0" in item for item in stub.results_text.inserted))
-        self.assertTrue(any("Failed: 1" in item for item in stub.results_text.inserted))
+        self.assert_counts(failed=1)
 
     def test_limit_boundary_is_written_without_truncation(self):
-        job = {"name": "AtLimit", "query": "SELECT 1"}
-        stub, writer = run_export(
-            self,
-            [job],
-            {"AtLimit": app.EXCEL_MAX_DATA_ROWS},
-        )
+        self.lower_limit(50)
+        wb = self.export([job("AtLimit", 50)])
 
-        self.assertIn("AtLimit", writer.sheets)
-        result_writes = [write for write in writer.writes if write["kind"] == "result"]
-        failed_writes = [write for write in writer.writes if write["kind"] == "failed"]
-        self.assertEqual(len(result_writes), 1)
-        self.assertEqual(result_writes[0]["rows"], app.EXCEL_MAX_DATA_ROWS)
-        self.assertEqual(result_writes[0]["index"], False)
-        self.assertEqual(failed_writes, [])
-        worksheet = writer.sheets["AtLimit"]
-        self.assertEqual(worksheet.max_row, app.EXCEL_MAX_DATA_ROWS + 1)
-        self.assertEqual(worksheet.cell_writes, [])
-        self.assertTrue(
-            any(
-                "SQL annotation not added because the worksheet is full" in item
-                and "1,048,576" in item
-                for item in stub.results_text.inserted
-            )
-        )
-        self.assertTrue(any("Success: 1" in item for item in stub.results_text.inserted))
-        self.assertTrue(any("Failed: 0" in item for item in stub.results_text.inserted))
+        self.assertEqual(column_a(wb["AtLimit"]), ["value", *range(50)])
+        self.assert_output_has(FULL)
+        self.assert_counts(ok=1)
+
+    def test_one_row_over_the_lowered_limit_fails(self):
+        self.lower_limit(50)
+        wb = self.export([job("Over", 51)])
+
+        self.assertEqual(wb["Over"]["A2"].value, "Failed")
+        self.assert_counts(failed=1)
 
     def test_sql_annotation_is_written_when_it_fits(self):
-        job = {"name": "Small", "query": "SELECT 1"}
-        _stub, writer = run_export(self, [job], {"Small": 2})
+        wb = self.export([job("Small", 2)])
 
-        worksheet = writer.sheets["Small"]
-        self.assertEqual(worksheet.cell_writes, [(5, 1, "SELECT 1")])
-        self.assertEqual(worksheet.max_row, 5)
+        self.assertEqual(column_a(wb["Small"]), ["value", 0, 1, None, SQL])
+
+    def test_sql_annotation_ending_on_the_last_row_is_written(self):
+        # header + 7 data + blank + 2 SQL lines = 11 rows = limit (10) + header
+        self.lower_limit(10)
+        wb = self.export([job("Fits", 7, "SELECT 1\nFROM t")])
+
+        self.assertEqual(column_a(wb["Fits"]), ["value", *range(7), None, "SELECT 1", "FROM t"])
+        self.assert_output_lacks(FULL)
+
+    def test_sql_annotation_one_row_too_long_is_left_out_whole(self):
+        self.lower_limit(10)
+        wb = self.export([job("NoRoom", 8, "SELECT 1\nFROM t")])
+
+        self.assertEqual(column_a(wb["NoRoom"]), ["value", *range(8)])
+        self.assert_output_has(FULL)
+        self.assert_counts(ok=1)
 
     def test_export_continues_after_over_limit_job_and_reports_counts(self):
-        oversized = {"name": "TooMany", "query": "SELECT 1"}
-        following = {"name": "Following", "query": "SELECT 2"}
-        stub, writer = run_export(
-            self,
-            [oversized, following],
-            {
-                "TooMany": app.EXCEL_MAX_DATA_ROWS + 1,
-                "Following": 23,
-            },
-        )
+        wb = self.export([job("TooMany", app.EXCEL_MAX_DATA_ROWS + 1), job("Following", 23)])
 
-        self.assertIn("TooMany", writer.sheets)
-        self.assertIn("Following", writer.sheets)
-        failed_writes = [write for write in writer.writes if write["kind"] == "failed"]
-        result_writes = [write for write in writer.writes if write["kind"] == "result"]
-        self.assertEqual(len(failed_writes), 1)
-        self.assertEqual(failed_writes[0]["sheet"], "TooMany")
-        self.assertEqual(len(result_writes), 1)
-        self.assertEqual(result_writes[0]["sheet"], "Following")
-        self.assertEqual(result_writes[0]["rows"], 23)
-        self.assertTrue(any("Success: 1" in item for item in stub.results_text.inserted))
-        self.assertTrue(any("Failed: 1" in item for item in stub.results_text.inserted))
+        self.assertEqual(wb.sheetnames, ["TooMany", "Following"])
+        self.assertEqual(wb["TooMany"]["A2"].value, "Failed")
+        self.assertEqual(column_a(wb["Following"]), ["value", *range(23), None, SQL])
+        self.assert_counts(ok=1, failed=1)
 
 
 if __name__ == "__main__":

@@ -10,24 +10,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
-from test_r4_excel_row_limit import run_export as run_fake_export  # noqa: E402
+import test_x2_export_excel_characterization as x2  # noqa: E402  (module only)
+from test_r4_excel_row_limit import FULL, column_a, job  # noqa: E402
 from test_r26_b7_export_lines import ExportLinesMixin  # noqa: E402
 from test_r7_excel_cell_limit import _ExportCase  # noqa: E402
 
 
-class RowLimitWithSplitLinesTests(unittest.TestCase):
-    R = app.EXCEL_MAX_DATA_ROWS - 6  # start row = R + 3
+class RowLimitWithSplitLinesTests(x2._X2Case):
+    LIMIT = 50  # lowered: writing a million real rows takes minutes
+    R = LIMIT - 6  # start row = R + 3
+
+    def export_split(self, query):
+        with mock.patch.object(app, "EXCEL_MAX_DATA_ROWS", self.LIMIT):
+            wb = self.export([job("J", self.R, query)])
+        self.messagebox.showwarning.assert_not_called()
+        self.assert_counts(ok=1)
+        return column_a(wb["J"])
 
     def test_five_lines_fit_exactly(self):
-        job = {"name": "J", "query": "a\x0cb\x0cc\x0cd\x0ce"}
-        _s, w = run_fake_export(self, [job], {"J": self.R})
-        self.assertEqual(len(w.sheets["J"].cell_writes), 5)
+        cells = self.export_split("a\x0cb\x0cc\x0cd\x0ce")
+        self.assertEqual(cells, ["value", *range(self.R), None, "a", "b", "c", "d", "e"])
+        self.assert_output_lacks(FULL)
 
     def test_six_lines_via_formfeed_skipped_with_warning(self):
-        job = {"name": "J", "query": "a\x0cb\x0cc\x0cd\x0ce\x0cf"}
-        s, w = run_fake_export(self, [job], {"J": self.R})
-        self.assertEqual(w.sheets["J"].cell_writes, [])
-        self.assertTrue(any("worksheet is full" in i for i in s.results_text.inserted))
+        cells = self.export_split("a\x0cb\x0cc\x0cd\x0ce\x0cf")
+        self.assertEqual(cells, ["value", *range(self.R)])
+        self.assert_output_has(FULL)
 
 
 class RealWorkbookTests(ExportLinesMixin, _ExportCase):

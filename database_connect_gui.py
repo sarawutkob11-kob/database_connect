@@ -7,6 +7,7 @@ import copy
 import ctypes
 import datetime as _dt
 import decimal
+import io
 import json
 import logging
 import math as _math
@@ -26,6 +27,7 @@ from typing import (
     Callable,
     Dict,
     Final,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -41,13 +43,19 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 # --- Third-party ---
 import numpy as np
 import pandas as pd
+from pandas.io.common import get_handle, infer_compression
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 
 # --- Local ---
 import pg_session
 from handoff_gui import HandoffGlueMixin
-from sql_reset import SqlInListResetMixin
+from sql_reset import (
+    SqlInListResetMixin,
+    fit_sql_values,
+    join_sql_values,
+    sql_values_need_fit,
+)
 from sql_classify import (  # noqa: F401
     SqlRisk,
     _SQL_RISK_ORDER,
@@ -237,7 +245,7 @@ def format_db_value(value, null_text=DB_NULL_TEXT):
             return null_text
         if value.is_integer() and abs(value) < 1e16:
             return str(int(value))
-        return format(decimal.Decimal(repr(value)), "f")
+        return format(decimal.Decimal(float.__repr__(value)), "f")
     if isinstance(value, decimal.Decimal):
         if value.is_nan():
             return null_text
@@ -385,7 +393,8 @@ def _is_pg8000(engine: Any) -> bool:
 def _set_pg_socket_timeout(dbapi_connection: Any, seconds: Optional[float]) -> None:
     try:
         sock = dbapi_connection._usock
-        if sock is not None:  # None: pg8000 has already closed the connection
+        # None or fileno -1: the connection is already closed
+        if sock is not None and getattr(sock, "fileno", lambda: 0)() != -1:
             sock.settimeout(seconds)
     except (AttributeError, OSError) as error:
         logging.getLogger("database_connect_gui").warning(
@@ -540,6 +549,18 @@ def _ensure_excel_row_limit(row_count: int) -> None:
         )
 
 
+EXCEL_MAX_COLUMNS = 16_384
+
+
+def _ensure_excel_column_limit(df) -> None:
+    """Same error as DataFrame.to_excel() for a table with too many columns."""
+    if df.shape[1] > EXCEL_MAX_COLUMNS:
+        raise ValueError(
+            f"This sheet is too large! Your sheet size is: {df.shape[0]}, {df.shape[1]} "
+            f"Max sheet size is: {EXCEL_MAX_DATA_ROWS + 1}, {EXCEL_MAX_COLUMNS}"
+        )
+
+
 EXCEL_MAX_CELL_CHARS = 32_767
 
 
@@ -578,15 +599,223 @@ def _ensure_export_target_writable(file_path: str) -> None:
             f"Excel or another program. ({exc.strerror or exc})"
         ) from exc
     os.close(fd)
+    if not _may_delete(file_path):
+        raise PermissionError(
+            f"Cannot replace {file_path}. Your account may change this file but has no "
+            "Delete permission for it, which replacing it needs. Choose another file "
+            "name or ask for Delete permission."
+        )
 
 
-def _create_export_temp_file(file_path: str) -> Tuple[BinaryIO, str]:
-    """Create `<stem>.<random>.tmp.xlsx` next to `file_path` (exclusive) and
+def _may_delete(path: str) -> bool:
+    """False only when Windows denies this account the Delete right on `path`
+    (given by the file itself or by "delete child" on its folder). A file that
+    is merely held open by another program is not reported here."""
+    if os.name != "nt":
+        return True
+    from ctypes import wintypes
+
+    DELETE, SHARE_ALL, OPEN_EXISTING, ACCESS_DENIED = 0x10000, 0x7, 3, 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create, close = kernel32.CreateFileW, kernel32.CloseHandle
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    close.argtypes = [wintypes.HANDLE]
+    handle = create(path, DELETE, SHARE_ALL, None, OPEN_EXISTING, 0, None)
+    if handle != ctypes.c_void_p(-1).value:
+        close(handle)
+        return True
+    return ctypes.get_last_error() != ACCESS_DENIED
+
+
+def _link_target(path: str) -> str:
+    """The file a symbolic link points at (the link must survive the export);
+    any other path unchanged."""
+    return os.path.realpath(path) if os.path.islink(path) else path
+
+
+# Temp files and data streams add up to this much to the target's path
+_LONG_TARGET_LENGTH = 220
+
+
+def _long_path(path: str) -> str:
+    """Windows: `path` in the extended form (\\\\?\\...) when it, or a temp
+    file made beside it, may pass the 259-character limit; else unchanged."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    full = os.path.abspath(path)
+    if len(full) <= _LONG_TARGET_LENGTH:
+        return path
+    if full.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + full[2:]
+    return "\\\\?\\" + full
+
+
+def _warn_while_closing(gui: Any, message: str) -> None:
+    """A warning no window can show any more: it goes to the run log file too
+    (the windowed exe has no stderr). Touches no widget."""
+    logging.getLogger("database_connect_gui").warning("%s", message)
+    gui._write_run_log(f"\n⚠️ {message}\n", refresh_label=False)
+
+
+def _withdraw_toplevels(widget: Any) -> None:
+    """Hide every window below `widget`, also dialogs opened from dialogs."""
+    if not isinstance(widget, tk.Misc):
+        return
+    for child in widget.winfo_children():
+        _withdraw_toplevels(child)
+        if isinstance(child, tk.Toplevel):
+            child.withdraw()
+
+
+def _display_path(path: str) -> str:
+    """`path` without the prefix _long_path adds, for messages."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    return path[4:] if path.startswith("\\\\?\\") else path
+
+
+def _copy_file_permissions(source: str, target: str) -> bool:
+    """Windows: give `target` the access list of the existing file `source`.
+    False when the two lists differ and could not be made equal."""
+    if os.name != "nt" or not os.path.isfile(source):
+        return True
+    from ctypes import wintypes
+
+    DACL_SECURITY_INFORMATION = 0x4
+    advapi32 = ctypes.WinDLL("advapi32")
+    get, put = advapi32.GetFileSecurityW, advapi32.SetFileSecurityW
+    find_acl = advapi32.GetSecurityDescriptorDacl
+    get.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    put.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+
+    def read(path):
+        """(security descriptor, (inheritance blocked, access list)), or None."""
+        needed = wintypes.DWORD(0)
+        get(path, DACL_SECURITY_INFORMATION, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            return None
+        descriptor = ctypes.create_string_buffer(needed.value)
+        if not get(path, DACL_SECURITY_INFORMATION, descriptor, needed, ctypes.byref(needed)):
+            return None
+        present, defaulted, acl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        find_acl(descriptor, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted))
+        # SECURITY_DESCRIPTOR.Control, SE_DACL_PROTECTED
+        protected = bool(ctypes.c_ushort.from_buffer(descriptor, 2).value & 0x1000)
+        if not present.value or not acl.value:
+            return descriptor, (protected, b"")
+        size = ctypes.c_ushort.from_address(acl.value + 2).value  # ACL.AclSize
+        return descriptor, (protected, ctypes.string_at(acl.value, size))
+
+    wanted = read(source)
+    if wanted is None:
+        return True  # this drive has no permissions to copy
+    current = read(target)
+    if current is not None and current[1] == wanted[1]:
+        return True
+    return bool(put(target, DACL_SECURITY_INFORMATION, wanted[0]))
+
+
+def _temp_permission_warning(file_path: str, temp_path: str) -> Optional[str]:
+    """Call before writing data: a warning line when the temp file could not get
+    the access list of the file it will replace."""
+    if _copy_file_permissions(_link_target(file_path), temp_path):
+        return None
+    return f"⚠️ Could not give the temporary file the old file's permissions: {file_path}"
+
+
+def _alternate_stream_names(path: str) -> List[str]:
+    """Windows: ":name:$DATA" of every extra data stream of `path`."""
+    from ctypes import wintypes
+
+    class FindStreamData(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_longlong), ("name", ctypes.c_wchar * 296)]
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    first, after = kernel32.FindFirstStreamW, kernel32.FindNextStreamW
+    close = kernel32.FindClose
+    first.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    first.restype = wintypes.HANDLE
+    after.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    close.argtypes = [wintypes.HANDLE]
+    data = FindStreamData()
+    handle = first(path, 0, ctypes.byref(data), 0)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        return []  # no streams on this drive
+    names = []
+    try:
+        while True:
+            if data.name != "::$DATA":
+                names.append(data.name)
+            if not after(handle, ctypes.byref(data)):
+                return names
+    finally:
+        close(handle)
+
+
+def _copy_to_replacement(file_path: str, temp_path: str) -> Tuple[int, Optional[str]]:
+    """Before the rename, copy what a rename would lose from the old file to the
+    new one: permissions and alternate data streams.
+
+    Returns (hidden / system / not-indexed attributes to set after the rename,
+    warning line or None). The attributes wait, so that a temp file kept after a
+    failed rename stays visible.
+    """
+    if os.name != "nt" or not os.path.isfile(file_path) or not os.path.isfile(temp_path):
+        return 0, None
+    lost = []
+    attributes = os.stat(file_path).st_file_attributes & (0x2 | 0x4 | 0x2000)
+    if not _copy_file_permissions(file_path, temp_path):
+        lost.append("permissions")
+    try:
+        for name in _alternate_stream_names(file_path):
+            with open(_long_path(file_path + name), "rb") as source:
+                with open(_long_path(temp_path + name), "wb") as copy_to:
+                    copy_to.write(source.read())
+    except OSError:
+        lost.append("alternate data streams")
+    if not lost:
+        return attributes, None
+    return attributes, f"⚠️ Could not keep the old file's {' and '.join(lost)}: {file_path}"
+
+
+def _set_file_attributes(path: str, attributes: int) -> None:
+    """Add Windows attributes (hidden, ...) to `path`; best effort."""
+    if not attributes:
+        return
+    try:
+        current = os.stat(path).st_file_attributes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel32.SetFileAttributesW(path, current | attributes):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except OSError as exc:
+        logging.getLogger("database_connect_gui").warning(
+            "Attributes not restored: %s", type(exc).__name__
+        )
+
+
+def _create_export_temp_file(file_path: str, suffix: str = ".tmp.xlsx") -> Tuple[BinaryIO, str]:
+    """Create `<stem>.<random><suffix>` next to `file_path` (exclusive) and
     return (open binary handle, temp path)."""
-    folder = os.path.dirname(os.path.abspath(file_path))
+    folder = os.path.dirname(_long_path(os.path.abspath(_link_target(file_path))))
     stem = os.path.splitext(os.path.basename(file_path))[0] or "export"
     try:
-        fd, temp_path = tempfile.mkstemp(prefix=f"{stem}.", suffix=".tmp.xlsx", dir=folder)
+        # A name part is limited to 255 characters: shorten a very long stem
+        fd, temp_path = tempfile.mkstemp(prefix=f"{stem[:200]}.", suffix=suffix, dir=folder)
     except OSError as exc:
         # Name the file the user chose, not a temp path they never saw
         raise type(exc)(
@@ -594,9 +823,11 @@ def _create_export_temp_file(file_path: str) -> Tuple[BinaryIO, str]:
             "read-only, or the path may be too long. "
             f"({exc.strerror or exc})"
         ) from exc
-    if os.altsep and os.altsep in file_path and os.sep not in file_path:
+    extended = temp_path.startswith("\\\\?\\")  # takes backslashes only
+    if os.altsep and os.altsep in file_path and os.sep not in file_path and not extended:
         # Messages show both paths: keep the separators the user's path uses
         temp_path = temp_path.replace(os.sep, os.altsep)
+    _copy_file_permissions(_link_target(file_path), temp_path)
     try:
         return os.fdopen(fd, "wb"), temp_path
     except BaseException:
@@ -606,12 +837,235 @@ def _create_export_temp_file(file_path: str) -> Tuple[BinaryIO, str]:
 
 
 @contextlib.contextmanager
-def _excel_writer_saved_on_success(handle: BinaryIO) -> Iterator[Any]:
+def _excel_writer_saved_on_success(
+    handle: BinaryIO, cancel: Optional[threading.Event] = None
+) -> Iterator[Any]:
     """`pd.ExcelWriter` on `handle` that saves the workbook only when the
-    `with` body finishes without an exception."""
-    writer = pd.ExcelWriter(handle, engine="openpyxl")
-    yield writer
-    writer.close()
+    `with` body finishes without an exception.
+
+    The workbook is write-only: rows go to a temp file per sheet instead of
+    staying in memory. Those files are deleted when nothing is saved.
+    Once `cancel` is set, writing rows or saving raises _ExportCancelled.
+    Setting `writer.book._export_discard` in the body skips the save.
+    """
+    target = handle if cancel is None else _CancellableFile(handle, cancel)
+    writer = pd.ExcelWriter(target, engine="openpyxl", engine_kwargs={"write_only": True})
+    writer.book._export_cancel = cancel
+    saved = False
+    try:
+        yield writer
+        if not getattr(writer.book, "_export_discard", False):
+            writer.close()
+            saved = True
+    finally:
+        if not saved:
+            for name in writer.book.sheetnames:
+                _discard_export_sheet(writer, name)
+
+
+class _ExportSaveError(Exception):
+    """Writing rows to the workbook file failed (`__cause__` says why): the whole
+    export fails, not only the current job."""
+
+
+class _ExportCancelled(BaseException):
+    """The window is closing. Not an Exception: no job may record it as a failure."""
+
+
+class _CancellableFile:
+    """`handle` whose first write after `cancel` is set raises: stops a save
+    that is in the middle of one big sheet. The file is thrown away then, so
+    later writes (zipfile closing itself) are dropped without a second error."""
+
+    def __init__(self, handle: BinaryIO, cancel: threading.Event) -> None:
+        self._handle = handle
+        self._cancel = cancel
+        self._stopped = False
+
+    def write(self, data: bytes) -> int:
+        if self._stopped:
+            return len(data)
+        if self._cancel.is_set():
+            self._stopped = True
+            raise _ExportCancelled
+        return self._handle.write(data)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._handle, name)
+
+
+def _raise_if_export_cancelled(book) -> None:
+    cancel = getattr(book, "_export_cancel", None)
+    if cancel is not None and cancel.is_set():
+        raise _ExportCancelled
+
+
+def _delete_openpyxl_temp_files() -> None:
+    """Sheet temp files (they hold query data) still there when the app closes.
+    openpyxl's own exit cleanup stops at the first file that is still open."""
+    from openpyxl.worksheet._writer import ALL_TEMP_FILES
+
+    for path in list(ALL_TEMP_FILES):
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def _open_export_sheet_file(ws) -> None:
+    """What openpyxl does at the first row of a write-only sheet, but without
+    leaving its temp file behind when the file cannot be opened."""
+    if ws._writer is not None:
+        return
+    from openpyxl.worksheet._writer import WorksheetWriter, create_temporary_file
+
+    path = create_temporary_file()
+    try:
+        ws._writer = WorksheetWriter(ws, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+    ws._writer.write_top()
+
+
+def _append_export_row(ws, cells: list) -> None:
+    _raise_if_export_cancelled(ws.parent)
+    try:
+        _open_export_sheet_file(ws)
+        ws.append(cells)
+    except Exception as exc:
+        raise _ExportSaveError(str(exc)) from exc
+
+
+def _finish_export_sheet(ws) -> None:
+    """Close a sheet that has all its rows: an open one holds a file until the
+    workbook is saved, and Windows allows only 512 at a time."""
+    try:
+        _open_export_sheet_file(ws)
+        ws.close()
+    except Exception as exc:
+        raise _ExportSaveError(str(exc)) from exc
+    # The save cannot be interrupted from outside: check after each sheet is packed
+    remove_file = ws._writer.cleanup
+
+    def cleanup() -> None:
+        remove_file()
+        _raise_if_export_cancelled(ws.parent)
+
+    ws._writer.cleanup = cleanup
+
+
+def _discard_export_sheet(writer, sheet: str) -> None:
+    """Remove `sheet` (rows cannot be taken back) and its openpyxl temp file, if any."""
+    # Not writer.sheets: pandas builds a dict of every sheet on each access
+    if sheet not in writer.book.sheetnames:
+        return
+    ws = writer.book[sheet]
+    # Best effort: openpyxl deletes a file left here when the app closes
+    if ws._writer is not None:
+        # Not ws.close(): after a write error it can stop before the file is shut
+        for part in (ws._rows, ws._writer.xf):
+            if part is not None:
+                with contextlib.suppress(Exception):
+                    part.close()
+        with contextlib.suppress(Exception):
+            os.unlink(ws._writer.out)
+    writer.book.remove(ws)
+
+
+def _create_export_sheet(writer, sheet: str, row_count: int, column_count: int):
+    """New write-only sheet. The size is stored in the file before the first row."""
+    from openpyxl.utils import get_column_letter
+
+    ws = writer.book.create_sheet(sheet)
+    size = f"A1:{get_column_letter(max(column_count, 1))}{max(row_count, 1)}"
+    ws.calculate_dimension = lambda: size
+    return ws
+
+
+def _literal_cell(ws, value: str):
+    """Unstyled text cell; "=..." stays text."""
+    from openpyxl.cell import WriteOnlyCell
+
+    cell = WriteOnlyCell(ws, value)
+    cell.data_type = "s"
+    return cell
+
+
+def _write_text_sheet(writer, sheet: str, values: Dict[str, str]) -> None:
+    """Sheet with one header row and one row of text (Skipped / Failed)."""
+    ws = _create_export_sheet(writer, sheet, 2, len(values))
+    for row in (values.keys(), values.values()):
+        _append_export_row(ws, [_literal_cell(ws, value) for value in row])
+    _finish_export_sheet(ws)
+
+
+def _write_sql_rows(ws, sql_lines: Sequence[Optional[str]]) -> None:
+    """Blank row, then one SQL line per row (None = row without a cell)."""
+    for line in (None, *sql_lines) if sql_lines else ():
+        _append_export_row(ws, [] if line is None else [_literal_cell(ws, line)])
+
+
+def _sheet_row_count(table_rows: int, sql_lines: Sequence[Optional[str]]) -> int:
+    """Last row with a cell: header + data, blank row, SQL lines."""
+    written = [number for number, line in enumerate(sql_lines, 1) if line is not None]
+    return table_rows + 1 + written[-1] if written else table_rows
+
+
+def _pandas_excel_value(value):
+    """`value` as DataFrame.to_excel() would write it (time -> text, NaN -> "", ...)."""
+    if type(value) in (str, int):
+        return value
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return ""
+    if pd.api.types.is_float(value):
+        return float(value) if _math.isfinite(value) else str(float(value))
+    if getattr(value, "tzinfo", None) is not None:
+        raise ValueError(
+            "Excel does not support datetimes with timezones. Please ensure that "
+            "datetimes are timezone unaware before writing to Excel."
+        )
+    if pd.api.types.is_integer(value):
+        return int(value)
+    if pd.api.types.is_bool(value):
+        return bool(value)
+    if isinstance(value, (decimal.Decimal, _dt.date)):  # a datetime is a date too
+        return value
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds() / 86400
+    return str(value)
+
+
+def _write_export_table(ws, df, header_fill, border) -> None:
+    """Header + data rows of `df`, styled, one row in memory at a time."""
+    from openpyxl.cell import WriteOnlyCell
+
+    save_errors: List[_ExportSaveError] = []
+
+    def write(cells: list) -> None:
+        """After a save error only the values are still checked: a value that
+        cannot be converted fails just this job, so it is reported first."""
+        if not save_errors:
+            try:
+                _append_export_row(ws, cells)
+            except _ExportSaveError as exc:
+                save_errors.append(exc)
+
+    def rows() -> Iterator[list]:
+        """Each row is styled by style_export_cells() while this waits at
+        `yield`, then written to the file."""
+        header = [WriteOnlyCell(ws, name) for name in df.columns]
+        for cell in header:
+            cell.fill = header_fill
+        yield header
+        write(header)
+        for values in zip(*(df.iloc[:, index] for index in range(df.shape[1]))):
+            cells = [WriteOnlyCell(ws, _pandas_excel_value(value)) for value in values]
+            yield cells
+            write(cells)
+
+    style_export_cells(rows(), border)
+    if save_errors:
+        raise save_errors[0]
 
 
 # Waits (seconds) before each retry of the final rename or the temp delete.
@@ -620,17 +1074,26 @@ def _excel_writer_saved_on_success(handle: BinaryIO) -> Iterator[Any]:
 EXPORT_REPLACE_RETRY_DELAYS: Tuple[float, ...] = (0.2, 0.5, 1.0)
 
 
-def _replace_export_with_retry(temp_path: str, file_path: str) -> None:
+def _replace_export_with_retry(temp_path: str, file_path: str) -> Optional[str]:
     """os.replace(temp_path, file_path), retried on PermissionError (a short
-    lock by another program). Other errors, or the last failure, are raised."""
+    lock by another program). Other errors, or the last failure, are raised.
+
+    The new file keeps the old one's permissions, hidden attribute and alternate
+    data streams. Returns a warning line when one of them could not be kept.
+    """
+    file_path = _link_target(file_path)
+    attributes, warning = _copy_to_replacement(file_path, temp_path)
 
     for delay in EXPORT_REPLACE_RETRY_DELAYS:
         try:
             os.replace(temp_path, file_path)
-            return
+            break
         except PermissionError:
             time.sleep(delay)
-    os.replace(temp_path, file_path)
+    else:
+        os.replace(temp_path, file_path)
+    _set_file_attributes(file_path, attributes)
+    return warning
 
 
 def _discard_export_temp(temp_path: str) -> Optional[str]:
@@ -650,6 +1113,113 @@ def _discard_export_temp(temp_path: str) -> Optional[str]:
     except OSError as exc:
         return f"{type(exc).__name__}: {exc.strerror or exc}"
     return None
+
+
+CSV_EXPORT_CHUNK_ROWS = 2000
+
+
+def _csv_text_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Same text as the result grid (DBeaver style), NULL → [NULL]."""
+    return df.apply(lambda col: col.map(format_db_value))
+
+
+def _write_csv_chunks(df: pd.DataFrame, out: Any, cancel: threading.Event) -> None:
+    """Write `df` to the text stream `out` in chunks: the window stays
+    responsive, `cancel` stops soon and no second full copy of the data is
+    built."""
+    for start in range(0, max(len(df), 1), CSV_EXPORT_CHUNK_ROWS):
+        if cancel.is_set():
+            return
+        part = df.iloc[start : start + CSV_EXPORT_CHUNK_ROWS]
+        _csv_text_frame(part).to_csv(out, index=False, header=start == 0)
+
+
+def _create_compressed_csv_temp(file_path: str) -> str:
+    """Empty file with the target's own name inside a new temp folder: pandas
+    picks the compression, and the name stored in the archive, from that name.
+
+    The folder name is short, so the path stays within what Windows accepts.
+    Not tempfile.mkdtemp: its folder is private to this user, and the exported
+    file would keep that instead of the destination folder's permissions.
+    """
+    parent = os.path.dirname(_long_path(os.path.abspath(_link_target(file_path))))
+    try:
+        while True:
+            folder = os.path.join(parent, f"csv-{os.urandom(4).hex()}.tmp")
+            try:
+                os.mkdir(folder)
+                break
+            except FileExistsError:
+                pass  # name taken: try another
+        temp_path = os.path.join(folder, os.path.basename(file_path))
+        try:
+            open(temp_path, "xb").close()
+        except OSError:
+            os.rmdir(folder)
+            raise
+    except OSError as exc:
+        raise type(exc)(
+            f"Cannot create a temporary file next to {file_path}. The folder may be "
+            f"read-only, or the path may be too long. ({exc.strerror or exc})"
+        ) from exc
+    _copy_file_permissions(_link_target(file_path), temp_path)
+    return temp_path
+
+
+def _write_csv_export(
+    df: pd.DataFrame, file_path: str, cancel: threading.Event, warnings: List[str]
+) -> None:
+    """Write `df` as CSV to a temp file next to `file_path`, then swap it in,
+    so an error or `cancel` leaves the old file as it was. Runs on a worker
+    thread: it must not touch Tk; lines for the user are added to `warnings`.
+    """
+    _ensure_export_target_writable(file_path)
+    # "name.csv.gz", "name.zip", ...: pandas compresses these by their name
+    compressed = infer_compression(file_path, "infer") is not None
+    if compressed:
+        handle, temp_path = None, _create_compressed_csv_temp(file_path)
+    else:
+        handle, temp_path = _create_export_temp_file(file_path, ".tmp.csv")
+    # The window shares Python's lock with this thread: hand it over sooner, so
+    # each Tk call of the main thread waits 1 ms at most instead of 5
+    switch_interval = sys.getswitchinterval()
+    sys.setswitchinterval(min(switch_interval, 0.001))
+    try:
+        warning = _temp_permission_warning(file_path, temp_path)  # before the data
+        if warning:
+            warnings.append(warning)
+        if handle is None:
+            # What to_csv(path) does inside, kept open so the rows go in chunks
+            with get_handle(
+                temp_path, "w", encoding="utf-8-sig", compression="infer"
+            ) as compressor:
+                _write_csv_chunks(df, compressor.handle, cancel)
+            with open(temp_path, "rb+") as written:
+                os.fsync(written.fileno())
+        else:
+            with io.TextIOWrapper(handle, encoding="utf-8-sig", newline="") as out:
+                _write_csv_chunks(df, out, cancel)
+                out.flush()
+                os.fsync(handle.fileno())  # on disk before it takes the old file's place
+        if not cancel.is_set():
+            try:
+                warning = _replace_export_with_retry(temp_path, file_path)
+            except OSError as exc:
+                raise OSError(
+                    f"{type(exc).__name__}: Could not replace {file_path} "
+                    f"({exc.strerror or exc}). The file may be open in Excel or "
+                    "another program."
+                ) from exc
+            if warning:
+                warnings.append(warning)
+    finally:
+        sys.setswitchinterval(switch_interval)
+        remove_error = _discard_export_temp(temp_path)  # already renamed -> no-op
+        if remove_error:
+            warnings.append(f"⚠️ Could not delete temporary file: {temp_path} ({remove_error})")
+        if compressed:
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.dirname(temp_path))
 
 
 def excel_db_value(value):
@@ -715,7 +1285,7 @@ def _cell_style_key(cell) -> Optional[bytes]:
     return style.tobytes() if isinstance(style, array.array) else None
 
 
-def style_export_cells(rows, border) -> None:
+def style_export_cells(rows: Iterable, border) -> None:
     """Number format + `border` on every exported cell; "=..." stays plain text.
 
     openpyxl hashes the style objects on every assignment (slow on big sheets),
@@ -870,6 +1440,10 @@ _SQL_HIGHLIGHT_RULES = (
 )
 _NON_BMP_RE = re.compile("[^\x00-\uffff]")
 _TAG_ADD_CHUNK = 2000  # indices per tag_add call
+# Tk gets very slow drawing a longer line that has many colour ranges, so such a
+# line is coloured only on screen, plus this many characters before and after.
+_LONG_SQL_LINE = 5000
+_SQL_VIEW_MARGIN = 1000
 
 
 def _text_indexer(text_value: str) -> Callable[[int], str]:
@@ -891,15 +1465,47 @@ def _text_indexer(text_value: str) -> Callable[[int], str]:
     return index_of
 
 
-def highlight_sql(widget: tk.Text, text_value: str) -> None:
-    """Re-apply the syntax colour tags; text_value is the widget's whole text."""
+def _visible_offsets(widget: tk.Text) -> Tuple[int, int]:
+    """Character offsets of the part of the text that is on screen."""
+    first = widget.index("@0,0")
+    last = widget.index(f"@{widget.winfo_width()},{widget.winfo_height()}")
+    start = len(widget.get("1.0", first))
+    return start, start + len(widget.get(first, last)) + 1
+
+
+def highlight_sql(widget: tk.Text, text_value: str) -> Optional[Tuple[int, int]]:
+    """Re-apply the syntax colour tags; text_value is the widget's whole text.
+
+    With a line longer than _LONG_SQL_LINE, returns the (start, end) offsets that
+    are certainly coloured: call again when other text comes on screen.
+    """
     for _, tag in _SQL_HIGHLIGHT_RULES:
         widget.tag_remove(tag, "1.0", tk.END)
     index_of = _text_indexer(text_value)
+    long_lines = [
+        m.span()
+        # "^": trying every position of a shorter line would be quadratic
+        for m in re.finditer("^[^\n]{%d,}" % (_LONG_SQL_LINE + 1), text_value, re.MULTILINE)
+    ]
+    covered = None
+    if long_lines:
+        start, end = _visible_offsets(widget)
+        covered = (start - _SQL_VIEW_MARGIN, end + _SQL_VIEW_MARGIN)
+        long_starts = [a for a, _ in long_lines]
+
+    def wanted(span: Tuple[int, int]) -> bool:
+        if covered is None or (span[1] > covered[0] and span[0] < covered[1]):
+            return True
+        line = bisect_right(long_starts, span[0]) - 1
+        return line < 0 or span[0] >= long_lines[line][1]  # not in a long line
+
     for pattern, tag in _SQL_HIGHLIGHT_RULES:
-        indices = [index_of(offset) for m in pattern.finditer(text_value) for offset in m.span()]
+        # Matched on the whole text, so quotes and comments pair up as they should
+        spans = (m.span() for m in pattern.finditer(text_value))
+        indices = [index_of(offset) for span in spans if wanted(span) for offset in span]
         for i in range(0, len(indices), _TAG_ADD_CHUNK):
             widget.tag_add(tag, *indices[i : i + _TAG_ADD_CHUNK])
+    return covered
 
 
 @dataclass(frozen=True)
@@ -2118,6 +2724,171 @@ def ui_round_check(widget):
         pass
 
 
+class ValueCheckList:
+    """Value checkboxes of the Load Excel / Reset Parameter dialogs.
+
+    Up to PLAIN_ROWS values: one tk.Checkbutton per value. More: only enough
+    checkboxes to fill the view, moved and refilled while scrolling, so long
+    lists stay fast and every value can be reached (one frame holding them all
+    would be cut off at 32,767 px).
+    """
+
+    PLAIN_ROWS = 60  # a themed row costs about 10 ms to build
+
+    def __init__(self, canvas, inner, window_item, scrollbar) -> None:
+        self.canvas, self.inner, self.item, self.scrollbar = canvas, inner, window_item, scrollbar
+        self.keys: list = []
+        self._vars: list = []  # plain mode: one BooleanVar per value
+        self._pool: list = []  # long list: [checkbox, variable, value index]
+        self._probe = None  # long list: hidden checkbox that gives the row heights
+        self._region = None  # long list: the scroll region last set
+        inner.bind("<Configure>", self._on_inner_configure)
+        canvas.configure(yscrollcommand=self._on_scroll)
+
+    def show(self, keys, label, is_ticked, on_toggle) -> None:
+        """Show these values; label(key) -> text, on_toggle(key, variable)."""
+        was_long = self._probe is not None
+        self.keys = list(keys)
+        self._label, self._is_ticked, self._on_toggle = label, is_ticked, on_toggle
+        self._vars = []
+        if len(self.keys) > self.PLAIN_ROWS:
+            if not was_long:
+                for widget in self.inner.winfo_children():
+                    widget.destroy()
+                self._probe = self._new_row(None)
+            self._texts = [label(key) for key in self.keys]
+            self._lines = [1 + text.count("\n") + text.count("\r") for text in self._texts]
+            for row in self._pool:
+                row[2] = -1  # refill
+            self._heights = self._region = None
+            self._measure()
+            self.canvas.yview_moveto(0)
+            self._fill(0)
+            return
+
+        for widget in self.inner.winfo_children():
+            widget.destroy()
+        self._pool, self._probe = [], None
+        for key in self.keys:
+            var = tk.BooleanVar(value=is_ticked(key))
+            self._vars.append(var)
+            tk.Checkbutton(
+                self.inner,
+                text=label(key),
+                variable=var,
+                anchor="w",
+                bg="#ffffff",
+                command=lambda k=key, v=var: on_toggle(k, v),
+            ).pack(fill="x", anchor="w")
+        if was_long:
+            self.canvas.coords(self.item, 0, 0)
+            self.canvas.after_idle(self._fit_plain)
+
+    def set_all(self, checked: bool) -> list:
+        """Tick / untick every value shown (also those scrolled away); returns them."""
+        for var in self._vars:
+            var.set(checked)
+        for _box, var, index in self._pool:
+            if index >= 0:
+                var.set(checked)
+        return self.keys
+
+    # -- long list ---------------------------------------------------------
+    def _new_row(self, slot):
+        var = tk.BooleanVar(value=False)
+        box = tk.Checkbutton(self.inner, variable=var, anchor="w", bg="#ffffff")
+        if slot is None:
+            return box
+        box.configure(command=lambda: self._on_toggle(self.keys[self._pool[slot][2]], var))
+        return [box, var, -1]
+
+    @staticmethod
+    def _row_text(box, text: str) -> str:
+        # ui_round_check puts two spaces before the text of a themed checkbox
+        if getattr(box, "_round_done", False) and text and not text.startswith(" "):
+            return "  " + text
+        return text
+
+    def _measure(self) -> bool:
+        """Row positions from the heights of 1, 2 and 3 line rows; True if changed."""
+        heights = []
+        for text in ("x", "x\nx", "x\nx\nx"):
+            self._probe.configure(text=self._row_text(self._probe, text))
+            heights.append(self._probe.winfo_reqheight())
+        if heights == self._heights:
+            return False
+        self._heights = heights
+        one, two, three = heights
+        offsets = [0]
+        for lines in self._lines:
+            height = one if lines == 1 else two + (lines - 2) * (three - two)
+            offsets.append(offsets[-1] + height)
+        self._offsets = offsets
+        return True
+
+    def _fill(self, top=None) -> None:
+        canvas, offsets, total = self.canvas, self._offsets, len(self.keys)
+        if top is None:
+            top = max(0, int(canvas.canvasy(0)))
+        view = canvas.winfo_height()
+        if view <= 1:  # not laid out yet
+            view = canvas.winfo_reqheight()
+        needed = view // self._heights[0] + 2
+        while len(self._pool) < min(needed, total):
+            self._pool.append(self._new_row(len(self._pool)))
+        # The pool may be left from a longer list: never more rows than values
+        count = min(len(self._pool), total)
+        for row in self._pool[count:]:
+            row[0].pack_forget()
+            row[2] = -1
+        first = max(0, min(bisect_right(offsets, top) - 1, total - count))
+        focus = str(canvas.tk.call("focus"))
+        for slot, row in enumerate(self._pool[:count]):
+            box, var, shown = row
+            if not box.winfo_manager():  # new, or hidden for a shorter list
+                box.pack(fill="x", anchor="w")
+            index = first + slot
+            if shown == index:
+                continue
+            if focus == str(box):
+                canvas.focus_set()  # Space must not tick the value that moved in
+            row[2] = index
+            var.set(self._is_ticked(self.keys[index]))
+            box.configure(text=self._row_text(box, self._texts[index]))
+        canvas.coords(self.item, 0, offsets[first])
+        self._set_region()
+
+    def _set_region(self) -> None:
+        widths = [box.winfo_reqwidth() for box, _var, index in self._pool if index >= 0]
+        width = max(widths, default=1)
+        region = (0, 0, width, self._offsets[-1])
+        # Setting it again, even unchanged, calls _on_scroll again: only on a change
+        if region != self._region:
+            self._region = region
+            self.canvas.configure(scrollregion=region)
+
+    # -- events ------------------------------------------------------------
+    def _on_scroll(self, first, last) -> None:
+        self.scrollbar.set(first, last)
+        if self._probe is not None:
+            self._fill()
+
+    def _on_inner_configure(self, _event=None) -> None:
+        if self._probe is None:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            return
+        top = max(0, int(self.canvas.canvasy(0)))
+        index = bisect_right(self._offsets, top) - 1
+        if self._measure():  # the theme changed the row height: stay on the same value
+            self._set_region()
+            self.canvas.yview_moveto(self._offsets[index] / self._offsets[-1])
+            self._fill(self._offsets[index])
+
+    def _fit_plain(self) -> None:
+        if self._probe is None:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+
 def ui_button(parent, text, command, kind="secondary", size="md", **options):
     """Create a themed (rounded) button. Returns (outer, button): place `outer`, keep `button`."""
     btn = ui_rbutton(
@@ -2987,6 +3758,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     sqlserver_odbc_driver: str = ""
     # Widgets created by the UI builders (None until built)
     _dbg_details_btn: Any = None
+    _csv_export_cancel: Any = None
+    _csv_export_choosing: bool = False  # the Save dialog of Export CSV is open
+    _csv_export_thread: Any = None  # set while an Export CSV is being written
+    _excel_export: Any = None  # (thread, closing event) of the last Export Excel
     _rg_export_csv_btn: Any = None
     _rg_export_xlsx_btn: Any = None
     _rg_info: Any = None
@@ -3020,6 +3795,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         _install_native_dialog_guard()  # handoff: see native_dialog_open()
         self.root = root
         self._main_root = root  # polls reschedule here even while self.root is a dialog
+        self._csv_export_thread = None
+        self._csv_export_cancel = None
+        self._excel_export = None
+        self._csv_export_choosing = False
+        self._csv_buttons: list = []  # "Export to CSV" buttons of result windows
         install_thai_layout_clipboard_bindings(root)  # Ctrl+C/X/V/A/Z/Y on Thai layout
         self.root.title("Database Connector")
         self.root.geometry("1200x900")
@@ -3541,7 +4321,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     tone = "success"
                 else:
                     text = raw.replace("❌", "").strip() or "Not Connected"
-                    tone = "danger"
+                    tone = "warn" if raw.startswith("⏳") else "danger"
                 if str(conn_badge.cget("text")) != f"●  {text}":
                     ui_pill_set(conn_badge, f"●  {text}", tone)
             except tk.TclError:
@@ -3834,17 +4614,30 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.sql_context.tag_configure("sql_param", foreground="#C2410C")
         self.sql_context.tag_configure("sql_comment", foreground="#94A3B8")
         self.sql_context.tag_raise("sel")
-        _gutter_state = {"sig": None, "text": None}
+        _gutter_state = {"sig": None, "text": None, "covered": None}
+        # The text alone misses a change: putting the same SQL back drops the colours.
+        _edits = {"changed": False, "own_events": 0}
+
+        def _on_sql_modified(_event):
+            if _edits["own_events"]:
+                _edits["own_events"] -= 1  # caused by edit_modified(False) below
+            else:
+                _edits["changed"] = True
+
+        self.sql_context.bind("<<Modified>>", _on_sql_modified)
+
+        # The Excel tools of an edit dialog repoint self.sql_context while the poll runs
+        editor = self.sql_context
 
         def _draw_line_numbers():
             """Redraw gutter numbers for the visible lines (read-only on the editor)."""
             line_gutter.delete("all")
             gutter_width = int(line_gutter.cget("width"))
             line_gutter.create_line(gutter_width - 1, 0, gutter_width - 1, 10000, fill=FL["border"])
-            current_line = self.sql_context.index(tk.INSERT).split(".")[0]
-            index = self.sql_context.index("@0,0")
+            current_line = editor.index(tk.INSERT).split(".")[0]
+            index = editor.index("@0,0")
             while True:
-                info = self.sql_context.dlineinfo(index)
+                info = editor.dlineinfo(index)
                 if info is None:
                     break
                 line_no = index.split(".")[0]
@@ -3856,7 +4649,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     font=UI_FONT_MONO,
                     fill=FL["text"] if line_no == current_line else FL["subtle"],
                 )
-                next_index = self.sql_context.index(f"{index}+1line")
+                next_index = editor.index(f"{index}+1line")
                 if next_index == index:
                     break
                 index = next_index
@@ -3865,20 +4658,35 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             try:
                 if not line_gutter.winfo_exists():
                     return
+                if _gutter_state["covered"]:
+                    # yview() lays out the whole long line (0.1 s+) on every poll
+                    view = (editor.index("@0,0"), editor.dlineinfo("@0,0"))
+                else:
+                    view = editor.yview()
                 sig = (
-                    self.sql_context.yview(),
-                    self.sql_context.index("end"),
-                    self.sql_context.index(tk.INSERT),
-                    self.sql_context.winfo_height(),
-                    self.sql_context.winfo_width(),
+                    view,
+                    editor.index("end"),
+                    editor.index(tk.INSERT),
+                    editor.winfo_height(),
+                    editor.winfo_width(),
                 )
-                if sig != _gutter_state["sig"]:
+                text_value = editor.get("1.0", "end-1c")
+                stale = _edits["changed"] or text_value != _gutter_state["text"]
+                covered = _gutter_state["covered"]
+                if not stale and covered:  # long line: has it scrolled out of the colours?
+                    start, end = _visible_offsets(editor)
+                    stale = start < covered[0] or end > covered[1]
+                # stale too: Delete in a long line can move rows and leave sig as it was
+                if sig != _gutter_state["sig"] or stale:
                     _gutter_state["sig"] = sig
                     _draw_line_numbers()
-                text_value = self.sql_context.get("1.0", "end-1c")
-                if text_value != _gutter_state["text"]:
+                if stale:
+                    _edits["changed"] = False
+                    if editor.edit_modified():  # so the next edit is reported
+                        _edits["own_events"] += 1
+                        editor.edit_modified(False)
                     _gutter_state["text"] = text_value
-                    highlight_sql(self.sql_context, text_value)
+                    _gutter_state["covered"] = highlight_sql(editor, text_value)
             except tk.TclError:
                 return
             line_gutter.after(120, _poll_line_numbers)
@@ -8172,9 +8980,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self._apply_run_lock(True)  # now, not at the next 300 ms poll
         results: "queue.SimpleQueue" = queue.SimpleQueue()
         self._connect_closing = threading.Event()
-        threading.Thread(
-            target=_connect_worker, args=(request, results, self._connect_closing), daemon=True
-        ).start()
+        try:
+            threading.Thread(
+                target=_connect_worker,
+                args=(request, results, self._connect_closing),
+                daemon=True,
+            ).start()
+        except RuntimeError as error:  # no new thread: report it, do not stay connecting
+            results.put(ConnectFailure(error))
         self._poll_events(results, lambda outcome: self._finish_connect(request, outcome))
 
     EVENT_POLL_MS = 50
@@ -8440,7 +9253,14 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     if _is_pg8000(engine)
                     else contextlib.nullcontext()
                 ):
-                    cursor.execute(sql)
+                    try:
+                        cursor.execute(sql)
+                    except Exception as error:
+                        # A lost connection, e.g. while "begin" waited: rollback()
+                        # does nothing then, so it would go back to the pool
+                        if _is_pg8000(engine) and str(error) == "network error":
+                            raw_connection.invalidate()
+                        raise
                 if cursor.description is None:
                     return pd.DataFrame()
                 columns = [str(column[0]) for column in cursor.description]
@@ -8909,8 +9729,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         if label is not None:
             label.config(text=f"Saved to logs\\{os.path.basename(self._run_log_path())}")
 
-    def _write_run_log(self, text_value):
-        """Append complete lines (timestamped) to today's log file."""
+    def _write_run_log(self, text_value, refresh_label: bool = True):
+        """Append complete lines (timestamped) to today's log file.
+
+        refresh_label=False touches no widget: for a worker thread, or while
+        the window is closing."""
         if not hasattr(self, "_log_lock"):
             return
         with self._log_lock:
@@ -8936,7 +9759,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 logging.getLogger("database_connect_gui").warning(
                     "Run log: cannot write: %s", _file_error_text(e)
                 )
-        self._refresh_log_file_label()
+        if refresh_label:
+            self._refresh_log_file_label()
 
     def _log_run_context(self, target: Optional[RunTarget] = None) -> None:
         """Log who/where a run goes to (profile and target, no password).
@@ -9718,7 +10542,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self._rg_page_label.config(text=f"Page {page + 1} / {total_pages}")
         self._rg_prev_btn.config(state="normal" if page > 0 else "disabled")
         self._rg_next_btn.config(state="normal" if page < total_pages - 1 else "disabled")
-        self._rg_export_csv_btn.config(state="normal")
+        self._rg_export_csv_btn.config(state="disabled" if self._csv_export_thread else "normal")
         self._rg_export_xlsx_btn.config(state="normal")
 
     def _build_error_debug_tab(self, tab):
@@ -9994,9 +10818,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         ttk.Button(
             button_frame, text="📋 Copy Selected", command=lambda: self.copy_selected_rows(tree)
         ).grid(row=0, column=5, padx=5)
-        ttk.Button(
+        csv_btn = ttk.Button(
             button_frame, text="💾 Export to CSV", command=lambda: self.export_to_csv(df)
-        ).grid(row=0, column=6, padx=5)
+        )
+        csv_btn.grid(row=0, column=6, padx=5)
+        self._register_csv_button(csv_btn)
 
         ttk.Button(
             button_frame,
@@ -10071,19 +10897,84 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             messagebox.showerror("Error", f"Failed to copy: {str(e)}")
 
     def export_to_csv(self, df):
-        """Export DataFrame to CSV file"""
+        """Export DataFrame to CSV file (written on a worker thread)."""
+        # One at a time, also while the Save dialog of another press is open
+        if self._csv_export_choosing or self._csv_export_thread is not None:
+            return
+        self._csv_export_choosing = True
+        try:
+            self._start_csv_export(df)
+        finally:
+            self._csv_export_choosing = False
+
+    def _start_csv_export(self, df) -> None:
+        """Ask for the file, then write it on a worker thread and report."""
         try:
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*.*")]
             )
-            if file_path:
-                # Same text as the result grid (DBeaver style), NULL → [NULL]
-                df.apply(lambda col: col.map(format_db_value)).to_csv(
-                    file_path, index=False, encoding="utf-8-sig"
-                )
-                messagebox.showinfo("Success", f"Data exported successfully!\n\nFile: {file_path}")
+            if not file_path:
+                return
+            snapshot = df.copy()  # what the user exported, whatever the screen shows later
+            cancel = threading.Event()
+            errors: List[BaseException] = []
+            warnings: List[str] = []
+
+            def worker() -> None:
+                try:
+                    _write_csv_export(snapshot, file_path, cancel, warnings)
+                except BaseException as error:  # reported by poll() on the main thread
+                    errors.append(error)
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
         except Exception as e:
             messagebox.showerror("Error", f"Failed to export: {str(e)}")
+            return
+        self._csv_export_thread, self._csv_export_cancel = thread, cancel
+        self._apply_csv_export_buttons()
+
+        def poll() -> None:
+            if cancel.is_set():
+                return  # the window is closing
+            if thread.is_alive():
+                self._poll_root().after(self.EVENT_POLL_MS, poll)
+                return
+            self._csv_export_thread = None
+            self._apply_csv_export_buttons()
+            for line in warnings:
+                self.results_text.insert(tk.END, f"{line}\n")
+                self.results_text.see(tk.END)
+            if errors:
+                messagebox.showerror("Error", f"Failed to export: {str(errors[0])}")
+            else:
+                messagebox.showinfo("Success", f"Data exported successfully!\n\nFile: {file_path}")
+
+        self._poll_root().after(self.EVENT_POLL_MS, poll)
+
+    def _register_csv_button(self, button) -> None:
+        """A result window's CSV button: locked together with the others."""
+        self.__dict__.setdefault("_csv_buttons", []).append(button)
+        self._apply_csv_export_buttons()
+
+    def _apply_csv_export_buttons(self) -> None:
+        """Every Export CSV button: locked and labelled while one export runs."""
+        busy = self._csv_export_thread is not None
+        grid_button = self._rg_export_csv_btn
+        if grid_button is not None:
+            has_result = self._results_grid_state["df"] is not None
+            grid_button.config(
+                text="⏳ Exporting..." if busy else "📄 Export CSV",
+                state="normal" if has_result and not busy else "disabled",
+            )
+        self._csv_buttons = [
+            b for b in self.__dict__.get("_csv_buttons", []) if self._widget_alive(b)
+        ]
+        for button in self._csv_buttons:
+            button.config(
+                text="⏳ Exporting..." if busy else "💾 Export to CSV",
+                state="disabled" if busy else "normal",
+            )
 
     def export_to_excel_result(self, df, sql_query, job_name=None):
         """Export only this job using the standard Excel export workflow."""
@@ -11550,6 +12441,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         # ตรวจสอบว่ามี openpyxl หรือยัง
         try:
             import openpyxl
+            from openpyxl.cell import WriteOnlyCell
             from openpyxl.styles import Border, Side, PatternFill
         except ImportError:
             err = "ไม่พบ library 'openpyxl'\nกรุณารันคำสั่ง: pip install openpyxl"
@@ -11606,6 +12498,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.results_text.see(tk.END)
 
         self.export_excel_btn.config(state="disabled", text="⏳ Exporting...")
+        closing = threading.Event()  # set by on_closing: give up, leave no temp file
 
         def log(msg):
 
@@ -11614,9 +12507,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 self.results_text.insert(tk.END, m)
                 self.results_text.see(tk.END)
 
-            self.root.after(0, _write)
+            if not closing.is_set():  # the window no longer takes calls
+                self.root.after(0, _write)
 
         def on_done(ok, failed, skipped, warnings, elapsed, fatal_error, not_exported):
+            if closing.is_set():
+                return  # queued just before the close: no popup from a hidden window
             self.export_excel_btn.config(state="normal", text="⇩  Export")
             self.results_text.insert(tk.END, f"\n{SEPARATOR_LINE}\n")
             if fatal_error:
@@ -11692,30 +12588,22 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 """Drop control characters openpyxl refuses (same set as data values)."""
                 return illegal_chars.sub("", value) if isinstance(value, str) else value
 
-            def write_literal_cell(ws, row, column, value):
-                cell = ws.cell(row=row, column=column, value=strip_illegal(value))
-                cell.data_type = "s"
+            def sql_lines_that_fit(sql_text) -> List[Optional[str]]:
+                """SQL lines for the sheet; None for a line that cannot fit in a cell."""
+                return [
+                    None if _excel_text_too_long(line) else line
+                    for line in _excel_safe_lines(sql_text, illegal_chars)
+                ]
 
-            def force_literal_strings(ws):
-                for row in ws.iter_rows():
-                    for existing_cell in row:
-                        if isinstance(existing_cell.value, str):
-                            write_literal_cell(
-                                ws,
-                                existing_cell.row,
-                                existing_cell.column,
-                                existing_cell.value,
-                            )
-
-            def sql_line_too_long(job_name: str, line_no: int, line: str) -> bool:
-                """Log and return True when one SQL line cannot fit in a cell."""
-                if not _excel_text_too_long(line):
-                    return False
-                log(
-                    f"⚠️ Warning: Job '{job_name}', SQL line {line_no} is over "
-                    "Excel's 32,767-character limit; the cell was left blank.\n"
-                )
-                return True
+            def warn_blank_sql_lines(job_name: str, sql_lines: List[Optional[str]]) -> bool:
+                """Log the SQL lines left out; True when there is one."""
+                for line_no, line in enumerate(sql_lines, 1):
+                    if line is None:
+                        log(
+                            f"⚠️ Warning: Job '{job_name}', SQL line {line_no} is over "
+                            "Excel's 32,767-character limit; the cell was left blank.\n"
+                        )
+                return None in sql_lines
 
             def blank_oversized_cells(job_name: str, values: dict) -> dict:
                 """Copy of a Skipped / Failed row with oversized values set to "" (one log per column)."""
@@ -11731,37 +12619,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     checked[column_name] = value
                 return checked
 
-            def append_sql_annotation(ws, sql_text, job_name: str) -> bool:
-                """Write the SQL under the data; True when an oversized line was left blank."""
-                sql_lines = _excel_safe_lines(sql_text, illegal_chars)
-                if not sql_lines:
-                    return False
-
-                start_row = ws.max_row + 2
-                end_row = start_row + len(sql_lines) - 1
-                if end_row > EXCEL_MAX_DATA_ROWS + 1:
-                    log(
-                        "⚠️ SQL annotation not added because the worksheet is full "
-                        "(Excel limit: 1,048,576 rows).\n"
-                    )
-                    return False
-
-                blanked = False
-                for line_no, line in enumerate(sql_lines):
-                    if sql_line_too_long(job_name, line_no + 1, line):
-                        blanked = True
-                        continue
-                    write_literal_cell(ws, row=start_row + line_no, column=1, value=line)
-                return blanked
-
             temp_handle: Optional[BinaryIO] = None
             temp_path: Optional[str] = None
             keep_temp = False
             try:
                 _ensure_export_target_writable(file_path)
                 temp_handle, temp_path = _create_export_temp_file(file_path)
-                with _excel_writer_saved_on_success(temp_handle) as writer:
+                temp_warning = _temp_permission_warning(file_path, temp_path)
+                if temp_warning:
+                    log(f"{temp_warning}\n")
+                with _excel_writer_saved_on_success(temp_handle, closing) as writer:
                     for idx, job in enumerate(jobs, 1):
+                        _raise_if_export_cancelled(writer.book)
                         if stop_event.is_set():
                             log(f"⏹ Stopped — {len(jobs) - idx + 1} job(s) not exported\n")
                             break
@@ -11824,10 +12693,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                         "Query": query,
                                     },
                                 )
-                                pd.DataFrame({k: [v] for k, v in skipped_row.items()}).to_excel(
-                                    writer, sheet_name=sheet, index=False
-                                )
-                                force_literal_strings(writer.sheets[sheet])
+                                _write_text_sheet(writer, sheet, skipped_row)
                                 continue
                             query_start = time.time()
                             df = (
@@ -11843,29 +12709,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
                                 log("   ⚠️ No Data Found\n")
 
-                                pd.DataFrame(columns=df.columns).to_excel(
-                                    writer, sheet_name=sheet, index=False
+                                _ensure_excel_column_limit(df)
+                                sql_lines = sql_lines_that_fit(query)
+                                ws = _create_export_sheet(
+                                    writer, sheet, _sheet_row_count(1, sql_lines), df.shape[1]
                                 )
+                                header = [
+                                    WriteOnlyCell(ws, _pandas_excel_value(name))
+                                    for name in df.columns
+                                ]
+                                _append_export_row(ws, header)
+                                _write_sql_rows(ws, sql_lines)
+                                _finish_export_sheet(ws)
 
-                                ws = writer.sheets[sheet]
-
-                                start_row = 3
-
-                                sql_blanked = False
-
-                                for line_no, line in enumerate(
-                                    _excel_safe_lines(query, illegal_chars)
-                                ):
-
-                                    if sql_line_too_long(job_name, line_no + 1, line):
-                                        sql_blanked = True
-                                        continue
-
-                                    write_literal_cell(
-                                        ws, row=start_row + line_no, column=1, value=line
-                                    )
-
-                                if sql_blanked:
+                                if warn_blank_sql_lines(job_name, sql_lines):
                                     warnings += 1
                                 else:
                                     ok += 1
@@ -11940,43 +12797,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                             log(f"Writing Sheet: {sheet}\n")
                             log(f"Rows: {len(df)}\n")
                             log(f"Columns: {len(df.columns)}\n")
-                            df.to_excel(writer, sheet_name=sheet, index=False)
+                            _ensure_excel_column_limit(df)
 
-                            log(f"📄 Sheet Exported: {sheet}\n\n")
+                            sql_lines = sql_lines_that_fit(query)
+                            # header + data + blank row + SQL
+                            sql_fits = len(df) + 2 + len(sql_lines) <= EXCEL_MAX_DATA_ROWS + 1
+                            sql_rows = sql_lines if sql_fits else []
+                            ws = _create_export_sheet(
+                                writer,
+                                sheet,
+                                _sheet_row_count(len(df) + 1, sql_rows),
+                                df.shape[1],
+                            )
 
-                            ws = writer.sheets[sheet]
-
-                            # =====================================
-                            # Header Color (มีข้อมูลหรือไม่มีข้อมูลก็ทำงาน)
-                            # =====================================
-
-                            header_fill = PatternFill(fill_type="solid", fgColor="BC9BFF")
-
-                            if ws.max_column > 0:
-
-                                for header_cell in ws[1]:
-
-                                    header_cell.fill = header_fill
-
-                            # =========================================
-                            # Append Original SQL Query
-                            # =========================================
-
-                            try:
-                                sql_text = query
-                                if append_sql_annotation(ws, sql_text, job_name):
-                                    job_warning = True
-
-                            except Exception as e:
-
-                                log(f"Failed to append SQL: {str(e)}\n")
+                            # Freeze and column widths go to the file before the first row
                             ws.freeze_panes = "A2"
-                            thin = Side(border_style="thin", color="000000")
-                            all_border = Border(left=thin, right=thin, top=thin, bottom=thin)
-
-                            sample_df = df.head(1000)
-
-                            sample_df = df.head(1000)
 
                             # ใช้แค่ 1000 แถวแรกในการคำนวณความกว้าง
                             sample_df = df.head(1000)
@@ -12002,19 +12837,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 ws.column_dimensions[letter].width = min(max_len, 80)
 
                             # ใส่ Border เฉพาะ Header + Data เท่านั้น
-                            data_last_row = max(len(df) + 1, 1)
-                            style_export_cells(
-                                ws.iter_rows(min_row=1, max_row=data_last_row), all_border
+                            thin = Side(border_style="thin", color="000000")
+                            _write_export_table(
+                                ws,
+                                df,
+                                PatternFill(fill_type="solid", fgColor="BC9BFF"),
+                                Border(left=thin, right=thin, top=thin, bottom=thin),
                             )
+                            log(f"📄 Sheet Exported: {sheet}\n\n")
 
-                            # Header ต้องมีสีเสมอ แม้ไม่มี Data
+                            # Append Original SQL Query
+                            _write_sql_rows(ws, sql_rows)
+                            _finish_export_sheet(ws)
+                            if sql_lines and not sql_fits:
+                                log(
+                                    "⚠️ SQL annotation not added because the worksheet is full "
+                                    "(Excel limit: 1,048,576 rows).\n"
+                                )
+                            elif warn_blank_sql_lines(job_name, sql_lines):
+                                job_warning = True
 
-                            if ws.max_column > 0:
-                                for cell in ws[1]:
-
-                                    cell.fill = header_fill
-                                    cell.border = all_border
-                                    cell.number_format = "@"
                             if job_warning:
                                 warnings += 1
                                 log(f"   Status: ⚠️ Warning ({time.time() - t0:.2f}s)\n")
@@ -12025,6 +12867,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         except StoppedBeforeSend:
                             # the check at the top of the loop reports the jobs after this one
                             log(f"⏹ Stopped — {job_name}: {STOPPED_BEFORE_SEND_TEXT}\n")
+                        except _ExportSaveError:
+                            raise
                         except Exception as job_err:
                             failed += 1
                             import traceback
@@ -12044,36 +12888,47 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                                 job_name,
                                 {"Status": "Failed", "Error": error_text, "Query": query},
                             )
-                            pd.DataFrame({k: [v] for k, v in failed_row.items()}).to_excel(
-                                writer, sheet_name=sheet, index=False
-                            )
-                            force_literal_strings(writer.sheets[sheet])
+                            _discard_export_sheet(writer, sheet)  # rows written before the error
+                            _write_text_sheet(writer, sheet, failed_row)
 
                     # Decided once here: a Stop pressed later must not change it
                     not_exported = stop_event.is_set() and ok + warnings == 0
-                    if not writer.sheets:
-                        # Stopped before any sheet: the temp workbook needs one to be saved
-                        pd.DataFrame().to_excel(writer, sheet_name="Export", index=False)
+                    writer.book._export_discard = not_exported  # nothing to save
 
                 temp_handle.close()  # flush fully before replace (Windows: close before rename)
+                if closing.is_set():
+                    raise _ExportCancelled  # closing: the chosen file stays as it was
                 try:
                     if not not_exported:  # else the temp file is discarded below
-                        _replace_export_with_retry(temp_path, file_path)
+                        warning = _replace_export_with_retry(temp_path, file_path)
+                        if warning:
+                            log(f"{warning}\n")
                 except OSError as replace_err:
                     keep_temp = True
+                    if closing.is_set():  # no window left to show the message in
+                        _warn_while_closing(
+                            self,
+                            "Export Excel: could not replace the file while closing; "
+                            f"the completed export was kept at: {_display_path(temp_path)}"
+                        )
                     fatal_error = (
                         f"{type(replace_err).__name__}: Could not replace {file_path} "
                         f"({replace_err.strerror or replace_err}). The file may be open in "
                         "Excel or another program.\n"
-                        f"The completed export was kept at: {temp_path}\n"
+                        f"The completed export was kept at: {_display_path(temp_path)}\n"
                         "Close the file, then rename the kept file to replace it."
                     )
                 else:
                     if not not_exported:
                         temp_path = None  # nothing left to delete
 
+            except _ExportCancelled:
+                return  # nothing to report: the window is closing
             except Exception as e:
-                fatal_error = f"{type(e).__name__}: {redact_secrets(str(e), export_password)}"
+                error = e.__cause__ if isinstance(e, _ExportSaveError) else e
+                fatal_error = (
+                    f"{type(error).__name__}: {redact_secrets(str(error), export_password)}"
+                )
             finally:
                 if temp_handle is not None and not temp_handle.closed:
                     try:
@@ -12083,17 +12938,22 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 if temp_path is not None and not keep_temp:
                     remove_error = _discard_export_temp(temp_path)
                     if remove_error:
-                        log(f"⚠️ Could not delete temporary file: {temp_path} ({remove_error})\n")
+                        log(
+                            "⚠️ Could not delete temporary file: "
+                            f"{_display_path(temp_path)} ({remove_error})\n"
+                        )
 
             elapsed = time.time() - start_all
+            if closing.is_set():
+                return
             self.root.after(
                 0,
-                lambda: on_done(
-                    ok, failed, skipped, warnings, elapsed, fatal_error, not_exported
-                ),
+                lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error, not_exported),
             )
 
-        threading.Thread(target=_with_stop_event(stop_event, worker), daemon=True).start()
+        thread = threading.Thread(target=_with_stop_event(stop_event, worker), daemon=True)
+        self._excel_export = (thread, closing)
+        thread.start()
 
     def show_batch_error(self, error):
         """Show batch execution error"""
@@ -12956,7 +13816,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             for key, data in stored.items()
             if isinstance(data, (list, tuple)) and len(data) == 2
         }
-        if template is None or not values:
+        if not isinstance(template, str) or not values:
             return query, {}, None
         return template, values, query
 
@@ -13078,7 +13938,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 escaped_value = escape_sql_string_body(cleaned_value, db_type)
                 formatted_values.append(f"'{escaped_value}'")
 
-        return ", ".join(formatted_values)
+        return join_sql_values(formatted_values)
 
     def _sql_identifier_db_type(self) -> str:
         """db_type used to quote Excel column names (R15-Q-7): the connected
@@ -13095,6 +13955,23 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             parameter_values = self._excel_parameter_values
 
         rendered_sql = self.sql_template
+        # Decides what is a comment; only asked for when a value could leave one
+        db_type = None
+        if any(sql_values_need_fit(values) for _name, values in parameter_values.values()):
+            db_type = self._sql_identifier_db_type()
+        # Values go in as markers and are filled in together at the end, so text
+        # inside a value is never taken as another placeholder or IN list
+        placed = []
+        # Marker characters the template itself does not use
+        free = (c for c in map(chr, range(0xE000, 0xF900)) if c not in rendered_sql)
+        opening, closing = next(free), next(free)
+
+        def place(sql, position, values):
+            if not values:
+                return values
+            placed.append(fit_sql_values(sql, position, values, db_type))
+            return f"{opening}{len(placed) - 1}{closing}"
+
         where_conditions = []
         for parameter_key, parameter_data in parameter_values.items():
             parameter, sql_values = parameter_data
@@ -13104,7 +13981,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if parameter == self.IN_COLUMN_PARAMETER:
                 column, negated = self._in_list_key_parts(parameter_key)
                 rendered_sql = self._replace_column_in_list(
-                    rendered_sql, column, sql_values, negated
+                    rendered_sql, column, sql_values, negated, place
                 )
                 continue
             if parameter_key == "__FIRST_IN_LIST__":
@@ -13129,7 +14006,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 if list_span is None:
                     raise ValueError("SQL template does not contain an IN (...) list")
                 start, end = list_span
-                rendered_sql = rendered_sql[:start] + sql_values + rendered_sql[end:]
+                values = place(rendered_sql, start, sql_values)
+                rendered_sql = rendered_sql[:start] + values + rendered_sql[end:]
                 continue
 
             if parameter.startswith(":"):
@@ -13143,11 +14021,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     r"(?P<quote>['\"]?)\{\{?\s*" + re.escape(parameter_name) + r"\s*\}\}?(?P=quote)"
                 )
             rendered_sql, replacements = re.subn(
-                token_pattern, lambda _match: sql_values, rendered_sql, flags=re.IGNORECASE
+                token_pattern,
+                lambda match: place(match.string, match.start(), sql_values),
+                rendered_sql,
+                flags=re.IGNORECASE,
             )
             if not replacements:
                 raise ValueError(f"Parameter {parameter} is not present in the SQL template")
 
+        rendered_sql = re.sub(
+            f"{opening}([0-9]+){closing}", lambda match: placed[int(match.group(1))], rendered_sql
+        )
         return self._append_where_conditions(rendered_sql, where_conditions)
 
     def reset_all_parameters(self):
@@ -13309,12 +14193,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         values_canvas = tk.Canvas(values_area, bg="#ffffff", highlightthickness=0)
         values_scroll = ttk.Scrollbar(values_area, orient="vertical", command=values_canvas.yview)
         values_inner = tk.Frame(values_canvas, bg="#ffffff")
-        values_inner.bind(
-            "<Configure>",
-            lambda _e: values_canvas.configure(scrollregion=values_canvas.bbox("all")),
-        )
-        values_canvas.create_window((0, 0), window=values_inner, anchor="nw")
-        values_canvas.configure(yscrollcommand=values_scroll.set)
+        values_window = values_canvas.create_window((0, 0), window=values_inner, anchor="nw")
+        value_list = ValueCheckList(values_canvas, values_inner, values_window, values_scroll)
         values_scroll.pack(side="right", fill="y")
         values_canvas.pack(side="left", fill="both", expand=True)
 
@@ -13374,7 +14254,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         shown_columns = []  # Listbox index -> parameter key
         column_tokens = {}  # parameter key -> SQL tokens currently in the SQL
         column_selected = {}  # parameter key -> set of tokens ticked for reset
-        value_vars = {}  # token -> BooleanVar of the shown column
 
         def load_tokens():
             column_tokens.clear()
@@ -13455,10 +14334,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             selected_list.delete(0, tk.END)
             key = column_var.get()
             tokens = selected_of(key)
-            for token in tokens:
-                text = self._sql_token_display(token)
-                if query in text.lower():
-                    selected_list.insert(tk.END, text)
+            texts = [self._sql_token_display(token) for token in tokens]
+            matches = [text for text in texts if query in text.lower()]
+            if matches:  # one call: thousands of single inserts are slow
+                selected_list.insert(tk.END, *matches)
             title = f"③ ค่าที่จะ Reset ({len(tokens)} / {len(column_tokens.get(key, []))})"
             used = [k for k in column_tokens if selected_of(k)]
             if any(k != key for k in used):
@@ -13481,27 +14360,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         def render_values():
             cancel_debounce("values")
-            for widget in values_inner.winfo_children():
-                widget.destroy()
-            value_vars.clear()
             key = column_var.get()
             query = values_search.get().strip().lower()
-            chosen = column_selected.get(key, set())
-            for token in column_tokens.get(key, []):
-                text = self._sql_token_display(token)
-                if query and query not in text.lower():
-                    continue
-                var = tk.BooleanVar(value=token in chosen)
-                value_vars[token] = var
-                tk.Checkbutton(
-                    values_inner,
-                    text=text,
-                    variable=var,
-                    anchor="w",
-                    bg="#ffffff",
-                    command=lambda t=token, b=var: on_value_toggled(t, b),
-                ).pack(fill="x", anchor="w")
-            if query and not value_vars:
+            shown = [
+                token
+                for token in column_tokens.get(key, [])
+                if not query or query in self._sql_token_display(token).lower()
+            ]
+            value_list.show(
+                shown,
+                self._sql_token_display,
+                lambda token: token in column_selected.get(key, ()),
+                on_value_toggled,
+            )
+            if query and not shown:
                 tk.Label(values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8").pack(
                     anchor="w", padx=4, pady=4
                 )
@@ -13543,8 +14415,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         def set_all_values(checked):
             chosen = column_selected.setdefault(column_var.get(), set())
-            for token, var in value_vars.items():
-                var.set(checked)
+            for token in value_list.set_all(checked):
                 if checked:
                     chosen.add(token)
                 else:
@@ -13931,12 +14802,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         values_canvas = tk.Canvas(values_area, bg="#ffffff", highlightthickness=0)
         values_scroll = ttk.Scrollbar(values_area, orient="vertical", command=values_canvas.yview)
         values_inner = tk.Frame(values_canvas, bg="#ffffff")
-        values_inner.bind(
-            "<Configure>",
-            lambda _e: values_canvas.configure(scrollregion=values_canvas.bbox("all")),
-        )
-        values_canvas.create_window((0, 0), window=values_inner, anchor="nw")
-        values_canvas.configure(yscrollcommand=values_scroll.set)
+        values_window = values_canvas.create_window((0, 0), window=values_inner, anchor="nw")
+        value_list = ValueCheckList(values_canvas, values_inner, values_window, values_scroll)
         values_scroll.pack(side="right", fill="y")
         values_canvas.pack(side="left", fill="both", expand=True)
 
@@ -13998,7 +14865,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         # Ticked values are kept per column, so several columns can be chosen
         column_values = {}  # column -> unique value strings, in Excel order
         column_selected = {}  # column -> set of ticked value strings
-        value_vars = {}  # value string -> BooleanVar of the shown column
 
         def is_auto_where():
             return parameter_var.get() == auto_where_choice
@@ -14060,9 +14926,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             # Show only the values ticked in Panel 2 for the column picked in Panel 1
             column_name = column_var.get()
             values = selected_of(column_name)
-            for value in values:
-                if query in value.lower():
-                    selected_list.insert(tk.END, value)
+            matches = [value for value in values if query in value.lower()]
+            if matches:  # one call: thousands of single inserts are slow
+                selected_list.insert(tk.END, *matches)
             total_values = len(column_values.get(column_name, []))
             title = f"③ Selected values ({len(values)} / {total_values})"
             if is_auto_where():
@@ -14101,32 +14967,27 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         def render_values():
             """Show the current column's values that match the Pick-values search."""
             cancel_debounce("values")
-            for widget in values_inner.winfo_children():
-                widget.destroy()
-            value_vars.clear()
-
             column_name = column_var.get()
-            if sheet_data["dataframe"] is not None and column_name in column_lookup:
+            query = values_search.get().strip().lower()
+            loaded = sheet_data["dataframe"] is not None and column_name in column_lookup
+            shown = []
+            if loaded:
                 load_column_values(column_name)
-                query = values_search.get().strip().lower()
-                chosen = column_selected.get(column_name, set())
-                for value_str in column_values[column_name]:
-                    if query and query not in value_str.lower():
-                        continue
-                    var = tk.BooleanVar(value=value_str in chosen)
-                    value_vars[value_str] = var
-                    tk.Checkbutton(
-                        values_inner,
-                        text=value_str,
-                        variable=var,
-                        anchor="w",
-                        bg="#ffffff",
-                        command=lambda v=value_str, b=var: on_value_toggled(v, b),
-                    ).pack(fill="x", anchor="w")
-                if query and not value_vars:
-                    tk.Label(
-                        values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8"
-                    ).pack(anchor="w", padx=4, pady=4)
+                shown = [
+                    value_str
+                    for value_str in column_values[column_name]
+                    if not query or query in value_str.lower()
+                ]
+            value_list.show(
+                shown,
+                str,
+                lambda value_str: value_str in column_selected.get(column_name, ()),
+                on_value_toggled,
+            )
+            if loaded and query and not shown:
+                tk.Label(
+                    values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8"
+                ).pack(anchor="w", padx=4, pady=4)
 
             values_canvas.yview_moveto(0)
             refresh_selected_list()
@@ -14181,8 +15042,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         def set_all_values(checked):
             chosen = column_selected.setdefault(column_var.get(), set())
-            for value_str, var in value_vars.items():
-                var.set(checked)
+            for value_str in value_list.set_all(checked):
                 if checked:
                     chosen.add(value_str)
                 else:
@@ -14287,7 +15147,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     def on_closing(self):
         """Handle window close event - save current profile as last used"""
-        if self._is_busy() and not self._connecting and not messagebox.askyesno(
+        running = self._is_busy() and not self._connecting
+        if (running or self._csv_export_thread is not None) and not messagebox.askyesno(
             "Confirm Exit",
             "A task is still running. Are you sure you want to close the application?",
             parent=self.root,
@@ -14299,6 +15160,33 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         if self._connect_closing is not None:
             self._connect_closing.set()  # before destroy: a late Connect cleans up after itself
         self.stop_handoff_listener()
+        excel_export = self._excel_export
+        if excel_export is not None and excel_export[0].is_alive():
+            excel_export[1].set()  # before the CSV wait: no more calls into the window
+        else:
+            excel_export = None
+        if self._csv_export_thread is not None:
+            # Let the writer stop and delete its temp file; the target stays as it was
+            self._csv_export_cancel.set()
+            self._csv_export_thread.join(timeout=5)
+            if self._csv_export_thread.is_alive():
+                _warn_while_closing(
+                    self, "CSV export did not stop in time: a temporary file may remain"
+                )
+        if excel_export is None:
+            self.root.destroy()
+            return
+        # No join: a call the worker is making into Tk needs this loop to run
+        self.root.withdraw()
+        _withdraw_toplevels(self.root)  # no new work from a result window
+        self._destroy_after_excel_export(excel_export[0], time.monotonic() + 5)
+
+    def _destroy_after_excel_export(self, thread: threading.Thread, deadline: float) -> None:
+        """Close once the cancelled Export Excel has removed its temp files."""
+        if thread.is_alive() and time.monotonic() < deadline:
+            self.root.after(20, self._destroy_after_excel_export, thread, deadline)
+            return
+        _delete_openpyxl_temp_files()
         self.root.destroy()
 
     def _native_dialog_open(self) -> bool:

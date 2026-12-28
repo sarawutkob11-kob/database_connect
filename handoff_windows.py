@@ -324,6 +324,9 @@ class HandoffPipeServer:
             self.last_error = error
             errors += 1
             if errors >= MAX_CONSECUTIVE_ERRORS:
+                # Give the pipe name back now; stop() closes only a live handle
+                self._api.close(self._handle)
+                self._handle = None
                 break
             self._stopping.wait(0.2)
 

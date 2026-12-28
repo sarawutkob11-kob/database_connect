@@ -142,7 +142,7 @@ popup ผลลัพธ์เปิดบนจอเดียวกับห�
 ต้องใช้ Python 3 บน Windows (DPAPI สำหรับเข้ารหัสรหัสผ่านใช้ได้เฉพาะ Windows)
 
 ```bash
-pip install pandas sqlalchemy openpyxl oracledb pg8000 pymysql pyodbc xlrd
+pip install pandas sqlalchemy "openpyxl>=3.1.5,<3.2" oracledb pg8000 pymysql pyodbc xlrd
 ```
 
 - `xlrd` ใช้อ่านไฟล์ `.xls` (ไม่จำเป็นถ้าใช้แต่ `.xlsx`)

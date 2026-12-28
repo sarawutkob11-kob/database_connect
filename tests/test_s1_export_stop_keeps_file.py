@@ -419,6 +419,8 @@ class RealStopButtonTests(t43._PgCase):
         self.assertIn("Failed: 1\n", self.log_text())
         self.assertEqual(self.messagebox.showinfo.call_args[0][0], "Export Stopped")
         self.messagebox.showerror.assert_not_called()
+        # The 300 ms run-lock poll may still have it locked from the Stop cancel
+        self.pump_until(lambda: str(self.gui.export_excel_btn.cget("state")) == "normal", 2.0)
         self.assertEqual(str(self.gui.export_excel_btn.cget("state")), "normal")
         self.assertNotIn("Saved to", self.log_text())
         self.assertNotIn("เรียบร้อย", self.log_text())

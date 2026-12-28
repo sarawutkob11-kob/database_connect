@@ -61,13 +61,14 @@ class SeparatorConstant(unittest.TestCase):
         plain = ast.parse(SRC + '\n_y = "=" * 150\n')
         self.assertEqual(len([n for n in ast.walk(plain) if _is_mult(n)]), 2)
 
-    def test_use_count_14(self):
+    def test_use_count_16(self):
+        # 14 from R26 + 2 in the S1 "Export Stopped" log
         uses = [
             n
             for n in ast.walk(TREE)
             if isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE" and isinstance(n.ctx, ast.Load)
         ]
-        self.assertEqual(len(uses), 14)
+        self.assertEqual(len(uses), 16)
 
     def test_every_use_yields_same_text_as_old_expression(self):
         """Evaluate each enclosing str expression; it must be one of the old shapes."""
@@ -90,7 +91,7 @@ class SeparatorConstant(unittest.TestCase):
             val = eval(compile(expr, "<e>", "eval"), {"SEPARATOR_LINE": EQ150})
             self.assertIn(val, allowed, f"line {n.lineno}")
             checked += 1
-        self.assertEqual(checked, 14)
+        self.assertEqual(checked, 16)
 
     def test_behaviour_modification_success_log(self):
         m = _mod()

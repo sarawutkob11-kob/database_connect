@@ -15,6 +15,149 @@ from sql_classify import (
     _where_main_command,
 )
 
+# A generated IN list starts a new line after this many values: the editor is very
+# slow with one huge line
+SQL_VALUES_PER_LINE = 100
+# A quoted value (kept as it is) or a line break added by join_sql_values
+_SQL_VALUE_OR_BREAK_RE = re.compile(r"""('[^']*'|"[^"]*")|,\n""")
+# What inside a value would end a comment (CR / LF), or end / open a /* */ one
+_SQL_COMMENT_UNSAFE_RE = re.compile(r"[\r\n]|\*/|/\*")
+_SQL_COMMENT_GLUE_RE = re.compile(r"(?<=\*)(?=/)|(?<=/)(?=\*)")
+# What can start a comment or a quoted text, per database ("" = not known)
+_SQL_OPENER_PATTERNS = {
+    "": r"--|/\*|['\"`\[]",
+    "oracle": r"--|/\*|(?<![A-Za-z0-9_$#])[nN]?[qQ]'|['\"]",
+    "postgresql": r"--|/\*|['\"]|(?<![A-Za-z0-9_$])\$(?:[A-Za-z_]\w*)?\$",
+    # MySQL: also "--x", /*! and /*+, which the server reads as code but the app's
+    # statement splitter as comments
+    "mysql": r"--|#|/\*|['\"`]",
+    "microsoft sql server": r"--|/\*|['\"\[]",
+}
+_SQL_OPENER_RES = {name: re.compile(text) for name, text in _SQL_OPENER_PATTERNS.items()}
+_SQL_BLOCK_MARK_RE = re.compile(r"/\*|\*/")
+
+
+def join_sql_values(tokens: list) -> str:
+    """SQL value tokens -> "a, b, c", on a new line every SQL_VALUES_PER_LINE values."""
+    return ",\n".join(
+        ", ".join(tokens[start : start + SQL_VALUES_PER_LINE])
+        for start in range(0, len(tokens), SQL_VALUES_PER_LINE)
+    )
+
+
+def _quoted_end(sql: str, start: int, closer: str, backslash: bool, doubled: bool = False) -> int:
+    """Index after the quote closing the text that starts at `start`, or len + 1.
+    doubled: two closers in a row are one character of the text (SQL Server ]])."""
+    i = start
+    while i < len(sql):
+        if backslash and sql[i] == "\\":
+            i += 2
+            continue
+        if doubled and sql.startswith(closer * 2, i):
+            i += 2
+            continue
+        if sql.startswith(closer, i):
+            return i + len(closer)
+        i += 1
+    return len(sql) + 1
+
+
+def _in_sql_comment(sql: str, position: int, db_type: Optional[str] = None) -> bool:
+    """True when text put into sql at `position` would be part of a comment, read
+    the way the database `db_type` reads quotes and comments."""
+    kind = str(db_type or "").strip().lower()
+    kind = "mysql" if kind == "mariadb" else kind
+    opener = _SQL_OPENER_RES.get(kind, _SQL_OPENER_RES[""])
+    i = 0
+    while True:
+        match = opener.search(sql, i)
+        if match is None or match.start() >= position:
+            return False
+        token, start = match.group(), match.end()
+        if token in ("--", "#"):
+            breaks = "\n" if kind == "mysql" else "\r\n"
+            ends = [at for at in (sql.find(char, start) for char in breaks) if at >= 0]
+            if not ends or position <= min(ends):
+                return True
+            i = min(ends)
+            continue
+        if token == "/*":
+            depth, i = 1, start
+            while depth:
+                mark = _SQL_BLOCK_MARK_RE.search(sql, i)
+                if mark is None:
+                    return True
+                if mark.group() == "*/":
+                    depth -= 1
+                elif kind in ("postgresql", "microsoft sql server"):
+                    depth += 1
+                i = mark.end()
+            if position < i:
+                return True
+            continue
+        if token.startswith("$"):
+            close = sql.find(token, start)
+            close = len(sql) if close < 0 else close
+            if position <= close:  # a function body has its own comments
+                return _in_sql_comment(sql[start:close], position - start, db_type)
+            i = close + len(token)
+            continue
+        if token.endswith("'") and len(token) > 1:  # Oracle q'[...]'
+            delimiter = sql[start : start + 1]
+            closer = {"[": "]", "{": "}", "(": ")", "<": ">"}.get(delimiter, delimiter) + "'"
+            i = _quoted_end(sql, start + 1, closer, False)
+        else:
+            backslash = kind == "mysql" and token in "'\""
+            if kind == "postgresql" and token == "'":  # E'...' reads backslashes
+                before = sql[max(match.start() - 2, 0) : match.start()]
+                backslash = re.search(r"(?<![A-Za-z0-9_$])[eE]$", before) is not None
+            closer = "]" if token == "[" else token
+            doubled = token == "[" and kind == "microsoft sql server"
+            i = _quoted_end(sql, start, closer, backslash, doubled)
+        if position < i:
+            return False  # inside quoted text, not a comment
+
+
+def sql_values_need_fit(sql_values: str) -> bool:
+    """True when fit_sql_values could change sql_values somewhere."""
+    return _SQL_COMMENT_UNSAFE_RE.search(str(sql_values)) is not None
+
+
+def fit_sql_values(sql: str, position: int, sql_values: str, db_type: Optional[str] = None) -> str:
+    """sql_values as it may be put into sql at `position`.
+
+    In a comment the list is one line, and a CR / LF or "*/" inside a value
+    cannot end the comment. Elsewhere the values are never changed (see
+    fit_list_breaks for the line breaks between them).
+    """
+    if sql_values_need_fit(sql_values) and _in_sql_comment(sql, position, db_type):
+        flat = _one_line_list(sql_values)
+        flat = re.sub(r"\r\n|\r|\n", " ", flat)
+        return _SQL_COMMENT_GLUE_RE.sub(" ", flat)
+    return fit_list_breaks(sql, position, sql_values)
+
+
+def _one_line_list(sql_values: str) -> str:
+    """Take out the line breaks join_sql_values put between values."""
+    return _SQL_VALUE_OR_BREAK_RE.sub(lambda match: match.group(1) or ", ", sql_values)
+
+
+def fit_list_breaks(sql: str, position: int, sql_values: str) -> str:
+    """sql_values, on one line where a line break between values would change sql:
+    after "--" or "#" on the same line (whatever the quotes before say: databases
+    read them differently) and inside a comment, string or quoted identifier."""
+    if ",\n" not in sql_values:
+        return sql_values
+    line = sql[sql.rfind("\n", 0, position) + 1 : position]
+    if "#" not in line and "--" not in line:
+        # Code put at `position` is a token of its own only outside comments / quotes
+        last = None
+        for last in _scan_sql(sql[:position] + "{"):
+            pass
+        if last is not None and last[3] == position:
+            return sql_values
+    return _one_line_list(sql_values)
+
 
 class SqlInListResetMixin:
     # Marker stored as the "parameter" of an auto WHERE condition built from
@@ -36,14 +179,15 @@ class SqlInListResetMixin:
         return key[len(cls.IN_KEY_PREFIX) :], False
 
     @classmethod
-    def _replace_column_in_list(cls, sql, column, sql_values, negated=False):
+    def _replace_column_in_list(cls, sql, column, sql_values, negated=False, place=fit_sql_values):
         """Replace the values of the first `<column> IN (...)` list in sql
         (negated=True: the first `<column> NOT IN (...)` list)."""
         wanted = re.sub(r"\s+", "", column).lower()
         for item in cls._detect_sql_in_lists_ex(sql):
             if item["column"].lower() == wanted and item["negated"] == negated:
                 start, end = item["vals_span"]
-                return sql[:start] + sql_values + sql[end:]
+                values = place(sql, start, sql_values)
+                return sql[:start] + values + sql[end:]
         kind = "NOT IN" if negated else "IN"
         raise ValueError(f"SQL template no longer contains {column} {kind} (...)")
 
@@ -93,7 +237,7 @@ class SqlInListResetMixin:
         statement. In a SELECT the condition is dropped as before.
         """
         if remaining:
-            return (parameter, ", ".join(remaining))
+            return (parameter, join_sql_values(remaining))
         if parameter == cls.AUTO_WHERE_PARAMETER and _where_main_command(sql_template) != "SELECT":
             return (parameter, "")
         return None
@@ -1510,7 +1654,8 @@ class SqlInListResetMixin:
                 raise ValueError(error)
             if remaining:
                 start, end = item["vals_span"]
-                sql = sql[:start] + ", ".join(remaining) + sql[end:]
+                values = fit_list_breaks(sql, start, join_sql_values(remaining))
+                sql = sql[:start] + values + sql[end:]
                 continue
             span_start, span_end = item["span"]
             sql = sql[:span_start] + "1=0" + sql[span_end:]

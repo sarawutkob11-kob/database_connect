@@ -80,7 +80,7 @@ class T12Separator(unittest.TestCase):
                 isinstance(n, ast.Name) and n.id == "SEPARATOR_LINE" and isinstance(n.ctx, ast.Load)
             ):
                 uses += 1
-        self.assertEqual(uses, 14)
+        self.assertEqual(uses, 16)  # 14 from R26 + 2 in the S1 "Export Stopped" log
 
     def test_no_literal_equals_150_left(self):
         left = [

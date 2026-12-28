@@ -22,6 +22,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -536,6 +537,8 @@ class DBConnectorLibrary:
 
     @keyword("ปิดโปรแกรม")
     def close_app(self):
+        if self._csv_release is not None:
+            self._csv_release.set()
         errors = [m for m in self.messages if m[0] == "tk-error"]
         if self.root is not None:
             self.take_screenshot("หน้าจอตอนจบเทส")
@@ -790,6 +793,207 @@ class DBConnectorLibrary:
             except tk.TclError:
                 pass
         self._pump(100)
+
+    # ------------------------------------------------------- export csv
+    _csv_release = None
+
+    @keyword("หน่วง Export CSV ไว้กลางทาง")
+    def hold_csv_export(self):
+        """The writer thread stops at its first cell until released or cancelled."""
+        release = self._csv_release = threading.Event()
+        writer = threading.local()
+        real_write = appmod._write_csv_export
+        real_format = appmod.format_db_value
+
+        def write(df, path, cancel, *rest):
+            writer.cancel = cancel
+            real_write(df, path, cancel, *rest)
+
+        def fmt(value, *args, **kwargs):
+            cancel = getattr(writer, "cancel", None)
+            while cancel is not None and not (release.is_set() or cancel.is_set()):
+                time.sleep(0.02)
+            return real_format(value, *args, **kwargs)
+
+        self._patch(appmod, "_write_csv_export", write)
+        self._patch(appmod, "format_db_value", fmt)
+        self._patch(appmod, "CSV_EXPORT_CHUNK_ROWS", 1)
+
+    @keyword("ปล่อย Export CSV")
+    def release_csv_export(self):
+        self._csv_release.set()
+
+    def _find_csv_button(self, window):
+        for label in ("Export to CSV", "Exporting"):  # idle / while exporting
+            try:
+                return self._find_button(window, label)
+            except AssertionError:
+                pass
+        raise AssertionError("CSV button not found")
+
+    def _popup_csv_button(self):
+        for top in reversed(self._toplevels()):
+            if "query results" in str(top.title()).lower():
+                return self._find_csv_button(top)
+        raise AssertionError("No result window is open")
+
+    @keyword("กดปุ่ม CSV ในแท็บผลลัพธ์")
+    def press_grid_csv(self):
+        self.app._rg_export_csv_btn.invoke()
+        self._pump(200)
+
+    @keyword("กดปุ่ม CSV ในหน้าต่างผลลัพธ์")
+    def press_popup_csv(self):
+        self._popup_csv_button().invoke()
+        self._pump(200)
+
+    @keyword("กดปุ่ม CSV ทุกปุ่มซ้ำขณะหน้าต่างบันทึกไฟล์จริงของ Windows เปิดอยู่")
+    def press_csv_while_real_save_dialog_is_open(self):
+        """The first press opens the real Save dialog; while it is on screen every
+        CSV button is pressed again, then the dialog's own Save button is pressed."""
+        user32 = _ctypes.WinDLL("user32")
+        enum_type = _ctypes.WINFUNCTYPE(_ctypes.c_bool, _ctypes.c_void_p, _ctypes.c_void_p)
+        user32.PostMessageW.argtypes = [_ctypes.c_void_p, _ctypes.c_uint] + [_ctypes.c_void_p] * 2
+        user32.GetClassNameW.argtypes = [_ctypes.c_void_p, _ctypes.c_wchar_p, _ctypes.c_int]
+        user32.IsWindowVisible.argtypes = [_ctypes.c_void_p]
+        real_dialog = self._patched[(filedialog, "asksaveasfilename")]
+        thread_id = _ctypes.WinDLL("kernel32").GetCurrentThreadId()
+        opened, seen, problems = [], [], []
+
+        def open_dialogs():
+            found = []
+
+            def visit(hwnd, _):
+                name = _ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, name, 64)
+                if name.value == "#32770" and user32.IsWindowVisible(hwnd):
+                    found.append(hwnd)
+                return True
+
+            user32.EnumThreadWindows(thread_id, enum_type(visit), None)
+            return found
+
+        def save_dialog(**kw):
+            opened.append(kw)
+            folder, name = os.path.split(self.save_path)
+            return real_dialog(initialdir=folder, initialfile=name, **kw)
+
+        def press_again(tries=100):
+            dialogs = open_dialogs()
+            if not dialogs:
+                if tries:
+                    self.root.after(100, press_again, tries - 1)
+                return
+            seen.append(len(dialogs))
+            try:
+                self._popup_csv_button().invoke()
+                self.app._rg_export_csv_btn.invoke()
+                seen.append(len(open_dialogs()))
+            except Exception as exc:
+                problems.append(exc)
+            self.root.after(500, close_dialogs)
+
+        def close_dialogs():
+            seen.append(len(open_dialogs()))
+            for hwnd in open_dialogs():
+                user32.PostMessageW(hwnd, 0x0111, 1, None)  # WM_COMMAND, IDOK
+
+        self._patch(filedialog, "asksaveasfilename", save_dialog)
+        self.root.after(300, press_again)
+        self.app._rg_export_csv_btn.invoke()
+        if problems:
+            raise problems[0]
+        if len(opened) != 1 or seen != [1, 1, 1]:
+            raise AssertionError(f"Save dialog calls={len(opened)}, dialogs on screen={seen}")
+
+    @keyword("สลับไปแท็บผลลัพธ์ที่ ${index}")
+    def select_result_tab(self, index):
+        self.app.results_notebook.select(int(index))
+        self._pump(200)
+
+    def _csv_button_states(self):
+        buttons = {"grid": self.app._rg_export_csv_btn}
+        for number, top in enumerate(self._toplevels()):
+            if "query results" in str(top.title()).lower():
+                buttons[f"window{number}"] = self._find_csv_button(top)
+        return {k: (str(b.cget("state")), str(b.cget("text"))) for k, b in buttons.items()}
+
+    @keyword("ปุ่ม CSV ทุกปุ่มต้องถูกล็อก")
+    def csv_buttons_locked(self):
+        states = self._csv_button_states()
+        if any(s != "disabled" or "Exporting" not in t for s, t in states.values()):
+            raise AssertionError(f"CSV buttons are not locked: {states}")
+
+    @keyword("ปุ่ม CSV ทุกปุ่มต้องกดได้")
+    def csv_buttons_ready(self):
+        states = self._csv_button_states()
+        if any(s != "normal" or "CSV" not in t for s, t in states.values()):
+            raise AssertionError(f"CSV buttons are not ready: {states}")
+
+    @keyword("จำนวนครั้งที่เปิดหน้าต่างบันทึกไฟล์ต้องเป็น")
+    def save_dialog_count(self, count):
+        if len(self.save_dialog_names) != int(count):
+            raise AssertionError(f"Save dialog opened {len(self.save_dialog_names)} times")
+
+    @keyword("รอจน Export CSV เสร็จ")
+    def wait_csv_export(self):
+        end = time.time() + 20
+        while self.app._csv_export_thread is not None:
+            if time.time() > end:
+                raise AssertionError("CSV export did not finish")
+            self._pump(100)
+        self._pump(200)
+
+    @keyword("ต้องแจ้งว่า Export CSV สำเร็จ ${count} ครั้ง")
+    def csv_success_count(self, count):
+        done = [m for m in self.messages if str(m[2]).startswith("Data exported successfully")]
+        failed = [m for m in self.messages if m[0] == "showerror"]
+        if len(done) != int(count) or failed:
+            raise AssertionError(f"success={done} errors={failed}")
+
+    @keyword("ไฟล์ CSV ต้องมีบรรทัด")
+    def csv_lines(self, *lines):
+        with open(self.save_path, "rb") as handle:
+            actual = handle.read()
+        expected = "".join(line + os.linesep for line in lines).encode("utf-8-sig")
+        if actual != expected:
+            raise AssertionError(f"CSV is {actual!r}, expected {expected!r}")
+
+    @keyword("เขียนไฟล์เดิมไว้ที่ปลายทาง")
+    def write_old_target(self):
+        with open(self.save_path, "wb") as handle:
+            handle.write(b"old content")
+
+    @keyword("ไฟล์ปลายทางต้องเป็นของเดิมและไม่มีไฟล์ temp")
+    def old_target_kept(self):
+        with open(self.save_path, "rb") as handle:
+            content = handle.read()
+        temps = [n for n in os.listdir(self.workdir) if n.endswith(".tmp.csv")]
+        if content != b"old content" or temps:
+            raise AssertionError(f"target={content!r} temp files={temps}")
+
+    @keyword("กดปิดโปรแกรม")
+    def press_close(self):
+        thread = self.app._csv_export_thread
+        self.app.on_closing()
+        try:
+            self.root.winfo_exists()
+            self._pump(200)
+        except tk.TclError:  # destroyed
+            if thread is not None and thread.is_alive():
+                raise AssertionError("CSV writer still running after the window closed")
+            self.root = self.app = None
+            gc.collect()
+
+    @keyword("โปรแกรมต้องปิดแล้ว")
+    def program_closed(self):
+        if self.root is not None:
+            raise AssertionError("Program is still open")
+
+    @keyword("โปรแกรมต้องยังเปิดอยู่")
+    def program_open(self):
+        if self.root is None:
+            raise AssertionError("Program was closed")
 
     # ------------------------------------------------- excel parameter
     @keyword("ใส่ค่าจาก Excel แทน")
@@ -1681,3 +1885,116 @@ class DBConnectorLibrary:
         leftovers = [n for n in os.listdir(self.workdir) if n.endswith(".tmp")]
         if leftovers:
             raise AssertionError(f"Temp files left behind: {leftovers}")
+
+    # ------------------------------------- close during Export Excel (S2)
+    @keyword("หน่วง Export Excel ไว้ตอน")
+    def hold_excel_export(self, stage):
+        """stage: เขียนแถว / บันทึกไฟล์ / แทนที่ไฟล์. The worker waits there until
+        the window is closing. แทนที่ไฟล์ instead locks the target (os.replace
+        gets PermissionError) and reports that it got there."""
+        from openpyxl.worksheet._writer import ALL_TEMP_FILES
+        from openpyxl.writer.excel import ExcelWriter
+
+        reached = self._excel_reached = threading.Event()
+        self._sheet_temps_before = set(ALL_TEMP_FILES)
+
+        def hold():
+            if not reached.is_set():
+                reached.set()
+                if not self.app._excel_export[1].wait(10):
+                    self.messages.append(("tk-error", "hold", "closing never came"))
+
+        target, name = {
+            "เขียนแถว": (appmod, "_open_export_sheet_file"),
+            "บันทึกไฟล์": (ExcelWriter, "write_worksheet"),
+            "แทนที่ไฟล์": (appmod, "_replace_export_with_retry"),
+        }[stage]
+        real = getattr(target, name)
+
+        def wrapper(*args):
+            if stage == "แทนที่ไฟล์":
+                # lock first: an open handle without delete sharing
+                self._target_lock = open(self.save_path, "rb")
+                reached.set()
+            else:
+                hold()
+            return real(*args)
+
+        self._patch(target, name, wrapper)
+
+    @keyword("ต้องมีหน้าต่างผลลัพธ์เปิดอยู่")
+    def result_window_open(self):
+        if not self._toplevels():
+            raise AssertionError("No result window is open")
+
+    @keyword("กดปิดโปรแกรมระหว่าง Export Excel")
+    def close_during_excel_export(self):
+        end = time.time() + 15
+        while not self._excel_reached.is_set():
+            if time.time() > end:
+                raise AssertionError("Export did not reach the hold point")
+            self._pump(20)
+        thread = self.app._excel_export[0]
+        start = time.time()
+        self.app.on_closing()
+        guard = self.root.after(9000, self.root.quit)
+        self.root.mainloop()  # returns when the app destroys its window
+        try:
+            self.root.winfo_exists()
+        except tk.TclError:
+            pass
+        else:
+            self.root.after_cancel(guard)
+            raise AssertionError("Window was not destroyed")
+        logger.info(f"Closed in {time.time() - start:.2f} s")
+        if thread.is_alive():
+            raise AssertionError("Export thread still running after the window closed")
+        self.root = self.app = None
+        gc.collect()
+
+    def _export_temps(self):
+        return [n for n in os.listdir(self.workdir) if n.endswith(".tmp.xlsx")]
+
+    @keyword("ต้องไม่เหลือไฟล์ temp ของ Export Excel")
+    def no_excel_temps(self):
+        from openpyxl.worksheet._writer import ALL_TEMP_FILES
+
+        sheets = [
+            p for p in set(ALL_TEMP_FILES) - self._sheet_temps_before if os.path.exists(p)
+        ]
+        if sheets or self._export_temps():
+            raise AssertionError(f"temp left: sheets={sheets} export={self._export_temps()}")
+
+    @keyword("ไฟล์ปลายทางต้องเป็นของเดิม")
+    def old_excel_target_kept(self):
+        with open(self.save_path, "rb") as handle:
+            content = handle.read()
+        if content != b"old content":
+            raise AssertionError(f"target changed: {content[:40]!r}")
+
+    @keyword("ต้องเก็บไฟล์ temp ที่สมบูรณ์ไว้ และ path อยู่ในไฟล์ log")
+    def kept_temp_is_logged(self):
+        import openpyxl
+
+        self._target_lock.close()
+        temps = self._export_temps()
+        if len(temps) != 1:
+            raise AssertionError(f"kept temp files: {temps}")
+        openpyxl.load_workbook(os.path.join(self.workdir, temps[0])).close()
+        text = ""
+        for folder, _dirs, names in os.walk(self.workdir):
+            for name in names:
+                if name.endswith(".log"):
+                    with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                        text += handle.read()
+        if temps[0] not in text:
+            raise AssertionError(
+                f"'{temps[0]}' is kept but no log file under the app folder names it"
+            )
+
+    @keyword("ติ๊กออก Job")
+    def untick_jobs(self, *names):
+        for name in names:
+            _i, job = self._job(name)
+            self.app.toggle_job_checked(job, False)
+        self.app.update_jobs_list()
