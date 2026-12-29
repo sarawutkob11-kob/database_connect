@@ -607,10 +607,9 @@ def _identical_unreadable_copy(path):
 def excel_value_text(value):
     """Text for a value read from an Excel sheet.
 
-    A number column with empty cells is read as float, so 1234 arrives as
-    1234.0 — show and use it as 1234 (what the user typed). Whole floats of any
-    size avoid exponent form (1.23e+16); a date-only cell (midnight) is shown
-    without " 00:00:00".
+    A whole float (1234.0) is shown and used as 1234 (what the user typed), and
+    one of any size avoids exponent form (1.23e+16); a date-only cell (midnight)
+    is shown without " 00:00:00".
     """
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
@@ -627,25 +626,90 @@ def excel_value_text(value):
 _EXCEL_NA_TEXTS = frozenset(STR_NA_VALUES) - {""}  # "NULL", "NA", "N/A", "None", "nan", ...
 
 
-def read_excel_keeping_na_text(excel_bytes: bytes, sheet_name: str) -> pd.DataFrame:
-    """A sheet where only empty cells are missing: "NULL", "NA", ... stay text.
+class _ExcelCell:
+    """One cell value, equal only to itself.
 
-    A column holding such text keeps the values pandas reads by default for its
-    other cells (1001, "00123" -> 123, TRUE next to blanks -> 1).
+    pandas replaces equal values in a column with the first one seen (1 == True,
+    0 == False); wrapping each cell keeps every value as it was read.
     """
 
-    def read(**options) -> pd.DataFrame:
-        return pd.read_excel(io.BytesIO(excel_bytes), sheet_name=sheet_name, **options)
+    __slots__ = ("value",)
 
-    as_text = read(keep_default_na=False, na_values=[""])
-    na_masks = {column: as_text[column].isin(_EXCEL_NA_TEXTS) for column in as_text.columns}
-    na_masks = {column: mask for column, mask in na_masks.items() if mask.any()}
-    if not na_masks:
-        return as_text
-    typed = read()
-    for column, mask in na_masks.items():
-        typed[column] = typed[column].astype(object).mask(mask, as_text[column])
-    return typed
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+
+def _wrap_cell(value: object) -> object:
+    """Wrap a cell for pandas; empty ("") and error (NaN) cells stay missing."""
+    return value if value == "" or value != value else _ExcelCell(value)
+
+
+def _keep_bool_and_duration_text(cells: pd.Series) -> pd.Series:
+    """Real booleans and durations keep the text they had when pandas typed columns.
+
+    TRUE reads as 1 in a column of only booleans and numbers that also has empty,
+    NA-text or number cells; in a column of only durations (empty and NA-text
+    cells aside) a duration reads as "1 days 02:00:00".
+    """
+    present = cells[~(cells.isna() | cells.isin(_EXCEL_NA_TEXTS))]
+    is_bool = present.map(lambda value: isinstance(value, bool))
+    bool_as_number = (
+        is_bool.any()
+        and (len(present) < len(cells) or not is_bool.all())
+        and present.map(lambda value: isinstance(value, (int, float))).all()
+    )
+    only_durations = present.map(lambda value: isinstance(value, _dt.timedelta)).all()
+
+    def keep(value):
+        if bool_as_number and isinstance(value, bool):
+            return int(value)
+        if only_durations and isinstance(value, _dt.timedelta):
+            return pd.Timedelta(value)
+        return value
+
+    return pd.Series([keep(value) for value in cells], index=cells.index, dtype=object)
+
+
+def _reuse_sheet_data(workbook: pd.ExcelFile) -> None:
+    """Let repeated parse() calls on one sheet share one read of its cells.
+
+    Reading the cells is nearly all of parse()'s time. This relies on a pandas
+    internal; without it, parse() just reads the sheet again.
+    """
+    reader = getattr(workbook, "_reader", None)
+    read = getattr(reader, "get_sheet_data", None)
+    if read is None:
+        return
+    cache: dict[tuple, list] = {}
+
+    def read_once(sheet: object, *args: object) -> list:
+        if args not in cache:
+            cache[args] = read(sheet, *args)
+        return list(cache[args])
+
+    reader.get_sheet_data = read_once
+
+
+def read_excel_keeping_na_text(excel_bytes: bytes, sheet_name: str) -> pd.DataFrame:
+    """A sheet with each value as its cell holds it; only empty cells are missing.
+
+    No column-wide type guessing: text such as "00123", a long number stored as
+    text, "NULL" or "NA" stays that text.
+    """
+    options = {"sheet_name": sheet_name, "keep_default_na": False, "na_values": [""]}
+    with pd.ExcelFile(io.BytesIO(excel_bytes)) as workbook:
+        _reuse_sheet_data(workbook)
+        # Keyed by name: pandas reads an int key that matches a header as that header.
+        columns = workbook.parse(**options).columns
+        sheet = workbook.parse(converters=dict.fromkeys(columns, _wrap_cell), **options)
+    for column in sheet.columns:  # pandas renames duplicate headers, so names are unique
+        cells = pd.Series(
+            [cell.value if isinstance(cell, _ExcelCell) else cell for cell in sheet[column]],
+            index=sheet.index,
+            dtype=object,
+        )
+        sheet[column] = _keep_bool_and_duration_text(cells)
+    return sheet
 
 
 EXCEL_MAX_DATA_ROWS = 1_048_575

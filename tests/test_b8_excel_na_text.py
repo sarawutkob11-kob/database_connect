@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import openpyxl  # noqa: E402
-import pandas as pd  # noqa: E402
 
 import test_x4_x5_value_dialogs_characterization as dialogs  # noqa: E402
 
@@ -93,7 +92,7 @@ class EmptyCellTests(_Case):
 
 
 class OtherCellTypeTests(_Case):
-    """A column holding NA text keeps the text its other cells had before B8."""
+    """Other cells in a column holding NA text."""
 
     def test_b8_dates_next_to_na_text(self):
         self.load([dt.datetime(2026, 1, 2), "NA", None, dt.datetime(2026, 1, 3, 10, 30)])
@@ -106,9 +105,9 @@ class OtherCellTypeTests(_Case):
         self.load([True, "NA", False])
         self.assertEqual(self.confirm_all(), expected_sql("'1'", "'NA'", "'0'"))
 
-    def test_b8_digit_text_next_to_na_text_reads_as_before(self):
+    def test_b8_digit_text_next_to_na_text_stays_text(self):  # B12
         self.load(["00123", "NA", "00456"])
-        self.assertEqual(self.confirm_all(), expected_sql("'123'", "'NA'", "'456'"))
+        self.assertEqual(self.confirm_all(), expected_sql("'00123'", "'NA'", "'00456'"))
 
     def test_b8_nan_text_next_to_numbers(self):
         for text in ("nan", "NaN", "-nan"):
@@ -220,7 +219,7 @@ class ReaderTests(unittest.TestCase):
         frame = dialogs.app.read_excel_keeping_na_text(data.getvalue(), "s")
         self.assertEqual(frame["acc"].dropna().tolist(), ["#N/A", "A1"])
 
-    def test_b8_sheet_without_na_text_equals_default_read(self):
+    def test_b8_sheet_without_na_text_keeps_cell_values(self):  # B12
         book = openpyxl.Workbook()
         sheet = book.active
         sheet.title = "s"
@@ -230,9 +229,19 @@ class ReaderTests(unittest.TestCase):
         sheet.append([2.5, dt.datetime(2026, 1, 3), "00456", False])
         data = io.BytesIO()
         book.save(data)
-        pd.testing.assert_frame_equal(
-            dialogs.app.read_excel_keeping_na_text(data.getvalue(), "s"),
-            pd.read_excel(io.BytesIO(data.getvalue()), sheet_name="s"),
+        frame = dialogs.app.read_excel_keeping_na_text(data.getvalue(), "s")
+        texts = {
+            name: [dialogs.app.excel_value_text(v) for v in frame[name].dropna()]
+            for name in frame.columns
+        }
+        self.assertEqual(
+            texts,
+            {
+                "n": ["1", "2.5"],
+                "d": ["2026-01-02", "2026-01-03"],
+                "t": ["00123", "00456"],
+                "b": ["1", "0"],
+            },
         )
 
 

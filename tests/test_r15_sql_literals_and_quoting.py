@@ -330,9 +330,8 @@ class AC33EndToEndExcelTests(unittest.TestCase):
                 big_text = values["Big"][0]
                 self.assertTrue(big_text.isdigit(), big_text)
                 self.assertEqual(len(big_text), 17)
-                # float cannot hold 12345678901234567 exactly (> 2**53): it becomes ...568
-                self.assertEqual(big_text, str(int(float(self.BIG))))
-                self.assertEqual(big_text, "12345678901234568")
+                # B12: the value is what the cell holds, not rounded through a float column
+                self.assertEqual(big_text, str(self.BIG))
                 self.assertEqual(values["Order No"], ["1001", "1002"])
 
                 # tick everything and Confirm
@@ -348,11 +347,11 @@ class AC33EndToEndExcelTests(unittest.TestCase):
         self.assertNotIn("E+", sql)
         self.assertNotIn(" 00:00:00", sql)
         self.assertNotIn(".0'", sql)
-        self.assertIn("'12345678901234568'", sql)
+        self.assertIn("'12345678901234567'", sql)  # B12: the cell value
         self.assertEqual(
             norm(sql),
             "SELECT * FROM orders WHERE \"Order Date\" IN ('2024-01-15', '2024-01-16', "
-            "'2024-01-17 10:30:00') AND Big IN ('12345678901234568', '5') "
+            "'2024-01-17 10:30:00') AND Big IN ('12345678901234567', '5') "
             "AND \"Order No\" IN ('1001', '1002')",
         )
 
