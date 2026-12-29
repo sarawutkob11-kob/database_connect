@@ -31,7 +31,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import database_connect_gui as app  # noqa: E402
-from test_r2_reset_parameter_qa import _Text, compile_nested  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
+from test_r2_reset_parameter_qa import _Text  # noqa: E402
+from test_x4_x5_value_dialogs_characterization import RESET_CONFIRM  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -732,48 +734,27 @@ class InnerJoinWithOuterJoinTests(unittest.TestCase):
 # ======================================================================
 class DetectedDialogFlowTests(unittest.TestCase):
     def run_dialog(self, sql: str, column: str, remove: Optional[set] = None):
+        """Real Reset window: tick in `column`, read the preview, press Confirm."""
         stub = GUI.__new__(GUI)
         stub.sql_context = _Text(sql)
         stub._excel_parameter_values = {}
-        stub.root = mock.Mock(name="root")
         detected = detect(sql)
         index = index_of(sql, column)
-        key = str(index)
-        chosen = set(detected[index]["tokens"]) if remove is None else set(remove)
-        column_selected = {key: chosen}
-        env = {
-            "self": stub,
-            "detected_mode": True,
-            "detected": detected,
-            "source_sql": sql,
-            "column_selected": column_selected,
-            "column_tokens": {str(i): item["tokens"] for i, item in enumerate(detected)},
-            "column_var": mock.Mock(name="column_var"),
-            "dialog": mock.Mock(name="dialog"),
-            "close_after_selected": False,
-            "render_column_list": mock.Mock(name="render_column_list"),
-            "render_values": mock.Mock(name="render_values"),
-            "sql_preview": _Text(),
-        }
+        name = detected[index]["column"]
+        same = [i for i, item in enumerate(detected) if item["column"] == name]
+        label = name if len(same) == 1 else f"{name} #{same.index(index) + 1}"
+        screen = ValueDialogs.of(self)
         with mock.patch.object(app, "messagebox") as mb:
-            funcs = compile_nested(
-                GUI.show_reset_parameter_dialog,
-                (
-                    "load_tokens",
-                    "selected_of",
-                    "build_reset_values",
-                    "render_sql",
-                    "build_detected_sql",
-                    "refresh_sql_preview",
-                    "write_sql",
-                    "reset_selected",
-                ),
-                env,
-            )
-            funcs["refresh_sql_preview"]()
-            preview = env["sql_preview"].content
-            funcs["reset_selected"]()
-        return stub, env, mb, preview
+            dialog = screen.open_reset(stub)
+            self.assertIsNotNone(dialog)
+            dialog.pick(label)
+            if remove is None:
+                dialog.tick_all()
+            else:
+                dialog.tick(*(GUI._sql_token_display(token) for token in sorted(remove)))
+            preview = dialog.preview()
+            dialog.press(RESET_CONFIRM)
+        return stub, dialog, mb, preview
 
     REFUSED = [
         (
@@ -805,25 +786,25 @@ class DetectedDialogFlowTests(unittest.TestCase):
         for sql, column, reason in self.REFUSED:
             for remove in (None, {"'C'"}):
                 with self.subTest(sql=sql, remove=remove):
-                    stub, env, mb, preview = self.run_dialog(sql, column, remove)
+                    stub, dialog, mb, preview = self.run_dialog(sql, column, remove)
                     self.assertTrue(preview.startswith(sql + "\n\n-- Cannot reset "), preview)
                     self.assertIn(reason, preview.split("\n\n-- ", 1)[1])
                     mb.showerror.assert_called_once()
                     self.assertEqual(mb.showerror.call_args.args[0], "Reset Error")
                     self.assertIn(reason, mb.showerror.call_args.args[1])
-                    self.assertIs(mb.showerror.call_args.kwargs.get("parent"), env["dialog"])
+                    self.assertIs(mb.showerror.call_args.kwargs.get("parent"), dialog.window)
                     self.assertEqual(stub.sql_context.content, sql)
-                    env["dialog"].destroy.assert_not_called()
+                    self.assertTrue(dialog.is_open)
 
     def test_positive_nesting_preview_equals_applied(self):
         sql = "DELETE FROM acct WHERE grp IN (SELECT code FROM lkp WHERE seg IN ('C', 'D'))"
-        stub, env, mb, preview = self.run_dialog(sql, "seg")
+        stub, dialog, mb, preview = self.run_dialog(sql, "seg")
         mb.showerror.assert_not_called()
         self.assertEqual(
             norm(preview), "DELETE FROM acct WHERE grp IN (SELECT code FROM lkp WHERE 1=0)"
         )
         self.assertEqual(stub.sql_context.content, preview)
-        env["dialog"].destroy.assert_called_once_with()
+        self.assertFalse(dialog.is_open)
 
 
 # ======================================================================
@@ -1417,7 +1398,7 @@ class DialogRoundTwoTests(DetectedDialogFlowTests):
     def test_positive_nesting_preview_equals_applied(self):
         """Pure SELECT inline view: partial reset previewed and applied."""
         sql = "SELECT * FROM (SELECT * FROM acct WHERE status IN ('C', 'D')) v"
-        stub, env, mb, preview = self.run_dialog(sql, "status", {"'C'"})
+        stub, _dialog, mb, preview = self.run_dialog(sql, "status", {"'C'"})
         mb.showerror.assert_not_called()
         self.assertEqual(
             norm(preview), "SELECT * FROM (SELECT * FROM acct WHERE status IN ('D')) v"

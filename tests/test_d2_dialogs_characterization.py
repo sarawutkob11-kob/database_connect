@@ -1,7 +1,6 @@
 """D2 characterization (AC-35, AC-36): dialogs before they are split.
 
 Only what other files do not lock yet:
-* Smart Table Data Manager (`load_table_data_dialog`): no window test existed;
 * Script Groups window: texts, preview, export payload, following the profile
   (its actions and rollback: test_r7_script_groups_dialog_rollback.py);
 * list_tables: every log line and row for each database type
@@ -14,14 +13,14 @@ Temporary files only, no database, no clipboard.
 """
 
 import ast
-import inspect
-import json
+import gc
 import logging
 import os
 import sys
-import textwrap
+import time
 import tkinter as tk
 import unittest
+import weakref
 from typing import Optional
 from unittest import mock
 
@@ -66,11 +65,19 @@ class WindowCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.addClassCleanup(cls.free_tk_objects)  # registered first: runs last
         cls.window = d1.MainWindow(cls, {"db_profiles.json": d1.PROFILES})
         cls.gui, cls.root = cls.window.gui, cls.window.root
         patcher = mock.patch.object(app.tk, "Toplevel", HiddenToplevel)
         patcher.start()
         cls.addClassCleanup(patcher.stop)
+
+    @classmethod
+    def free_tk_objects(cls):
+        """Collect the destroyed window here: a later test's worker thread that
+        collects its Tk images / variables waits on a main loop that never runs."""
+        cls.window = cls.gui = cls.root = None
+        gc.collect()
 
     def setUp(self):
         app.messagebox.reset_mock()
@@ -114,304 +121,6 @@ class WindowCase(unittest.TestCase):
     def send(self, widget, event: str) -> None:
         widget.winfo_id()  # a widget that is not drawn yet gets events once it has an id
         widget.event_generate(event)
-
-    def set_sql(self, sql: str, cursor: str = "end") -> None:
-        self.gui.sql_context.delete("1.0", "end")
-        self.gui.sql_context.insert("1.0", sql)
-        self.gui.sql_context.mark_set("insert", cursor)
-
-    def sql(self) -> str:
-        return self.gui.sql_context.get("1.0", "end-1c")
-
-
-# -------------------------------------------------- Smart Table Data Manager
-TABLES = {
-    "SCH.T_ONE": {
-        "columns": 3,
-        "column_data": {
-            "Acc No": ["A1", "O'B", None],
-            "AMT": [1234.0],
-            "NOTE": ["a\\1", "b"],
-        },
-    },
-    "T_TWO": {"columns": 1, "column_data": {"ID": [7, 8.5]}},
-}
-DATA = {"phase": "UAT", "timestamp": "2026-01-02 03:04:05", "tables": TABLES}
-RAW, VARIABLE = "📝 Raw Data (direct insert)", "🔤 Variable (for templates)"
-INSERT = "📝 Insert & Save Mapping"
-
-
-class TableDataManagerTests(WindowCase):
-    """AC-35: SQL text, variables, mapping file and messages of the window."""
-
-    def setUp(self):
-        super().setUp()
-        self.gui.saved_table_mappings = {}
-        self.gui.sync_interval_seconds = 300
-        self.gui.last_table_data_mtime = None
-        self.addCleanup(self.stop_sync)
-        self.addCleanup(self.remove, "table_mappings.json")
-        self.addCleanup(self.remove, "mail_table_data.json")
-
-    def stop_sync(self) -> None:
-        self.gui.auto_sync_enabled.set(False)
-        if self.gui.sync_timer_id:
-            self.root.after_cancel(self.gui.sync_timer_id)
-        self.gui.sync_timer_id = None
-
-    def path(self, name: str) -> str:
-        return os.path.join(self.window.folder, name)
-
-    def remove(self, name: str) -> None:
-        if os.path.exists(self.path(name)):
-            os.remove(self.path(name))
-
-    def write(self, content: str) -> None:
-        with open(self.path("mail_table_data.json"), "w", encoding="utf-8") as handle:
-            handle.write(content)
-
-    def open(self, sql: str = "", cursor: str = "end") -> None:
-        self.set_sql(sql, cursor)
-        self.write(json.dumps(DATA))
-        self.gui.load_table_data_dialog()
-        app.messagebox.showerror.assert_not_called()
-
-    def preview(self) -> str:
-        (text,) = [w for w in d1.walk(self.dialog()) if isinstance(w, tk.Text)]
-        self.assertEqual(str(text["state"]), "disabled")
-        return text.get("1.0", "end-1c")
-
-    def mapping_file(self) -> object:
-        try:
-            with open(self.path("table_mappings.json"), encoding="utf-8") as handle:
-                return json.load(handle)
-        except FileNotFoundError:
-            return None
-
-    def insert(self, table: int, columns: tuple, mode: str = RAW) -> str:
-        """Pick, insert, and give back the message. The window closes."""
-        tables, column_box = self.listboxes()
-        self.pick(tables, table)
-        self.pick(column_box, *columns)
-        self.press(mode)
-        self.press(INSERT)
-        self.assertEqual(self.dialogs(), [])
-        app.messagebox.showinfo.assert_called_once()
-        title, message = app.messagebox.showinfo.call_args.args
-        self.assertEqual(title, "Success")
-        return message
-
-    # ---- opening
-    def test_ac35_no_file_no_tables_or_broken_file_opens_nothing(self):
-        for content, box, title in (
-            (None, app.messagebox.showinfo, "No Table Data"),
-            ('{"tables": {}}', app.messagebox.showinfo, "No Tables"),
-            ("{broken", app.messagebox.showerror, "Load Error"),
-        ):
-            with self.subTest(content=content):
-                app.messagebox.reset_mock()
-                if content is not None:
-                    self.write(content)
-                self.gui.load_table_data_dialog()
-                box.assert_called_once()
-                self.assertEqual(box.call_args.args[0], title)
-                self.assertEqual(self.dialogs(), [])
-
-    def test_ac35_first_table_is_shown(self):
-        self.open()
-        dialog = self.dialog()
-        self.assertEqual(dialog.title(), "📊 Smart Table Data Manager")
-        self.assertEqual(dialog.grabs, 1)
-        self.assertIn(
-            "📋 Phase: UAT | 🕒 Exported: 2026-01-02 03:04:05 | 📊 Tables: 2", self.labels()
-        )
-        self.assertIn("🔴 Auto-sync OFF", self.labels())
-        tables, columns = self.listboxes()
-        self.assertEqual(tables.get(0, "end"), ("📊 SCH.T_ONE (3 cols)", "📊 T_TWO (1 cols)"))
-        self.assertEqual(tables.curselection(), (0,))
-        self.assertEqual(
-            columns.get(0, "end"),
-            ("📋 Acc No (3 vals)", "📋 AMT (1 vals)", "📋 NOTE (2 vals)"),
-        )
-        self.assertEqual(columns.curselection(), ())
-        self.assertEqual(
-            self.preview(),
-            "Table: SCH.T_ONE\n" + "=" * 50 + "\n\nColumns (3):\n\n"
-            "  • Acc No\n  • AMT\n  • NOTE\n\n💡 Select columns to preview",
-        )
-
-    def test_ac35_preview_of_picked_columns(self):
-        self.open()
-        columns = self.listboxes()[1]
-        self.pick(columns, 0, 1)
-        line = f"\n{'─' * 50}\n\n"
-        expected = (
-            f"📊 SCH.T_ONE\nSelected: 2 column(s)\n{'=' * 50}\n\n"
-            f"📌 Acc No  (3 values)\n   1. A1\n   2. O'B\n   3. None\n{line}"
-            f"📌 AMT  (1 values)\n   1. 1234.0\n{line}"
-        )
-        self.assertEqual(self.preview(), expected)
-        self.press("✅ All")
-        self.assertEqual(columns.curselection(), (0, 1, 2))
-        self.assertIn("Selected: 3 column(s)", self.preview())
-        self.press("❌ Clear")
-        self.assertEqual(columns.curselection(), ())
-        self.assertIn("Select columns to preview", self.preview())
-
-    def test_ac35_changing_the_table_changes_the_columns(self):
-        self.open()
-        tables, columns = self.listboxes()
-        self.pick(columns, 0)
-        self.pick(tables, 1)
-        self.assertEqual(columns.get(0, "end"), ("📋 ID (2 vals)",))
-        self.assertEqual(columns.curselection(), ())
-        self.assertTrue(self.preview().startswith("Table: T_TWO\n"))
-
-    def test_ac35_saved_mapping_is_marked_and_picked(self):
-        self.gui.saved_table_mappings = {"SCH.T_ONE": ["NOTE", "gone", "Acc No"]}
-        self.open()
-        tables, columns = self.listboxes()
-        self.assertEqual(tables.get(0, "end"), ("📌 SCH.T_ONE (3 cols)", "📊 T_TWO (1 cols)"))
-        self.assertEqual(
-            columns.get(0, "end"),
-            ("📌 Acc No (3 vals)", "📋 AMT (1 vals)", "📌 NOTE (2 vals)"),
-        )
-        self.assertEqual(columns.curselection(), (0, 2))
-        self.assertIn("Selected: 2 column(s)", self.preview())
-
-    # ---- inserting
-    def test_ac35_raw_values_in_the_sql(self):
-        cases = (
-            # column after WHERE without a condition
-            ("SELECT * FROM t WHERE amt", (1,), "SELECT * FROM t WHERE amt = 1234"),
-            # an existing condition is replaced, only the first one
-            (
-                "SELECT * FROM t WHERE AMT in (1, 2) OR amt = 3",
-                (1,),
-                "SELECT * FROM t WHERE amt = 1234 OR amt = 3",
-            ),
-            ("WHERE accno = 'x' AND b = 1", (0,), "WHERE accno in ('A1', 'O''B', NULL) AND b = 1"),
-            # not in the SQL: written at the cursor
-            ("SELECT 1 WHERE ", (2,), "SELECT 1 WHERE note in ('a\\1', 'b') "),
-        )
-        for before, columns, after in cases:
-            with self.subTest(sql=before):
-                app.messagebox.reset_mock()
-                self.open(before)
-                self.insert(0, columns)
-                self.assertEqual(self.sql(), after)
-
-    def test_ac35_raw_message_and_mapping_file(self):
-        self.open("WHERE ID")
-        message = self.insert(1, (0,))
-        self.assertEqual(self.sql(), "WHERE ID in (7, 8.5)")
-        self.assertEqual(
-            message,
-            "✅ Inserted 1 column(s)!\n📌 Mapping saved for future use\n\n"
-            "Updated: id in (7, 8.5)",
-        )
-        self.assertEqual(self.gui.saved_table_mappings, {"T_TWO": ["ID"]})
-        self.assertEqual(self.mapping_file(), {"T_TWO": ["ID"]})
-
-    def test_ac35_variables(self):
-        self.open("SELECT * FROM t WHERE x IN ()", "1.28")
-        message = self.insert(0, (1,), VARIABLE)
-        name = app.table_variable_name("SCH.T_ONE", "AMT")
-        self.assertEqual(self.sql(), f"SELECT * FROM t WHERE x IN ({name} )")
-        self.assertIn(f"\nVariable: {name}", message)
-        self.assertNotIn("Auto-sync", message)
-        # the variable is one that Run can fill from the loaded data
-        result = self.gui.auto_replace_table_variables()
-        self.assertTrue(result.ok)
-        self.assertEqual(result.sql, "SELECT * FROM t WHERE x IN (1234 )")
-
-    def test_ac35_several_columns_at_the_cursor(self):
-        """Quirk kept: each one is written at the first cursor place, so the last comes first."""
-        self.open("AB", "1.1")
-        message = self.insert(0, (0, 1), VARIABLE)
-        one, two = (app.table_variable_name("SCH.T_ONE", c) for c in ("Acc No", "AMT"))
-        self.assertEqual(self.sql(), f"A{two} {one} B")
-        self.assertIn(f"Variable: {one}\nVariable: {two}", message)
-        app.messagebox.reset_mock()
-        self.open("AB", "1.1")
-        self.insert(0, (1, 2))
-        self.assertEqual(self.sql(), "Anote in ('a\\1', 'b') amt = 1234 B")
-
-    def test_ac35_nothing_picked_warns_and_stays_open(self):
-        self.open("SELECT 1")
-        self.press(INSERT)
-        app.messagebox.showwarning.assert_called_once_with(
-            "No Selection", "Please select table and column(s)", parent=self.dialog()
-        )
-        self.assertEqual(self.sql(), "SELECT 1")
-        self.assertIsNone(self.mapping_file())
-
-    def test_ac35_cancel_changes_nothing(self):
-        self.open("SELECT 1")
-        self.pick(self.listboxes()[1], 0)
-        self.press("✖ Cancel")
-        self.assertEqual(self.dialogs(), [])
-        self.assertEqual(self.sql(), "SELECT 1")
-        self.assertEqual(self.gui.saved_table_mappings, {})
-        self.assertIsNone(self.mapping_file())
-        self.assertEqual(app.messagebox.mock_calls, [])
-
-    # ---- quick actions, auto-sync, mouse wheel
-    def test_ac35_quick_actions(self):
-        self.open()
-        for text, handler, args in (
-            ("💾 Save as Template", "save_query_template_dialog", ()),
-            ("📋 Load Template", "load_query_template_dialog", (TABLES,)),
-            ("🎯 Smart Map All", "smart_map_all_tables", (TABLES,)),
-        ):
-            with self.subTest(button=text), mock.patch.object(self.gui, handler) as called:
-                self.press(text)
-                called.assert_called_once_with(*args)
-
-    def test_ac35_reload_opens_a_second_window_with_the_new_file(self):
-        """Quirk kept: the first window stays open behind the new one."""
-        self.open()
-        self.write(json.dumps({**DATA, "phase": "PROD"}))
-        self.press("🔄 Reload Latest Data")
-        self.assertEqual(len(self.dialogs()), 2)
-        texts = [d1.option(w, "text") for w in d1.walk(self.dialogs()[-1])]
-        self.assertTrue(any("Phase: PROD" in text for text in texts))
-
-    def test_ac35_auto_sync(self):
-        self.open()
-        check = "Enable auto-sync when file changes"
-        self.press("🔄 Enable Auto-Sync")
-        self.assertTrue(self.gui.auto_sync_enabled.get())
-        self.assertIn("🟢 Auto-sync ON", self.labels())
-        first = self.gui.sync_timer_id
-        self.assertIsNotNone(first)
-        self.assertEqual(self.window.log(), "🔄 Auto-sync enabled\n   Checking every 300s\n\n")
-        (entry,) = [w for w in d1.walk(self.dialog()) if w.winfo_class() == "Entry"]
-        for typed, seconds in (("60", 60), ("abc", 60)):
-            entry.delete(0, "end")
-            entry.insert(0, typed)
-            self.press("✓")
-            self.assertEqual(self.gui.sync_interval_seconds, seconds)
-        self.assertNotEqual(self.gui.sync_timer_id, first)
-        self.assertNotIn(first, self.root.tk.splitlist(self.root.tk.call("after", "info")))
-        self.press(check)  # it was ticked by the button: this unticks it
-        self.assertFalse(self.gui.auto_sync_enabled.get())
-        self.assertIn("🔴 Auto-sync OFF", self.labels())
-        self.assertIsNone(self.gui.sync_timer_id)
-        self.assertTrue(self.window.log().endswith("⏸️ Auto-sync disabled\n\n"))
-
-    def test_ac35_variable_message_while_auto_sync_is_on(self):
-        self.open()
-        self.press("🔄 Enable Auto-Sync")
-        message = self.insert(1, (0,), VARIABLE)
-        self.assertTrue(message.endswith("variables use the latest data on every Run"), message)
-
-    def test_ac35_mouse_wheel_is_given_back(self):
-        self.root.bind_all("<MouseWheel>", lambda _e: None)
-        self.open()
-        self.assertEqual(self.root.bind_all("<MouseWheel>"), "")
-        self.press("✖ Cancel")
-        self.assertNotEqual(self.root.bind_all("<MouseWheel>"), "")
 
 
 # ------------------------------------------------------------- Script Groups
@@ -546,12 +255,209 @@ class ListTablesTests(unittest.TestCase):
                 got = lines[lines.index("-- rows") + 1 : lines.index("-- log")]
                 self.assertEqual(got, [f"{row} | {name}" for row in rows for name in "ab"])
 
-    @unittest.expectedFailure  # รอ D2: remove this line when D2 is tested
+
+# --------------------------------------------------------------- D2 split
+D2_DIALOGS = (
+    "load_excel_template_dialog",
+    "export_jobs_to_excel",
+    "show_script_groups_dialog",
+    "show_reset_parameter_dialog",
+    "list_tables",
+    "_tables_connection",
+)
+D2_CLASSES = (
+    "_ScriptGroupsWindow",
+    "_ResetParameterWindow",
+    "_LoadExcelWindow",
+    "_ExcelExportRun",
+    "_ExportJob",
+    "_TablesReader",
+)
+D2_HELPERS = (
+    "_groups_listbox",
+    "_groups_button",
+    "_export_file_name",
+    "_value_dialog_window",
+    "_value_dialog_footer",
+    "_column_listbox",
+    "_selected_listbox",
+    "_sql_preview_box",
+)
+
+
+class SplitShapeTests(unittest.TestCase):
+    """AC-36"""
+
     def test_ac36_at_most_8_levels_of_indent(self):
-        """Level = indent of a statement below `def list_tables` (nested functions count)."""
-        tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.list_tables)))
-        deepest = max(n.col_offset // 4 for n in ast.walk(tree) if isinstance(n, ast.stmt))
-        self.assertLessEqual(deepest, 8)
+        """Level = indent of a statement below its own `def` (nested functions count)."""
+        with open(app.__file__, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        top = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        gui = {
+            n.name: n for n in top["DatabaseConnectorGUI"].body if isinstance(n, ast.FunctionDef)
+        }
+        functions = {name: gui[name] for name in D2_DIALOGS}
+        functions.update({name: top[name] for name in D2_HELPERS})
+        for name in D2_CLASSES:
+            for node in top[name].body:
+                if isinstance(node, ast.FunctionDef):
+                    functions[f"{name}.{node.name}"] = node
+        for name, function in functions.items():
+            with self.subTest(function=name):
+                deepest = max(
+                    (n.col_offset - function.col_offset) // 4
+                    for n in ast.walk(function)
+                    if isinstance(n, ast.stmt)
+                )
+                self.assertLessEqual(deepest, 8)
+
+
+class ScriptGroupsLifecycleTests(WindowCase):
+    """AC-35: close, open again; nothing of a closed window stays behind."""
+
+    def setUp(self):
+        super().setUp()
+        self.gui.profile_combo.set("P1")
+        self.gui.script_groups = script_groups()
+
+    def test_ac35_close_clears_the_callbacks_and_frees_the_window(self):
+        for _ in range(2):
+            self.gui.show_script_groups_dialog()
+            refresh, select = self.gui._script_groups_refresh, self.gui._script_groups_select
+            self.assertTrue(select("Alpha", 1))
+            _groups, scripts = self.listboxes()
+            self.assertEqual(scripts.curselection(), (1,))
+            refresh("Empty")
+            self.assertEqual(scripts.size(), 0)
+            owner = weakref.ref(refresh.__self__)
+            del refresh, select
+            self.dialog().destroy()
+            self.assertIsNone(self.gui._script_groups_refresh)
+            self.assertIsNone(self.gui._script_groups_select)
+            self.gui._apply_run_lock(False)  # the poll: drops the destroyed buttons
+            gc.collect()
+            self.assertIsNone(owner())
+
+    def test_ac35_old_window_destroyed_late_keeps_the_new_callbacks(self):
+        self.gui.show_script_groups_dialog()
+        old = self.dialog()
+        self.gui._script_groups_window = None  # lets a second one open
+        self.gui.show_script_groups_dialog()
+        refresh, select = self.gui._script_groups_refresh, self.gui._script_groups_select
+        old.destroy()
+        self.assertIs(self.gui._script_groups_refresh, refresh)
+        self.assertIs(self.gui._script_groups_select, select)
+
+
+class ExcelBytes(bytes):
+    """A file content the garbage collector can see."""
+
+
+class LoadExcelMemoryTests(WindowCase):
+    """AC-35: a closed Load Excel window keeps no copy of the Excel file."""
+
+    def test_ac35_closed_window_frees_the_excel_file(self):
+        book = os.path.join(self.window.folder, "book.xlsx")
+        app.pd.DataFrame({"acc": ["a1"]}).to_excel(book, index=False)
+        read = self.gui._read_file_bytes_shared
+        self.gui.sql_context.delete("1.0", "end")
+        self.gui.sql_context.insert("1.0", "SELECT 1 FROM t WHERE acc IN ('q')")
+        with mock.patch.object(app.filedialog, "askopenfilename", return_value=book):
+            with mock.patch.object(
+                self.gui, "_read_file_bytes_shared", lambda path: ExcelBytes(read(path))
+            ):
+                for _ in range(3):
+                    self.gui.load_excel_template_dialog()
+                    self.root.update()
+                    self.dialog().destroy()
+                    self.root.update()
+        gc.collect()
+        self.assertEqual(sum(type(o) is ExcelBytes for o in gc.get_objects()), 0)
+
+
+class ValueDialogCloseTests(WindowCase):
+    """AC-35: closing drops the window's own data, not what Confirm handed over."""
+
+    SQL = "SELECT 1 FROM t WHERE acc IN ('q')"
+
+    def setUp(self):
+        super().setUp()
+        self.errors = []
+        self.root.report_callback_exception = lambda *error: self.errors.append(error[1])
+        self.addCleanup(self.gui.reset_all_parameters)
+        self.gui.reset_all_parameters()
+        self.gui.loaded_excel_data = None
+        self.gui.sql_context.delete("1.0", "end")
+        self.gui.sql_context.insert("1.0", self.SQL)
+        self.book = os.path.join(self.window.folder, "close.xlsx")
+        app.pd.DataFrame({"acc": ["a1", "a2"]}).to_excel(self.book, index=False)
+
+    def sql(self) -> str:
+        return self.gui.sql_context.get("1.0", "end-1c").rstrip("\n")
+
+    def load_excel(self) -> None:
+        with mock.patch.object(app.filedialog, "askopenfilename", return_value=self.book):
+            self.gui.load_excel_template_dialog()
+        self.root.update()
+
+    def type_in_the_searches_and_close(self) -> None:
+        """Closes while the debounce timers of the search boxes are still waiting."""
+        for entry in [w for w in d1.walk(self.dialog()) if w.winfo_class() == "TEntry"]:
+            entry.insert(0, "a")
+        self.dialog().destroy()
+        until = time.monotonic() + 0.4  # past the 150 ms delay
+        while time.monotonic() < until:
+            self.root.update()
+            time.sleep(0.01)
+
+    def test_ac35_confirm_keeps_the_loaded_data_after_close(self):
+        self.load_excel()
+        self.press("☑  Select All")
+        self.press("✓  Confirm · ใส่ค่าใน SQL")
+        self.root.update()
+        self.assertEqual(self.dialogs(), [])
+        self.assertEqual(list(self.gui.loaded_excel_data["acc"]), ["a1", "a2"])
+        self.assertEqual(self.sql(), "SELECT 1 FROM t WHERE acc IN ('a1', 'a2')")
+        self.gui.show_reset_parameter_dialog()
+        self.root.update()
+        self.press("☑  Select All")
+        self.press("↩  Confirm · Reset ค่าที่เลือก")
+        self.root.update()
+        self.assertEqual(self.dialogs(), [])
+        self.assertEqual(self.sql(), self.SQL)
+        self.assertEqual(self.errors, [])
+
+    def test_ac35_close_with_a_search_waiting(self):
+        self.load_excel()
+        self.type_in_the_searches_and_close()
+        self.gui.show_reset_parameter_dialog()  # values from the IN (...) list
+        self.root.update()
+        self.type_in_the_searches_and_close()
+        self.assertEqual(self.sql(), self.SQL)
+        self.assertEqual(self.errors, [])
+
+    def test_ac35_closed_reset_window_keeps_no_values(self):
+        for ticked in (False, True):
+            with self.subTest(ticked=ticked):
+                made = []
+                real = app._ResetParameterWindow
+
+                def keep(*args, **kwargs):
+                    made.append(real(*args, **kwargs))
+                    return made[-1]
+
+                with mock.patch.object(app, "_ResetParameterWindow", keep):
+                    self.gui.show_reset_parameter_dialog()
+                (window,) = made
+                self.assertTrue(window.column_tokens)
+                if ticked:
+                    self.press("☑  Select All")
+                self.press("ยกเลิก")
+                self.assertEqual(
+                    (window.source_sql, window.detected, window.column_tokens),
+                    (None, [], {}),
+                )
+                self.assertEqual(window.column_selected, {})
 
 
 TABLES_RUNS = {
@@ -638,20 +544,17 @@ Opening results in new window...
 inspect
 get_schema_names
 get_table_names public
-get_table_names sys
 get_table_names s2
 -- rows
 db | public | a
 db | public | b
-db | sys | a
-db | sys | b
 db | s2 | a
 db | s2 | b
 -- log
 Fetching database schema information...
 
 <log cleared>
-✅ Found 6 tables across 3 schemas in 1 database(s)
+✅ Found 4 tables across 2 schemas in 1 database(s)
 
 Opening results in new window...
 💡 Tip: Double-click on a table to insert it into SQL Query
@@ -710,20 +613,17 @@ Opening results in new window...
 inspect
 get_schema_names
 get_table_names public
-get_table_names sys
 get_table_names s2
 -- rows
 db | public | a
 db | public | b
-db | sys | a
-db | sys | b
 db | s2 | a
 db | s2 | b
 -- log
 Fetching database schema information...
 
 <log cleared>
-✅ Found 6 tables across 3 schemas in 1 database(s)
+✅ Found 4 tables across 2 schemas in 1 database(s)
 
 Opening results in new window...
 💡 Tip: Double-click on a table to insert it into SQL Query
@@ -789,20 +689,17 @@ Opening results in new window...
 inspect
 get_schema_names
 get_table_names public
-get_table_names sys
 get_table_names s2
 -- rows
 db | public | a
 db | public | b
-db | sys | a
-db | sys | b
 db | s2 | a
 db | s2 | b
 -- log
 Fetching database schema information...
 
 <log cleared>
-✅ Found 6 tables across 3 schemas in 1 database(s)
+✅ Found 4 tables across 2 schemas in 1 database(s)
 
 Opening results in new window...
 💡 Tip: Double-click on a table to insert it into SQL Query

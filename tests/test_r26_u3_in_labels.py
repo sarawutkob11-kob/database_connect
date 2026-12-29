@@ -1,8 +1,7 @@
 """Round 26 T26 (U3, AC-45/46): Reset dialog labels `IN x` vs `NOT IN x`, and old
 Excel state bound to `IN x` when the template only has `x NOT IN (...)`.
 
-Entry points used: `column_label` (closure in show_reset_parameter_dialog,
-compiled from source like test_r2_reset_parameter), `_excel_state_from_job`,
+Entry points used: the column list of the real Reset dialog, `_excel_state_from_job`,
 `_replace_column_in_list`, and the NEW `_excel_state_for_editing` /
 `_drop_unrenderable_in_bindings` from docs/design.md (U3).
 
@@ -12,17 +11,15 @@ Assumptions (single place, adjust here if the developer's wording differs):
   * `_drop_unrenderable_in_bindings` returns (kept_values, [skipped keys])
 """
 
-import ast
-import inspect
 import os
 import sys
-import textwrap
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 IN_COL = GUI.IN_COLUMN_PARAMETER
@@ -44,17 +41,27 @@ BOTH = "SELECT * FROM t WHERE acc IN ('1') AND acc NOT IN ('9')"
 NOT_ONLY = "SELECT * FROM t WHERE acc NOT IN ('9')"
 
 
-def make_column_label(stub, detected=None, detected_mode=False):
-    tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
-    func = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "column_label"
-    )
-    factory = ast.parse("def _factory(self, detected, detected_mode):\n    return column_label\n")
-    factory.body[0].body.insert(0, func)
-    ast.fix_missing_locations(factory)
-    ns: dict = {}
-    exec(compile(factory, "<column_label>", "exec"), vars(app).copy(), ns)
-    return ns["_factory"](stub, detected or [], detected_mode)
+def column_labels(test, values, editor="SELECT 1"):
+    """Labels of the column list of the real Reset dialog (without the counts)."""
+    stub = stub_with(values)
+    stub.sql_context = _Editor(editor)
+    stub.sql_template = editor
+    stub._excel_parameterized_sql = editor if values else None
+    stub.debug_mode = mock.Mock(get=lambda: False)
+    with mock.patch.object(app, "messagebox"):
+        dialog = ValueDialogs.of(test).open_reset(stub)
+    test.assertIsNotNone(dialog)
+    labels = dialog.columns()
+    dialog.window.destroy()
+    return labels
+
+
+class _Editor:
+    def __init__(self, content):
+        self.content = content
+
+    def get(self, *_args):
+        return self.content
 
 
 def stub_with(values):
@@ -69,33 +76,25 @@ def job_with(query, template, excel):
 
 class ColumnLabelTests(unittest.TestCase):
     def test_in_and_not_in_labels_differ(self):
-        stub = stub_with({"IN acc": (IN_COL, "'1'"), "NOT IN acc": (IN_COL, "'9'")})
-        label = make_column_label(stub)
-        a, b = label("IN acc"), label("NOT IN acc")
+        a, b = column_labels(self, {"IN acc": (IN_COL, "'1'"), "NOT IN acc": (IN_COL, "'9'")}, BOTH)
         self.assertNotEqual(a, b)
         self.assertEqual(a, LABEL_IN.format(col="acc"))
         self.assertEqual(b, LABEL_NOT_IN.format(col="acc"))
 
     def test_other_parameter_labels_unchanged(self):
-        stub = stub_with(
+        labels = column_labels(
+            self,
             {
                 "WHERE acc_no": (GUI.AUTO_WHERE_PARAMETER, "'1'"),
                 ":ACC": ("':ACC'", "'1'"),
                 "__FIRST_IN_LIST__": ("x", "'1'"),
-            }
+            },
         )
-        label = make_column_label(stub)
-        self.assertEqual(label("WHERE acc_no"), "acc_no")
-        self.assertEqual(label(":ACC"), ":ACC")
-        self.assertEqual(label("__FIRST_IN_LIST__"), "First IN (...) list")
+        self.assertEqual(labels, ["acc_no", ":ACC", "First IN (...) list"])
 
     def test_detected_mode_labels_unchanged(self):
-        stub = stub_with({})
-        detected = [{"column": "acc"}, {"column": "acc"}, {"column": "st"}]
-        label = make_column_label(stub, detected, True)
-        self.assertEqual(label("0"), "acc #1")
-        self.assertEqual(label("1"), "acc #2")
-        self.assertEqual(label("2"), "st")
+        sql = "SELECT * FROM t WHERE acc IN ('1') AND acc IN ('2') AND st IN ('3')"
+        self.assertEqual(column_labels(self, {}, sql), ["acc #1", "acc #2", "st"])
 
 
 class DropUnrenderableTests(unittest.TestCase):

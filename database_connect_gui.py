@@ -34,6 +34,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 from urllib.parse import quote_plus
 import tkinter as tk
@@ -54,7 +55,6 @@ from sql_reset import (
     SqlInListResetMixin,
     fit_sql_values,
     join_sql_values,
-    sql_values_need_fit,
 )
 from sql_classify import (  # noqa: F401
     SqlRisk,
@@ -76,6 +76,7 @@ from sql_classify import (  # noqa: F401
     _SQL_Q_QUOTE_CLOSERS,
     _oracle_q_quote_end,
     _scan_sql,
+    _is_mysql,
     _SQL_BRACED_PLACEHOLDER_RE,
     _SQL_COLON_PLACEHOLDER_RE,
     _detect_sql_placeholders,
@@ -98,6 +99,7 @@ from sql_classify import (  # noqa: F401
     _is_cte_body_open,
     _classify_sql_statement,
     strip_sql_terminator,
+    split_long_in_lists,
     changes_session_state,
     assess_sql,
     _WHERE_MAIN_COMMANDS,
@@ -134,6 +136,14 @@ from ui_theme import (  # noqa: F401
 # Used by handoff_gui; kept here so tests can patch app.handoff_windows.
 import handoff_windows  # noqa: F401
 
+try:  # private pandas name: the app must still start if a new pandas drops it
+    from pandas._libs.parsers import STR_NA_VALUES
+except ImportError:
+    STR_NA_VALUES = frozenset(
+        "|#N/A|#N/A N/A|#NA|-1.#IND|-1.#QNAN|-NaN|-nan|1.#IND|1.#QNAN"
+        "|<NA>|N/A|NA|NULL|NaN|None|n/a|nan|null".split("|")
+    )
+
 # Folder where settings/profiles/logs are kept. When packaged as a single
 # .exe (PyInstaller), __file__ points to a temp folder that is deleted on exit,
 # so use the folder that holds the .exe instead.
@@ -160,11 +170,12 @@ def log_suppressed(context: str, exc: BaseException) -> None:
         if sink is not None and threading.current_thread() is threading.main_thread():
             sink(line)
         else:
-            import logging
-
             logging.getLogger("database_connect_gui").warning(line)
     except Exception:
         pass  # logging must never turn a swallowed error into a new one
+
+
+_LOG = logging.getLogger("database_connect_gui")
 
 
 # Path-looking text inside an error message. Windows drive and UNC paths may
@@ -210,7 +221,7 @@ def log_note(line: str) -> None:
     except Exception:
         pass  # closed widget at shutdown: fall back to logging
     try:
-        logging.getLogger("database_connect_gui").warning(line)
+        _LOG.warning(line)
     except Exception:
         pass
 
@@ -238,7 +249,7 @@ def _treeview_column_ids(columns: Sequence[Any]) -> List[str]:
 
 def format_db_value(value, null_text=DB_NULL_TEXT):
     """Text for one result cell, matching DBeaver's grid."""
-    if value is None or value is pd.NaT:
+    if value is None or value is pd.NaT or isinstance(value, _DbJsonNull):
         return null_text
     if isinstance(value, float):
         if value != value:  # NaN
@@ -261,6 +272,85 @@ def format_db_value(value, null_text=DB_NULL_TEXT):
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).hex().upper()
     return str(value)
+
+
+# Values the driver turns into Python objects that print differently from the
+# database (JSON, PostgreSQL arrays, interval, MySQL TIME) also keep the text
+# the server sent, for the export. They look and behave as before elsewhere.
+class _DbDict(dict):
+    pass
+
+
+class _DbList(list):
+    pass
+
+
+class _DbStr(str):
+    pass
+
+
+class _DbInt(int):
+    pass
+
+
+class _DbFloat(float):
+    pass
+
+
+class _DbTimedelta(_dt.timedelta):
+    pass
+
+
+class _DbJsonNull:
+    """A JSON `null` read by pg8000: a value in the database, unlike SQL NULL,
+    but Python only has None for both. Shown like None; exported as "null"."""
+
+    def __str__(self) -> str:
+        return "None"
+
+
+_DB_TEXT_TYPES = {dict: _DbDict, list: _DbList, str: _DbStr, int: _DbInt, float: _DbFloat}
+
+
+def _with_db_text(value: Any, text: str) -> Any:
+    """`value` that also remembers `text`, the database's own text for it."""
+    if value is None:  # only a JSON `null`: SQL NULL does not reach a converter
+        value = _DbJsonNull()
+    if type(value) is _dt.timedelta:
+        value = _DbTimedelta(value.days, value.seconds, value.microseconds)
+    elif type(value) in _DB_TEXT_TYPES:
+        value = _DB_TEXT_TYPES[type(value)](value)
+    if hasattr(value, "__dict__"):  # not bool: it stays as it is
+        value._db_text = text
+    return value
+
+
+@contextlib.contextmanager
+def _keeping_db_text(engine: Any, dbapi_connection: Any) -> Iterator[None]:
+    """While open, this pg8000 / PyMySQL connection reads those types through
+    _with_db_text(); its own converters are put back afterwards."""
+    converters: Any = None
+    type_codes: Sequence[int] = ()
+    if _is_pg8000(engine):
+        from pg8000 import converters as pg
+
+        converters = getattr(dbapi_connection, "pg_types", None)
+        type_codes = [pg.JSON, pg.JSONB, pg.INTERVAL] + [
+            getattr(pg, name) for name in dir(pg) if name.endswith("_ARRAY")
+        ]
+    elif getattr(engine.dialect, "driver", None) == "pymysql":
+        from pymysql.constants import FIELD_TYPE
+
+        converters = getattr(dbapi_connection, "decoders", None)
+        type_codes = [FIELD_TYPE.TIME]  # JSON already arrives as text
+    saved = {code: converters[code] for code in type_codes if code in (converters or ())}
+    try:
+        for code, convert in saved.items():
+            converters[code] = lambda text, convert=convert: _with_db_text(convert(text), text)
+        yield
+    finally:
+        for code, convert in saved.items():
+            converters[code] = convert
 
 
 def write_json_atomic(path, data, indent=2):
@@ -397,9 +487,7 @@ def _set_pg_socket_timeout(dbapi_connection: Any, seconds: Optional[float]) -> N
         if sock is not None and getattr(sock, "fileno", lambda: 0)() != -1:
             sock.settimeout(seconds)
     except (AttributeError, OSError) as error:
-        logging.getLogger("database_connect_gui").warning(
-            "PostgreSQL socket timeout not changed (%s)", type(error).__name__
-        )
+        _LOG.warning("PostgreSQL socket timeout not changed (%s)", type(error).__name__)
 
 
 def unblock_pg_socket(engine: Any, db_type: str) -> None:
@@ -536,8 +624,30 @@ def excel_value_text(value):
     return str(value)
 
 
-EXCEL_MAX_EXACT_DIGITS = 15  # Excel keeps only 15 significant digits
-EXCEL_MIN_DATE = _dt.date(1900, 1, 1)  # Excel cannot show dates before this
+_EXCEL_NA_TEXTS = frozenset(STR_NA_VALUES) - {""}  # "NULL", "NA", "N/A", "None", "nan", ...
+
+
+def read_excel_keeping_na_text(excel_bytes: bytes, sheet_name: str) -> pd.DataFrame:
+    """A sheet where only empty cells are missing: "NULL", "NA", ... stay text.
+
+    A column holding such text keeps the values pandas reads by default for its
+    other cells (1001, "00123" -> 123, TRUE next to blanks -> 1).
+    """
+
+    def read(**options) -> pd.DataFrame:
+        return pd.read_excel(io.BytesIO(excel_bytes), sheet_name=sheet_name, **options)
+
+    as_text = read(keep_default_na=False, na_values=[""])
+    na_masks = {column: as_text[column].isin(_EXCEL_NA_TEXTS) for column in as_text.columns}
+    na_masks = {column: mask for column, mask in na_masks.items() if mask.any()}
+    if not na_masks:
+        return as_text
+    typed = read()
+    for column, mask in na_masks.items():
+        typed[column] = typed[column].astype(object).mask(mask, as_text[column])
+    return typed
+
+
 EXCEL_MAX_DATA_ROWS = 1_048_575
 
 
@@ -562,6 +672,16 @@ def _ensure_excel_column_limit(df) -> None:
 
 
 EXCEL_MAX_CELL_CHARS = 32_767
+
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff\ufffe\uffff]")
+
+
+def _replace_surrogates(text: str) -> str:
+    """Half a surrogate pair, U+FFFE and U+FFFF cannot be saved in a workbook:
+    show U+FFFD instead."""
+    if text.isascii():  # instant, and the usual case on big exports
+        return text
+    return _SURROGATE_RE.sub("\ufffd", text)
 
 
 def _excel_safe_lines(text: object, illegal_chars: "re.Pattern[str]") -> list[str]:
@@ -662,7 +782,7 @@ def _long_path(path: str) -> str:
 def _warn_while_closing(gui: Any, message: str) -> None:
     """A warning no window can show any more: it goes to the run log file too
     (the windowed exe has no stderr). Touches no widget."""
-    logging.getLogger("database_connect_gui").warning("%s", message)
+    _LOG.warning("%s", message)
     gui._write_run_log(f"\n⚠️ {message}\n", refresh_label=False)
 
 
@@ -803,9 +923,7 @@ def _set_file_attributes(path: str, attributes: int) -> None:
         if not kernel32.SetFileAttributesW(path, current | attributes):
             raise ctypes.WinError(ctypes.get_last_error())
     except OSError as exc:
-        logging.getLogger("database_connect_gui").warning(
-            "Attributes not restored: %s", type(exc).__name__
-        )
+        _LOG.warning("Attributes not restored: %s", type(exc).__name__)
 
 
 def _create_export_temp_file(file_path: str, suffix: str = ".tmp.xlsx") -> Tuple[BinaryIO, str]:
@@ -982,12 +1100,28 @@ def _create_export_sheet(writer, sheet: str, row_count: int, column_count: int):
     return ws
 
 
-def _literal_cell(ws, value: str):
-    """Unstyled text cell; "=..." stays text."""
+# Excel reads "_xHHHH_" in a cell as the character U+HHHH, unless its "_" is
+# itself written as "_x005F_"
+_EXCEL_ESCAPE_RE = re.compile(r"_(?=x[0-9A-Fa-f]{4}_)")
+
+
+def _text_cell(ws, value: str):
+    """String cell that shows `value` as it is: "=..." and "#N/A" stay text,
+    "_x0041_" is not turned into "A"."""
     from openpyxl.cell import WriteOnlyCell
 
     cell = WriteOnlyCell(ws, value)
     cell.data_type = "s"
+    if "_x" in value:
+        # Not cell.value: it would cut the longer, escaped text at 32,767
+        cell._value = _EXCEL_ESCAPE_RE.sub("_x005F_", value)
+    return cell
+
+
+def _literal_cell(ws, value: str):
+    """_text_cell() of format Text, for a row style_export_cells() does not see."""
+    cell = _text_cell(ws, value)
+    cell.number_format = EXCEL_TEXT_FORMAT
     return cell
 
 
@@ -1011,34 +1145,15 @@ def _sheet_row_count(table_rows: int, sql_lines: Sequence[Optional[str]]) -> int
     return table_rows + 1 + written[-1] if written else table_rows
 
 
-def _pandas_excel_value(value):
-    """`value` as DataFrame.to_excel() would write it (time -> text, NaN -> "", ...)."""
-    if type(value) in (str, int):
-        return value
-    if pd.api.types.is_scalar(value) and pd.isna(value):
-        return ""
-    if pd.api.types.is_float(value):
-        return float(value) if _math.isfinite(value) else str(float(value))
-    if getattr(value, "tzinfo", None) is not None:
-        raise ValueError(
-            "Excel does not support datetimes with timezones. Please ensure that "
-            "datetimes are timezone unaware before writing to Excel."
-        )
-    if pd.api.types.is_integer(value):
-        return int(value)
-    if pd.api.types.is_bool(value):
-        return bool(value)
-    if isinstance(value, (decimal.Decimal, _dt.date)):  # a datetime is a date too
-        return value
-    if isinstance(value, _dt.timedelta):
-        return value.total_seconds() / 86400
-    return str(value)
+def _keep_as_text(cell) -> None:
+    """openpyxl turns "=..." into a formula and "#N/A" etc. into an error;
+    database values are always plain text."""
+    if cell.data_type in ("f", "e"):
+        cell.data_type = "s"
 
 
 def _write_export_table(ws, df, header_fill, border) -> None:
     """Header + data rows of `df`, styled, one row in memory at a time."""
-    from openpyxl.cell import WriteOnlyCell
-
     save_errors: List[_ExportSaveError] = []
 
     def write(cells: list) -> None:
@@ -1053,13 +1168,13 @@ def _write_export_table(ws, df, header_fill, border) -> None:
     def rows() -> Iterator[list]:
         """Each row is styled by style_export_cells() while this waits at
         `yield`, then written to the file."""
-        header = [WriteOnlyCell(ws, name) for name in df.columns]
+        header = [_text_cell(ws, name) for name in df.columns]
         for cell in header:
             cell.fill = header_fill
         yield header
         write(header)
         for values in zip(*(df.iloc[:, index] for index in range(df.shape[1]))):
-            cells = [WriteOnlyCell(ws, _pandas_excel_value(value)) for value in values]
+            cells = [_text_cell(ws, export_db_text(value)) for value in values]
             yield cells
             write(cells)
 
@@ -1119,8 +1234,8 @@ CSV_EXPORT_CHUNK_ROWS = 2000
 
 
 def _csv_text_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Same text as the result grid (DBeaver style), NULL → [NULL]."""
-    return df.apply(lambda col: col.map(format_db_value))
+    """The database values as text, the same as in the Excel export."""
+    return df.apply(_export_text_column)
 
 
 def _write_csv_chunks(df: pd.DataFrame, out: Any, cancel: threading.Event) -> None:
@@ -1222,58 +1337,52 @@ def _write_csv_export(
                 os.rmdir(os.path.dirname(temp_path))
 
 
-def excel_db_value(value):
-    """Value for an export cell: numbers and dates keep their real type.
+def export_db_text(value: Any) -> str:
+    """Text of one database value in an exported file (Excel and CSV).
 
-    NULL becomes [NULL]. Numbers longer than Excel can store exactly
-    (more than 15 digits, e.g. long account numbers) are written as text
-    so no digit is lost.
+    Nothing is rounded or cut: unlike the result grid, times keep their
+    microseconds and timezone, NULL is empty and NaN stays "NaN".
     """
-    if value is None or value is pd.NaT:
-        return DB_NULL_TEXT
-    if isinstance(value, bool):
-        return format_db_value(value)
-    if isinstance(value, float):
-        if value != value:
-            return DB_NULL_TEXT
-        return int(value) if value.is_integer() and abs(value) < 1e15 else value
-    if isinstance(value, (int, decimal.Decimal)):
-        number = decimal.Decimal(value)
-        if not number.is_finite():
-            return DB_NULL_TEXT
-        if len(number.as_tuple().digits) > EXCEL_MAX_EXACT_DIGITS:
-            return format_db_value(value)
-        return int(number) if number == number.to_integral_value() else float(number)
-    original = value
-    if isinstance(value, pd.Timestamp):
-        value = value.to_pydatetime()
-    if isinstance(value, _dt.datetime):
-        naive = value.replace(tzinfo=None)
-        if naive.date() < EXCEL_MIN_DATE:
-            return format_db_value(original)
-        return naive
-    if isinstance(value, _dt.date):
-        return format_db_value(original) if value < EXCEL_MIN_DATE else value
-    if isinstance(value, _dt.time):
+    if type(value) is str:
         return value
+    if value is None or value is pd.NaT or value is pd.NA:
+        return ""
+    db_text = getattr(value, "_db_text", None)  # see _with_db_text()
+    if db_text is not None:
+        return db_text
+    if isinstance(value, float) and value != value:
+        return "NaN"
+    if isinstance(value, decimal.Decimal):
+        return format(value, "f")
+    if isinstance(value, (_dt.datetime, _dt.time)):
+        if getattr(value, "nanosecond", 0):  # pd.Timestamp only
+            timespec = "nanoseconds"
+        elif value.microsecond % 1000:
+            timespec = "microseconds"
+        elif value.microsecond or isinstance(value, _dt.datetime):
+            timespec = "milliseconds"
+        else:
+            timespec = "seconds"
+        if isinstance(value, _dt.datetime):
+            return value.isoformat(sep=" ", timespec=timespec)
+        return value.isoformat(timespec=timespec)
     return format_db_value(value)
 
 
+def _export_text_column(column: pd.Series) -> pd.Series:
+    """`column` through export_db_text()."""
+    text = column.map(export_db_text)
+    if column.dtype != object:  # there NaN only means "no value"
+        text = text.mask(column.isna(), "")
+    return text
+
+
+EXCEL_TEXT_FORMAT = "@"
+
+
 def excel_number_format(value):
-    """Excel display format for a cell written from excel_db_value()."""
-    if isinstance(value, _dt.datetime):
-        return "yyyy-mm-dd hh:mm:ss.000"
-    if isinstance(value, _dt.date):
-        return "yyyy-mm-dd"
-    if isinstance(value, _dt.time):
-        return "hh:mm:ss"
-    if isinstance(value, bool):
-        return "@"
-    if isinstance(value, int):
-        return "0"
-    if isinstance(value, float):
-        return "General"
-    return "@"
+    """Every exported cell is Text: Excel must not reinterpret a database value."""
+    return EXCEL_TEXT_FORMAT
 
 
 def _cell_style_key(cell) -> Optional[bytes]:
@@ -1286,7 +1395,7 @@ def _cell_style_key(cell) -> Optional[bytes]:
 
 
 def style_export_cells(rows: Iterable, border) -> None:
-    """Number format + `border` on every exported cell; "=..." stays plain text.
+    """Number format + `border` on every exported cell; text stays plain text.
 
     openpyxl hashes the style objects on every assignment (slow on big sheets),
     so only the first cell of each (starting style, number format) is styled
@@ -1295,10 +1404,7 @@ def style_export_cells(rows: Iterable, border) -> None:
     cache: Dict[Tuple[bytes, str], Any] = {}
     for row in rows:
         for cell in row:
-            # openpyxl turns text starting with "=" into a formula;
-            # database values are always plain text
-            if cell.data_type == "f":
-                cell.data_type = "s"
+            _keep_as_text(cell)
             number_format = excel_number_format(cell.value)
             start = _cell_style_key(cell)
             key = None if start is None else (start, number_format)
@@ -1758,9 +1864,7 @@ def _discard_session_connection(conn: Any, notify: Optional[Callable[[str], None
         elif sink is not None and threading.current_thread() is threading.main_thread():
             sink(line)
         else:
-            import logging
-
-            logging.getLogger("database_connect_gui").info(line)
+            _LOG.info(line)
     except Exception:
         # Best effort: a failing notify/log sink must never raise here, or the
         # statement result that was already produced would be lost.
@@ -1829,6 +1933,20 @@ def literal_db_type(gui):
     return getter() if callable(getter) else None
 
 
+def engine_db_type(engine) -> Optional[str]:
+    """"MySQL" for a MySQL / MariaDB engine, else None (safe on a worker thread).
+    Only MySQL reads SQL text differently ("#" comments)."""
+    name = getattr(getattr(engine, "dialect", None), "name", None)
+    return "MySQL" if _is_mysql(name) else None
+
+
+def fit_sql_to_engine(sql: str, engine) -> str:
+    """Statement as `engine` can run it (safe on a worker thread). Only Oracle
+    changes it: IN lists of more than 1,000 values are split."""
+    name = getattr(getattr(engine, "dialect", None), "name", None)
+    return split_long_in_lists(sql) if name == "oracle" else sql
+
+
 def format_sql_value_list(values, db_type=None):
     return ", ".join(format_sql_value(v, db_type) for v in values)
 
@@ -1859,9 +1977,43 @@ def table_data_source_text(data: Optional[dict], mtime: Optional[float]) -> str:
     return f"📅 Table data: timestamp {timestamp or '-'} · file modified {modified}\n"
 
 
-def find_table_variables(sql):
-    """Distinct {TABLE_...} tokens in order of first appearance."""
-    return tuple(dict.fromkeys(m.group(0) for m in _TABLE_VAR_RE.finditer(sql or "")))
+def table_literals_to_keep(gui, job=None) -> set:
+    """Quoted Excel values holding a {TABLE_...} text: they are data, so the
+    variable inside is never filled. Taken from the values formatted in this
+    session, the editor's Excel parameters and the ones saved on `job`."""
+    current = getattr(gui, "_excel_parameter_values", None) or {}
+    stored = (job or {}).get("excel_parameters") or {}
+    keep = set(getattr(gui, "_excel_table_literals", ()))
+    for data in (*current.values(), *stored.values()):
+        if isinstance(data, (list, tuple)) and len(data) == 2 and _TABLE_VAR_RE.search(str(data[1])):
+            tokens = SqlInListResetMixin._split_sql_values(data[1])
+            keep.update(token for token in tokens if _TABLE_VAR_RE.search(token))
+    return keep
+
+
+def _kept_spans(sql, keep):
+    """(start, end) of every place in sql where a text of `keep` stands."""
+    spans = []
+    for text in keep:
+        at = sql.find(text)
+        while at >= 0:
+            spans.append((at, at + len(text)))
+            at = sql.find(text, at + 1)
+    return spans
+
+
+def find_table_variables(sql, keep=()):
+    """Distinct {TABLE_...} tokens in order of first appearance, without the
+    ones inside a text of `keep` (see table_literals_to_keep)."""
+    sql = sql or ""
+    spans = _kept_spans(sql, keep)
+    return tuple(
+        dict.fromkeys(
+            match.group(0)
+            for match in _TABLE_VAR_RE.finditer(sql)
+            if not any(start <= match.start() < end for start, end in spans)
+        )
+    )
 
 
 def _table_variable_index(tables):
@@ -1878,17 +2030,21 @@ def _table_variable_index(tables):
     return index
 
 
-def render_table_variables(sql, tables, db_type=None):
-    """Replace complete {TABLE_...} tokens with the column's values.
+def render_table_variables(sql, tables, db_type=None, keep=()):
+    """Replace complete {TABLE_...} tokens with the column's values. A token
+    inside a text of `keep` is data and stays as it is.
 
     Never changes the input; when any token is missing (no data / no
     values) or ambiguous, the returned sql is the original text unchanged.
     """
     index = _table_variable_index(tables)
     replaced, missing, ambiguous = [], [], []
+    spans = _kept_spans(sql or "", keep)
 
     def _replace(match):
         token = match.group(0)
+        if any(start <= match.start() < end for start, end in spans):
+            return token
         entries = index.get(token)
         if not entries:
             missing.append(token)
@@ -1903,56 +2059,15 @@ def render_table_variables(sql, tables, db_type=None):
             missing.append(token)
             return token
         replaced.append(token)
-        return format_sql_value_list(values, db_type)
+        literals = format_sql_value_list(values, db_type)
+        # A value must not end a comment it was put into
+        return fit_sql_values(match.string, match.start(), literals, db_type)
 
     rendered = _TABLE_VAR_RE.sub(_replace, sql or "")
     dedupe = lambda items: tuple(dict.fromkeys(items))  # noqa: E731
     if missing or ambiguous:
         rendered = sql or ""
     return TemplateRenderResult(rendered, dedupe(replaced), dedupe(missing), dedupe(ambiguous))
-
-
-# ======================================================================
-# Saved query templates (query_templates.json)
-# ======================================================================
-MAX_TEMPLATE_COUNT = 1000
-MAX_TEMPLATE_NAME_LENGTH = 100
-MAX_TEMPLATE_SQL_LENGTH = 1_000_000
-
-
-def validate_query_templates(data):
-    """Check the whole templates file. Returns (templates, None) or (None, error).
-
-    All-or-nothing: one bad entry rejects the file so nothing is half-loaded.
-    """
-    if not isinstance(data, dict):
-        return None, "File must contain a JSON object of templates"
-    if len(data) > MAX_TEMPLATE_COUNT:
-        return None, f"Too many templates ({len(data)} > {MAX_TEMPLATE_COUNT})"
-    for name, entry in data.items():
-        label = repr(name)[:60]
-        if not isinstance(name, str) or not name.strip():
-            return None, f"Template {label}: name must be non-empty text"
-        if len(name) > MAX_TEMPLATE_NAME_LENGTH:
-            return None, f"Template {label}: name longer than {MAX_TEMPLATE_NAME_LENGTH} characters"
-        if not isinstance(entry, dict):
-            return None, f"Template {label}: must be an object with a 'query'"
-        query = entry.get("query")
-        if not isinstance(query, str) or not query.strip():
-            return None, f"Template {label}: 'query' must be non-empty text"
-        if len(query) > MAX_TEMPLATE_SQL_LENGTH:
-            return None, f"Template {label}: SQL longer than {MAX_TEMPLATE_SQL_LENGTH:,} characters"
-        created = entry.get("created")
-        if created is not None and not isinstance(created, str):
-            return None, f"Template {label}: 'created' must be text"
-    return dict(data), None
-
-
-def query_template_label(name, query):
-    """Picker text: risk category in front, stored name unchanged."""
-    assessment = assess_sql(query)
-    category = "MULTI-STATEMENT" if assessment.statement_count > 1 else assessment.risk.value
-    return f"[{category}] {name}"
 
 
 # ======================================================================
@@ -2889,6 +3004,97 @@ class ValueCheckList:
             self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
 
+class PanelSearch:
+    """Search boxes of the Load Excel / Reset Parameter dialogs, one timer per panel."""
+
+    def __init__(self, dialog: tk.Toplevel, ctrl_keys: bool = False) -> None:
+        self.dialog = dialog
+        self.ctrl_keys = ctrl_keys  # Ctrl+A/C/V/X in the boxes, also on a Thai layout
+        self.jobs: dict = {}  # panel key -> waiting after() id
+
+    def debounce(self, key: str, fn: Callable[[], None], delay: int = 150) -> None:
+        self.cancel(key)
+
+        def _run() -> None:
+            self.jobs.pop(key, None)
+            fn()
+
+        self.jobs[key] = self.dialog.after(delay, _run)
+
+    def cancel(self, key: str) -> None:
+        job = self.jobs.pop(key, None)
+        if job:
+            self.dialog.after_cancel(job)
+
+    def cancel_all(self) -> None:
+        for key in list(self.jobs):
+            self.cancel(key)
+
+    def make_box(self, panel: tk.Widget, key: str, on_change: Callable[[], None]) -> tk.StringVar:
+        """Search row at the top of `panel`; on_change runs after typing pauses."""
+        var = tk.StringVar()
+        row = tk.Frame(panel, bg="#ffffff")
+        row.pack(side="top", fill="x", padx=6, pady=(6, 0))
+        tk.Label(row, text="🔍", bg="#ffffff", fg=UI["muted"], font=UI_FONT_SM).pack(
+            side="left", padx=(0, 4)
+        )
+        entry = ttk.Entry(row, textvariable=var)
+        entry.pack(side="left", fill="x", expand=True)
+        tk.Button(
+            row,
+            text="✕",
+            relief="flat",
+            bd=0,
+            bg="#ffffff",
+            fg="#64748B",
+            activebackground="#ffffff",
+            cursor="hand2",
+            command=lambda: (var.set(""), entry.focus_set()),
+        ).pack(side="left", padx=(4, 0))
+        entry.bind("<Escape>", lambda _e: var.set(""))
+        if self.ctrl_keys:
+            entry.bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "search", self.dialog))
+        var.trace_add("write", lambda *_a: self.debounce(key, on_change))
+        return var
+
+
+def _value_check_area(panel: tk.Widget) -> Tuple[tk.Canvas, tk.Frame, ValueCheckList]:
+    """Scrolling area for the value checkboxes, filling the rest of `panel`."""
+    area = tk.Frame(panel, bg="#ffffff")
+    area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
+    canvas = tk.Canvas(area, bg="#ffffff", highlightthickness=0)
+    scroll = ttk.Scrollbar(area, orient="vertical", command=canvas.yview)
+    inner = tk.Frame(canvas, bg="#ffffff")
+    window_item = canvas.create_window((0, 0), window=inner, anchor="nw")
+    value_list = ValueCheckList(canvas, inner, window_item, scroll)
+    scroll.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+
+    def _on_wheel(event: tk.Event) -> None:
+        canvas.yview_scroll(int(-event.delta / 120), "units")
+
+    canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
+    canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+    return canvas, inner, value_list
+
+
+def _release_on_destroy(
+    dialog: tk.Toplevel, canvas: tk.Canvas, search: PanelSearch, forget: Callable[[], None]
+) -> None:
+    """When `dialog` closes: drop the mouse wheel binding and the waiting searches,
+    then forget() the window's data: the traces of the search boxes keep the
+    window object itself alive."""
+
+    def _on_dialog_destroy(e: tk.Event) -> None:
+        if e.widget is not dialog:
+            return
+        canvas.unbind_all("<MouseWheel>")
+        search.cancel_all()
+        forget()
+
+    dialog.bind("<Destroy>", _on_dialog_destroy)
+
+
 def ui_button(parent, text, command, kind="secondary", size="md", **options):
     """Create a themed (rounded) button. Returns (outer, button): place `outer`, keep `button`."""
     btn = ui_rbutton(
@@ -3716,6 +3922,2332 @@ def install_thai_layout_clipboard_bindings(root) -> None:
     root._thai_layout_clipboard_installed = True
 
 
+# ---------------------------------------------------------- Script Groups
+def _groups_listbox(parent: tk.Widget, **kw: Any) -> tk.Listbox:
+    return tk.Listbox(
+        parent,
+        font=UI_FONT,
+        exportselection=False,
+        activestyle="none",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=UI["border"],
+        highlightcolor=UI["primary"],
+        selectbackground="#DBEAFE",
+        selectforeground=UI["text"],
+        fg=UI["text"],
+        bg=UI["card"],
+        **kw,
+    )
+
+
+def _groups_button(
+    parent: tk.Widget,
+    text: str,
+    command: Callable[[], Any],
+    kind: str = "secondary",
+    size: str = "sm",
+    **pack: Any,
+) -> Any:
+    button = ui_rbutton(parent, text, command, kind=kind, size=size)
+    button.pack(**pack)
+    return button
+
+
+class _ScriptGroupsWindow:
+    """The Script Groups window (`gui.show_script_groups_dialog`)."""
+
+    def __init__(self, gui: Any) -> None:
+        self.gui = gui
+        self.profile: Optional[str] = None  # the profile whose groups are listed
+        self.groups: list = []  # the groups listed, in list order
+
+        self.build_window()
+        self.build_header()
+        self.build_layout()
+        self.build_groups_panel()
+        self.build_scripts_panel()
+        self.build_group_and_script_buttons()
+        self.build_run_buttons()
+        self.bind_events()
+        # Registered once as objects: on_destroy() removes them only while they are still
+        # these ones (each `self.method` read makes a new object)
+        self.refresh_callback = gui._script_groups_refresh = self.refresh_from_outside
+        self.select_callback = gui._script_groups_select = self.select_target
+        self.dialog.bind("<Destroy>", self.on_destroy, add="+")
+
+        self.refresh_groups()
+
+    def build_window(self) -> None:
+        # Owned by the main window like the result popups: it stays above the
+        # main window (which comes forward when a result popup opens), while
+        # result popups of a group run can still be raised above it.
+        self.dialog = tk.Toplevel(self.gui.root)
+        self.dialog.transient(self.gui.root)
+        self.gui._script_groups_window = self.dialog
+        self.dialog.title("Script Groups")
+        self.dialog.configure(bg=UI["card"])
+        self.dialog.geometry("1060x660")
+        self.dialog.minsize(860, 500)
+        x = self.gui.root.winfo_rootx() + max((self.gui.root.winfo_width() - 1060) // 2, 0)
+        y = self.gui.root.winfo_rooty() + max((self.gui.root.winfo_height() - 660) // 3, 0)
+        self.dialog.geometry(f"+{x}+{y}")
+
+    def build_header(self) -> None:
+        # Header: title + subtitle (profile), Import / Export on the right
+        header = tk.Frame(self.dialog, bg=UI["card"])
+        header.pack(fill="x", padx=20, pady=(16, 10))
+        titles = tk.Frame(header, bg=UI["card"])
+        titles.pack(side="left")
+        tk.Label(
+            titles,
+            text="Script Groups",
+            font=("Segoe UI Semibold", 15),
+            bg=UI["card"],
+            fg=UI["text"],
+        ).pack(anchor="w")
+        self.profile_label = tk.Label(
+            titles, text="", font=UI_FONT_SM, bg=UI["card"], fg=UI["muted"]
+        )
+        self.profile_label.pack(anchor="w")
+        self.header_buttons = tk.Frame(header, bg=UI["card"])
+        self.header_buttons.pack(side="right")
+
+    def build_layout(self) -> None:
+        # Run bar across the bottom of the window
+        run_wrap = tk.Frame(self.dialog, bg=UI["surface"])
+        run_wrap.pack(side="bottom", fill="x")
+        tk.Frame(run_wrap, bg=UI["border"], height=1).pack(fill="x")
+        self.run_bar = tk.Frame(run_wrap, bg=UI["surface"])
+        self.run_bar.pack(fill="x", padx=20, pady=12)
+
+        self.body = tk.Frame(self.dialog, bg=UI["card"])
+        self.body.pack(fill="both", expand=True, padx=20, pady=(0, 14))
+        self.body.columnconfigure(0, weight=1, minsize=270)
+        self.body.columnconfigure(1, weight=3)
+        self.body.rowconfigure(0, weight=1)
+
+    def build_groups_panel(self) -> None:
+        """Left: the groups."""
+        _left_outer, left = ui_round_frame(
+            self.body, fill=UI["surface"], border=UI["border"], radius=10, pad=3
+        )
+        _left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        self.left_head = tk.Frame(left, bg=UI["surface"])
+        self.left_head.pack(fill="x", padx=12, pady=(12, 8))
+        tk.Label(
+            self.left_head,
+            text="กลุ่ม",
+            font=("Segoe UI Semibold", 11),
+            bg=UI["surface"],
+            fg=UI["text"],
+        ).pack(side="left")
+        self.group_buttons = tk.Frame(left, bg=UI["surface"])
+        self.group_buttons.pack(side="bottom", fill="x", padx=12, pady=12)
+        self.groups_box = _groups_listbox(left)
+        self.groups_box.pack(fill="both", expand=True, padx=12)
+
+    def build_scripts_panel(self) -> None:
+        """Right: scripts of the selected group."""
+        right = tk.Frame(self.body, bg=UI["card"])
+        right.grid(row=0, column=1, sticky="nsew")
+        right_head = tk.Frame(right, bg=UI["card"])
+        right_head.pack(fill="x", pady=(0, 8))
+        self.scripts_title = tk.Label(
+            right_head, text="Scripts", font=("Segoe UI Semibold", 11), bg=UI["card"], fg=UI["text"]
+        )
+        self.scripts_title.pack(side="left")
+        self.script_buttons = tk.Frame(right_head, bg=UI["card"])
+        self.script_buttons.pack(side="right")
+
+        list_row = tk.Frame(right, bg=UI["card"])
+        list_row.pack(fill="both", expand=True)
+        self.order_buttons = tk.Frame(list_row, bg=UI["card"])
+        self.order_buttons.pack(side="right", fill="y", padx=(8, 0))
+        self.scripts_box = _groups_listbox(list_row, height=9)
+        self.scripts_box.pack(side="left", fill="both", expand=True)
+
+        tk.Label(right, text="SQL preview", font=UI_FONT_LABEL, bg=UI["card"], fg=UI["muted"]).pack(
+            anchor="w", pady=(10, 4)
+        )
+        self.preview = scrolledtext.ScrolledText(
+            right,
+            height=7,
+            font=UI_FONT_MONO,
+            wrap=tk.NONE,
+            bg=UI["surface"],
+            fg=UI["text"],
+            bd=0,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=UI["border"],
+            padx=10,
+            pady=8,
+        )
+        self.preview.pack(fill="both", expand=False)
+        self.preview.config(state="disabled")
+
+    def build_group_and_script_buttons(self) -> None:
+        _groups_button(self.left_head, "＋ New Group", self.new_group, "success", side="right")
+        _groups_button(
+            self.header_buttons, "⇧  Import Groups", self.import_groups, side="left", padx=(0, 6)
+        )
+        _groups_button(self.header_buttons, "⇩  Export Groups", self.export_groups, side="left")
+        self.rename_btn = _groups_button(
+            self.group_buttons, "✎  Rename", self.rename_group, side="left", padx=(0, 6)
+        )
+        self.delete_group_btn = _groups_button(
+            self.group_buttons, "🗑  Delete", self.delete_group, "danger", side="left"
+        )
+
+        self.up_btn = _groups_button(
+            self.order_buttons, "↑", lambda: self.move_script(-1), side="top", pady=(0, 4), fill="x"
+        )
+        self.down_btn = _groups_button(
+            self.order_buttons, "↓", lambda: self.move_script(1), side="top", pady=(0, 12), fill="x"
+        )
+        self.edit_btn = _groups_button(
+            self.order_buttons, "✎ Edit", self.edit_script, side="top", pady=(0, 4), fill="x"
+        )
+        self.delete_script_btn = _groups_button(
+            self.order_buttons, "🗑 Remove", self.delete_script, "danger", side="top", fill="x"
+        )
+
+        self.add_editor_btn = _groups_button(
+            self.script_buttons, "＋ Add SQL", self.add_sql, side="left", padx=(0, 6)
+        )
+        self.add_jobs_btn = _groups_button(
+            self.script_buttons, "🕘  From Saved Jobs", self.add_from_jobs, side="left"
+        )
+
+    def build_run_buttons(self) -> None:
+        # Run Script: left of Run Group, same look; never default, no <Return>, no focus (R21-D8)
+        self.run_script_btn = _groups_button(
+            self.run_bar,
+            "▶  Run Script",
+            self.run_script,
+            "success",
+            size="md",
+            side="left",
+            padx=(0, 8),
+        )
+        self.run_script_btn.configure(takefocus=False)
+        self.run_btn = _groups_button(
+            self.run_bar,
+            "▶  Run Group",
+            self.run_group,
+            "success",
+            size="md",
+            side="left",
+            padx=(0, 8),
+        )
+        self.export_btn = _groups_button(
+            self.run_bar, "⇩  Export Group to Excel", self.export_group, size="md", side="left"
+        )
+
+        for btn in (self.run_btn, self.export_btn):
+            self.gui._register_run_lock_button(btn, self.group_run_idle_state)
+        self.gui._register_run_lock_button(self.run_script_btn, self.script_run_idle_state)
+        stop_group_btn = ui_rbutton(
+            self.run_bar, "⏹  Stop", self.gui.stop_running_queries, "danger", "md"
+        )
+        stop_group_btn.pack(side="left", padx=8)
+        self.gui._register_stop_button(stop_group_btn)
+        self.gui._result_windows_checkbox(self.run_bar, UI["surface"]).pack(side="right")
+
+    def bind_events(self) -> None:
+        self.groups_box.bind("<<ListboxSelect>>", lambda _e: self.refresh_scripts())
+        self.groups_box.bind("<Double-Button-1>", lambda _e: self.rename_group())
+        self.scripts_box.bind("<<ListboxSelect>>", self.on_script_select)
+        self.scripts_box.bind("<Double-Button-1>", self.edit_script)
+
+        self.dialog.bind("<FocusIn>", self.on_focus, add="+")
+
+    # ---- helpers -----------------------------------------------------
+    def current_group(self):
+        sel = self.groups_box.curselection()
+        if not sel or sel[0] >= len(self.groups):
+            return None
+        return self.groups[sel[0]]
+
+    def current_script_index(self):
+        sel = self.scripts_box.curselection()
+        return sel[0] if sel else None
+
+    def show_preview(self, text_value):
+        self.preview.config(state="normal")
+        self.preview.delete("1.0", tk.END)
+        self.preview.insert("1.0", text_value)
+        self.preview.config(state="disabled")
+
+    def refresh_groups(self, select_name=None):
+        profile = self.gui.profile_combo.get()
+        self.profile = profile
+        self.profile_label.config(
+            text=f"เก็บ Script เป็นชุด แยกจาก Saved Jobs · Profile: {profile or '-'}"
+        )
+        previous = self.current_group()
+        keep = select_name or (previous["name"] if previous else None)
+        self.groups = _usable_profile_groups(self.gui.script_groups, profile)
+        self.groups_box.delete(0, tk.END)
+        for g in self.groups:
+            self.groups_box.insert(tk.END, f"{g['name']}  ({len(g.get('scripts', []))})")
+        index = 0
+        for i, g in enumerate(self.groups):
+            if g["name"] == keep:
+                index = i
+        if self.groups:
+            self.groups_box.selection_set(index)
+            self.groups_box.see(index)
+        self.refresh_scripts()
+
+    def refresh_scripts(self, select_index=None, select_none: bool = False):
+        # select_none: list the scripts but select none (handoff group-only)
+        group = self.current_group()
+        self.scripts_box.delete(0, tk.END)
+        if group is None:
+            self.scripts_title.config(text="Scripts")
+            self.show_preview(
+                "No group yet — click '+ New Group' to create one." if not self.groups else ""
+            )
+            self.update_buttons()
+            return
+        scripts = group.setdefault("scripts", [])
+        self.scripts_title.config(
+            text=f"{group['name']}   ·   {len(scripts)} scripts · รันตามลำดับ"
+        )
+        for number, script in enumerate(scripts, 1):
+            self.scripts_box.insert(tk.END, f"{number}. {script.get('name', '')}")
+        if scripts and select_none:
+            self.show_preview("")
+        elif scripts:
+            index = 0 if select_index is None else max(0, min(select_index, len(scripts) - 1))
+            self.scripts_box.selection_set(index)
+            self.scripts_box.see(index)
+            self.show_preview(_query_text(scripts[index]))
+        else:
+            self.show_preview("This group has no scripts yet — add one with the buttons below.")
+        self.update_buttons()
+
+    def set_enabled(self, btn, enabled):
+        btn.config(state="normal" if enabled else "disabled")
+
+    def update_buttons(self):
+        has_group = self.current_group() is not None
+        has_scripts = has_group and bool(self.current_group().get("scripts"))
+        has_script = has_scripts and self.current_script_index() is not None
+        for btn in (self.rename_btn, self.delete_group_btn, self.add_editor_btn, self.add_jobs_btn):
+            self.set_enabled(btn, has_group)
+        for btn in (self.edit_btn, self.delete_script_btn, self.up_btn, self.down_btn):
+            self.set_enabled(btn, has_script)
+        for btn in (self.run_btn, self.export_btn):
+            self.set_enabled(btn, has_scripts and not self.gui._is_busy())
+        self.set_enabled(self.run_script_btn, has_script and not self.gui._is_busy())
+
+    def on_script_select(self, _event=None):
+        group = self.current_group()
+        index = self.current_script_index()
+        if group is not None and index is not None:
+            self.show_preview(_query_text(group["scripts"][index]))
+        self.update_buttons()
+
+    def name_taken(self, name, ignore=None):
+        return any(g is not ignore and g["name"].lower() == name.lower() for g in self.groups)
+
+    def save_or_rollback(
+        self,
+        snapshot: list,  # deep copy of self.script_groups
+        select_name: Optional[str],
+        select_index: Optional[int],
+    ) -> bool:
+        """Save; on failure put self.script_groups back (in place) and redraw from it."""
+        if self.gui.save_script_groups():
+            return True
+        self.gui.script_groups[:] = snapshot
+        self.refresh_groups(select_name=select_name)
+        if select_index is not None:
+            self.refresh_scripts(select_index=select_index)
+        return False
+
+    # ---- group actions -------------------------------------------------
+    def new_group(self):
+        if not self.gui.profile_combo.get():
+            messagebox.showwarning(
+                "Script Groups", "Please select a profile first", parent=self.dialog
+            )
+            return
+        name = self.gui._ask_group_text(self.dialog, "New Group", "Group name:")
+        if not name:
+            return
+        if self.name_taken(name):
+            messagebox.showwarning(
+                "Script Groups", f"Group '{name}' already exists", parent=self.dialog
+            )
+            return
+        previous = self.current_group()
+        prev_name = previous["name"] if previous else None
+        prev_index = self.current_script_index()
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        self.gui.script_groups.append(
+            {
+                "name": name,
+                "profile": self.gui.profile_combo.get(),
+                "created": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "scripts": [],
+            }
+        )
+        if not self.save_or_rollback(snapshot, prev_name, prev_index):
+            return
+        self.refresh_groups(select_name=name)
+
+    def rename_group(self):
+        group = self.current_group()
+        if group is None:
+            return
+        name = self.gui._ask_group_text(
+            self.dialog, "Rename Group", "New group name:", group["name"]
+        )
+        if not name or name == group["name"]:
+            return
+        if self.name_taken(name, ignore=group):
+            messagebox.showwarning(
+                "Script Groups", f"Group '{name}' already exists", parent=self.dialog
+            )
+            return
+        prev_name = group["name"]
+        prev_index = self.current_script_index()
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        group["name"] = name
+        if not self.save_or_rollback(snapshot, prev_name, prev_index):
+            return
+        self.refresh_groups(select_name=name)
+
+    def delete_group(self):
+        group = self.current_group()
+        if group is None:
+            return
+        count = len(group.get("scripts", []))
+        if not messagebox.askyesno(
+            "Delete Group",
+            f"Delete group '{group['name']}' and its {count} script(s)?\n\n"
+            "Saved Jobs are not affected. This cannot be undone.",
+            parent=self.dialog,
+        ):
+            return
+        prev_name = group["name"]
+        prev_index = self.current_script_index()
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        self.gui.script_groups.remove(group)
+        if not self.save_or_rollback(snapshot, prev_name, prev_index):
+            return
+        self.refresh_groups()
+
+    # ---- script actions ------------------------------------------------
+    def add_sql(self):
+        group = self.current_group()
+        if group is None:
+            return
+        result = self.gui._edit_group_script_dialog(self.dialog, f"Add SQL to '{group['name']}'")
+        if not result:
+            return
+        result["created"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+        prev_name = group["name"]
+        prev_index = self.current_script_index()
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        group["scripts"].append(result)
+        if not self.save_or_rollback(snapshot, prev_name, prev_index):
+            return
+        self.refresh_groups()
+        self.refresh_scripts(select_index=len(group["scripts"]) - 1)
+
+    def add_from_jobs(self):
+        group = self.current_group()
+        if group is None:
+            return
+        jobs = self.gui._current_profile_jobs()
+        if not jobs:
+            messagebox.showinfo(
+                "Script Groups", "This profile has no saved jobs", parent=self.dialog
+            )
+            return
+        chosen = self.gui._pick_jobs_dialog(self.dialog, jobs)
+        if not chosen:
+            return
+        prev_name = group["name"]
+        prev_index = self.current_script_index()
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        for job in chosen:
+            copy_ = json.loads(
+                json.dumps({k: v for k, v in job.items() if not k.startswith("_")}, default=str)
+            )
+            copy_.pop("run_index", None)
+            copy_.pop("profile", None)
+            copy_["created"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+            group["scripts"].append(copy_)
+        if not self.save_or_rollback(snapshot, prev_name, prev_index):
+            return
+        self.refresh_groups()
+        self.refresh_scripts(select_index=len(group["scripts"]) - 1)
+
+    def edit_script(self, _event=None):
+        group = self.current_group()
+        index = self.current_script_index()
+        if group is None or index is None:
+            return
+        script = group["scripts"][index]
+        result = self.gui._edit_group_script_dialog(self.dialog, "Edit Script", script)
+        if not result:
+            return
+        prev_name = group["name"]
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        script.pop("sql_template", None)
+        script.pop("excel_parameters", None)
+        script.update(result)
+        if not self.save_or_rollback(snapshot, prev_name, index):
+            return
+        self.refresh_scripts(select_index=index)
+
+    def delete_script(self):
+        group = self.current_group()
+        index = self.current_script_index()
+        if group is None or index is None:
+            return
+        script = group["scripts"][index]
+        if not messagebox.askyesno(
+            "Delete Script",
+            f"Remove '{script.get('name', '')}' from group '{group['name']}'?",
+            parent=self.dialog,
+        ):
+            return
+        prev_name = group["name"]
+        snapshot = copy.deepcopy(self.gui.script_groups)
+        del group["scripts"][index]
+        if not self.save_or_rollback(snapshot, prev_name, index):
+            return
+        self.refresh_groups()
+        self.refresh_scripts(select_index=index)
+
+    def move_script(self, step):
+        group = self.current_group()
+        index = self.current_script_index()
+        if group is None or index is None:
+            return
+        target = index + step
+        scripts = group["scripts"]
+        if 0 <= target < len(scripts):
+            prev_name = group["name"]
+            snapshot = copy.deepcopy(self.gui.script_groups)
+            scripts[index], scripts[target] = scripts[target], scripts[index]
+            if not self.save_or_rollback(snapshot, prev_name, index):
+                return
+            self.refresh_scripts(select_index=target)
+
+    def group_jobs(self, group):
+        profile = self.profile
+        return [
+            dict(script, profile=profile, query=_query_text(script))
+            for script in group.get("scripts", [])
+        ]
+
+    def run_group(self):
+        group = self.current_group()
+        if group is None or not group.get("scripts"):
+            return
+        if not self.gui.engine:
+            messagebox.showerror("Error", "Please connect to database first", parent=self.dialog)
+            return
+        # run_selected_job refuses (and logs why) while another run is in progress
+        self.gui.run_selected_job(jobs_override=self.group_jobs(group))
+
+    def run_script(self):
+        # Only the selected Script - never group_jobs()/run_group (R21-D1)
+        if self.current_group() is None or self.current_script_index() is None:
+            return
+        if not self.gui.engine:
+            # same check/parent as Run Group, so the box is not behind this window
+            messagebox.showerror("Error", "Please connect to database first", parent=self.dialog)
+            return
+        self.gui.run_group_script(self.current_group(), self.current_script_index(), self.profile)
+
+    def export_group(self):
+        group = self.current_group()
+        if group is None or not group.get("scripts"):
+            return
+        self.gui.export_jobs_to_excel(
+            jobs_override=self.group_jobs(group), file_prefix=group["name"]
+        )
+
+    # ---- backup: export / import -----------------------------------------
+    def export_groups(self):
+        self.gui.export_script_groups(self.dialog, self.groups, self.profile, self.current_group())
+
+    def import_groups(self):
+        self.gui.import_script_groups(self.dialog)
+
+    def group_run_idle_state(self):
+        group = self.current_group()
+        return "normal" if group is not None and group.get("scripts") else "disabled"
+
+    def script_run_idle_state(self):
+        has_script = self.current_group() is not None and self.current_script_index() is not None
+        return "normal" if has_script else "disabled"
+
+    # Follow the main window's profile while the window stays open
+    def on_focus(self, _event=None):
+        if self.profile != self.gui.profile_combo.get():
+            self.refresh_groups()
+
+    # Lets an import from outside this window (sidebar) refresh its list
+    def refresh_from_outside(self, name=None):
+        self.refresh_groups(select_name=name)
+
+    # Planning Progress handoff (R20-T4, R23): select only - never run, focus the list.
+    # script_index None = group-only: select the group, no script.
+    def select_target(self, group_name: str, script_index: Optional[int]) -> bool:
+        self.refresh_groups(select_name=group_name)
+        group = self.current_group()
+        if group is None or group.get("name") != group_name:
+            return False
+        if script_index is None:
+            self.refresh_scripts(select_none=True)
+            self.groups_box.focus_set()
+            return True
+        if not 0 <= script_index < len(group.get("scripts", [])):
+            return False
+        self.refresh_scripts(select_index=script_index)
+        self.scripts_box.focus_set()
+        return True
+
+    def on_destroy(self, event):
+        # <Destroy> of every child widget also reaches the Toplevel binding
+        if event.widget is self.dialog and self.gui._script_groups_select is self.select_callback:
+            self.gui._script_groups_select = None
+        if event.widget is self.dialog and self.gui._script_groups_refresh is self.refresh_callback:
+            self.gui._script_groups_refresh = None
+
+
+# ---------------------------------------------------------------- Tables
+_TABLES_DATABASE_LIST_SQL = {
+    "PostgreSQL": "SELECT datname FROM pg_database WHERE datistemplate = false AND datname NOT IN ('postgres', 'template0', 'template1')",
+    "MySQL": "SHOW DATABASES",
+    # ALL databases, not filtered
+    "Microsoft SQL Server": """
+        SELECT name
+        FROM sys.databases
+        WHERE state_desc = 'ONLINE'
+        ORDER BY name
+    """,
+    "Oracle": "SELECT username FROM all_users WHERE username NOT IN ('SYS', 'SYSTEM', 'DBSNMP', 'SYSMAN', 'OUTLN', 'MDSYS', 'ORDSYS', 'EXFSYS', 'DMSYS', 'WMSYS', 'CTXSYS', 'ANONYMOUS', 'XDB', 'XS$NULL', 'OJVMSYS', 'LBACSYS', 'APEX_PUBLIC_USER', 'FLOWS_FILES', 'APEX_040000', 'APEX_040200', 'SPATIAL_CSW_ADMIN_USR', 'SPATIAL_WFS_ADMIN_USR', 'PUBLIC') ORDER BY username",
+}
+_MYSQL_SYSTEM_DATABASES = ["mysql", "information_schema", "performance_schema", "sys"]
+# Schemas left out when every database is listed (compared in lower case)
+_TABLES_SKIP_SCHEMAS = {
+    "Microsoft SQL Server": ["information_schema", "sys", "guest"],
+    "PostgreSQL": ["information_schema", "pg_catalog", "pg_toast", "pg_toast_temp_1"],
+    "MySQL": ["information_schema", "mysql", "performance_schema", "sys"],
+}
+# Schemas left out when only the connected database is listed (exact case)
+_TABLES_SKIP_SCHEMAS_ONE_DATABASE = [
+    "information_schema",
+    "pg_catalog",
+    "pg_toast",
+    "pg_toast_temp_1",
+    "SYSTEM",
+    "SYS",
+    "MDSYS",
+    "CTXSYS",
+    "XDB",
+    "ORDSYS",
+    "EXFSYS",
+    "WMSYS",
+    "DBSNMP",
+]
+
+
+class _TablesReader:
+    """Reads the schemas and tables of one Tables run into `table_list`.
+
+    Runs on the worker thread: no widget, no tk variable and not `gui.engine`.
+    Every method returns early once `stop_event` is set.
+    """
+
+    def __init__(
+        self,
+        gui: Any,
+        engine: Any,
+        db_type: str,
+        database: str,
+        credentials: Tuple[str, str, str, str],  # user, password, host, port
+        stop_event: threading.Event,
+        table_list: List[Dict[str, str]],
+    ) -> None:
+        self.gui = gui
+        self.engine = engine
+        self.db_type = db_type
+        self.database = database  # "" = list every database
+        self.credentials = credentials
+        self.stop_event = stop_event
+        self.table_list = table_list
+
+    def log_progress(self, line: str) -> None:
+        """One progress line -> Execution Logs via the Tk main loop."""
+        self.gui._log_on_main_thread(line)
+
+    def log_error(self, prefix: str, exc: BaseException) -> None:
+        """Execution Logs + run log get the prefix with the error type and
+        code only; the full message and traceback go to logging only
+        (all with the password masked)."""
+        pw = self.credentials[1]
+        try:
+            summary = _error_log_summary(exc, pw)
+        except Exception:
+            summary = f"{type(exc).__name__} code=-"
+        self.gui._log_on_main_thread(f"{prefix}: {summary}")
+        _LOG.warning(
+            "Tables: %s: %s\n%s",
+            prefix.strip(),
+            redact_secrets(str(exc), pw),
+            redact_secrets(traceback.format_exc(), pw),
+        )
+
+    def add_tables(self, database: str, schema: str, tables: Iterable) -> None:
+        for table in tables:
+            self.table_list.append({"Database": database, "Schema": schema, "Table": table})
+
+    def read(self) -> None:
+        if self.stop_event.is_set():
+            return  # stopped before the first query
+        if self.database:
+            self.read_connected_database()
+        else:
+            self.read_all_databases()
+
+    # -- every database ----------------------------------------------------
+    def read_all_databases(self) -> None:
+        for database in self.database_names():
+            if self.stop_event.is_set():
+                break
+            try:
+                self.log_progress(f"\n{'─'*150}")
+                self.log_progress(f"📁 Processing database: {database}")
+                if self.db_type == "Oracle":
+                    self.read_oracle_user(database)
+                else:
+                    self.read_database(database)
+            except Exception as e:
+                if self.stop_event.is_set():
+                    break
+                self.log_error(f"   ❌ ERROR accessing database {database}", e)
+
+    def database_names(self) -> list:
+        """Databases (Oracle: users) to read; empty when they cannot be listed."""
+        query = _TABLES_DATABASE_LIST_SQL.get(self.db_type)
+        names: list = []
+        try:
+            with self.engine.connect() as conn:
+                if query is not None:
+                    names = [row[0] for row in conn.execute(text(query))]
+                if self.db_type == "MySQL":
+                    names = [name for name in names if name not in _MYSQL_SYSTEM_DATABASES]
+                elif self.db_type == "Microsoft SQL Server":
+                    self.log_progress(f"\n{SEPARATOR_LINE}")
+                    self.log_progress(f"SQL Server - Found {len(names)} databases:")
+                    for name in names:
+                        self.log_progress(f"  - {name}")
+                    self.log_progress(f"{SEPARATOR_LINE}\n")
+        except Exception as e:
+            if not self.stop_event.is_set():
+                self.log_error(f"\n❌ ERROR getting database list for {self.db_type}", e)
+            return []
+        return names
+
+    def read_oracle_user(self, user: str) -> None:
+        """Oracle: the current connection reads the schema of each user."""
+        inspector = inspect(self.engine)
+        if self.stop_event.is_set():
+            return
+        try:
+            self.add_tables(user, user, inspector.get_table_names(schema=user))
+        except Exception as e:
+            if self.stop_event.is_set():
+                return
+            log_suppressed(f"Cannot list tables of schema {user}", e)
+
+    def read_database(self, database: str) -> None:
+        """Open an engine for this database only and read its schemas."""
+        db_type = self.db_type
+        url = self.gui.get_connection_string(db_type, *self.credentials, database)
+        self.log_progress(f"   🔌 Connecting to {database}...")
+        temp_engine = create_engine(url, connect_args=self.gui.get_connect_args(db_type))
+        unblock_pg_socket(temp_engine, db_type)
+        try:
+            if _is_pg8000(temp_engine):  # Stop can cancel its queries
+                self.gui._track_engine_connections(temp_engine)
+            schema_count = self.read_schemas(temp_engine, database)
+        finally:
+            temp_engine.dispose()
+
+        if self.stop_event.is_set():
+            return
+        total_tables = len([t for t in self.table_list if t["Database"] == database])
+        self.log_progress(
+            f"   📊 Completed {database}: {schema_count} schemas, {total_tables} tables total"
+        )
+
+    def read_schemas(self, temp_engine: Any, database: str) -> int:
+        """Tables of every user schema; returns the number of schemas that have one."""
+        schema_count = 0
+        if self.stop_event.is_set():
+            return schema_count
+        inspector = inspect(temp_engine)
+        if self.stop_event.is_set():
+            return schema_count
+        schemas = inspector.get_schema_names()
+        self.log_progress(f"   ✅ Connected! Found {len(schemas)} schemas: {schemas}")
+
+        skip_schemas = _TABLES_SKIP_SCHEMAS.get(self.db_type, _TABLES_SKIP_SCHEMAS["MySQL"])
+        for schema in schemas:
+            if self.stop_event.is_set():
+                break
+            if schema.lower() in skip_schemas:
+                self.log_progress(f"      ⏭️  Skipping system schema: {schema}")
+                continue
+            try:
+                tables = self.schema_tables(temp_engine, inspector, schema)
+                if len(tables) > 0:
+                    self.log_progress(f"      ✅ Schema '{schema}': {len(tables)} tables")
+                    schema_count += 1
+                    self.add_tables(database, schema, tables)
+                else:
+                    self.log_progress(f"      ⚠️  Schema '{schema}': 0 tables (skipping)")
+            except Exception as schema_err:
+                if self.stop_event.is_set():
+                    break
+                # Skip this schema and continue with others
+                self.log_error(f"      ❌ Error reading schema '{schema}'", schema_err)
+        return schema_count
+
+    def schema_tables(self, temp_engine: Any, inspector: Any, schema: str) -> list:
+        if self.db_type != "Microsoft SQL Server":
+            return inspector.get_table_names(schema=schema)
+        # Use raw SQL for SQL Server to avoid HY104 error
+        query = text("""
+            SELECT TABLE_NAME
+            FROM INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_SCHEMA = :schema
+            AND TABLE_TYPE = 'BASE TABLE'
+            ORDER BY TABLE_NAME
+        """)
+        with temp_engine.connect() as temp_conn:
+            return [row[0] for row in temp_conn.execute(query, {"schema": schema})]
+
+    # -- the connected database only ---------------------------------------
+    def read_connected_database(self) -> None:
+        inspector = inspect(self.engine)
+        schemas = [] if self.stop_event.is_set() else inspector.get_schema_names()
+        for schema in schemas:
+            if self.stop_event.is_set():
+                break
+            # SQL Server / MySQL / Oracle report their `sys` schema in lower
+            # case (list-all mode skips it too); on PostgreSQL it is a user's
+            if schema in _TABLES_SKIP_SCHEMAS_ONE_DATABASE or (
+                schema == "sys" and self.db_type != "PostgreSQL"
+            ):
+                continue
+            try:
+                self.add_tables(self.database, schema, inspector.get_table_names(schema=schema))
+            except Exception as e:
+                if self.stop_event.is_set():
+                    break
+                log_suppressed(f"Cannot list tables of schema {schema}", e)
+
+
+# ---------------------------------------------------------- Export Excel
+def _export_file_name(prefix: Optional[str]) -> str:
+    """Name offered in the Save dialog: <prefix, default jobs_export>_<now>.xlsx"""
+    name = "jobs_export"
+    if prefix:
+        name = re.sub(r'[\\/:*?"<>|]', "_", str(prefix)).strip() or "group"
+    return f"{name}_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+
+
+@dataclass
+class _ExportJob:
+    """The job being exported; `query` is what runs and is written to its sheet."""
+
+    number: int  # 1-based
+    job: Dict[str, Any]
+    name: Any
+    query: str
+    sheet: str = ""
+
+
+class _ExcelExportRun:
+    """One Export Excel run: every job becomes a sheet of one workbook.
+
+    Created and `report()`ed on the main thread. `work()` runs on the worker
+    thread: it reads no widget or tk variable, it only posts log lines.
+    """
+
+    ILLEGAL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+    def __init__(self, gui: Any, jobs: list, file_path: str, engine: Any, password: Any) -> None:
+        self.gui = gui
+        self.jobs = jobs
+        self.file_path = file_path
+        self.engine = engine  # taken once on the main thread
+        self.password = password  # only masks errors
+        self.closing = threading.Event()  # set by on_closing: give up, leave no temp file
+
+        self.ok = self.failed = self.skipped = self.warnings = 0
+        self.altered_cells = 0  # characters removed / replaced: Excel cannot hold them
+        self.fatal_error: Optional[str] = None
+        self.not_exported = False  # stopped before any job exported its data
+        self.elapsed = 0.0
+        self.used_names: set = set()
+        self.temp_handle: Optional[BinaryIO] = None
+        self.temp_path: Optional[str] = None
+        self.keep_temp = False
+
+    def read_main_thread_state(self) -> None:
+        """Table data for {TABLE_...} variables and the Stop event of this run."""
+        gui, jobs = self.gui, self.jobs
+        self.keep = [table_literals_to_keep(gui, j) for j in jobs]
+        self.tables = (
+            gui._current_table_data_tables()
+            if any(find_table_variables(j.get("query", ""), k) for j, k in zip(jobs, self.keep))
+            else None
+        )
+        self.db_type = literal_db_type(gui)  # main thread: worker must not read widgets
+        if self.tables is not None:
+            gui.results_text.insert(
+                tk.END,
+                table_data_source_text(gui.loaded_table_data, gui.last_table_data_mtime),
+            )
+        self.stop_event = getattr(gui, "_stop_event", None)
+
+    # -- main thread: the log at the start and the end -----------------------
+    def show_started(self) -> None:
+        # ---- เขียน log เริ่มต้นลง Results ----
+        results = self.gui.results_text
+        results.delete("1.0", tk.END)
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n")
+        results.insert(tk.END, "📤 Export Excel Started\n")
+        results.insert(tk.END, f"📁 File: {self.file_path}\n")
+        results.insert(tk.END, f"📊 Total Jobs: {len(self.jobs)}\n")
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
+        results.see(tk.END)
+
+    def report(self) -> None:
+        if self.closing.is_set():
+            return  # queued just before the close: no popup from a hidden window
+        self.gui.export_excel_btn.config(state="normal", text="⇩  Export")
+        self.gui.results_text.insert(tk.END, f"\n{SEPARATOR_LINE}\n")
+        if self.fatal_error:
+            self.report_failed()
+        elif self.not_exported:
+            self.report_stopped()
+        else:
+            self.report_completed()
+
+    def report_failed(self) -> None:
+        results = self.gui.results_text
+        results.insert(tk.END, "❌ EXPORT EXCEL FAILED\n")
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n")
+        results.insert(tk.END, f"Error: {self.fatal_error}\n\n")
+        results.see(tk.END)
+        messagebox.showerror("Export Error", f"Export Excel ไม่สำเร็จ:\n\n{self.fatal_error}")
+
+    def report_stopped(self) -> None:
+        results, file_path = self.gui.results_text, self.file_path
+        kept = os.path.exists(file_path)
+        results.insert(tk.END, f"⏹ Export Excel Stopped ({self.elapsed:.2f}s)\n")
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n")
+        results.insert(tk.END, f"❌ Failed: {self.failed}\n")
+        results.insert(tk.END, f"⏭️ Skipped (not SELECT): {self.skipped}\n")
+        results.insert(
+            tk.END,
+            "📁 Not exported — "
+            + ("existing file was not changed" if kept else "no file was created")
+            + f": {file_path}\n",
+        )
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
+        results.see(tk.END)
+        messagebox.showinfo(
+            "Export Stopped",
+            "⏹ หยุดแล้ว ไม่ได้ export ข้อมูล\n\n"
+            + ("ไฟล์เดิมไม่ถูกเปลี่ยน" if kept else "ไม่ได้สร้างไฟล์")
+            + f"\n📁 {file_path}\n\nFailed: {self.failed} | Skipped: {self.skipped}",
+        )
+
+    def report_completed(self) -> None:
+        results = self.gui.results_text
+        results.insert(tk.END, f"🏁 Export Excel Completed ({self.elapsed:.2f}s)\n")
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n")
+        results.insert(tk.END, f"✅ Success: {self.ok}\n")
+        results.insert(tk.END, f"⚠️ Warning: {self.warnings}\n")
+        results.insert(tk.END, f"❌ Failed: {self.failed}\n")
+        results.insert(tk.END, f"⏭️ Skipped (not SELECT): {self.skipped}\n")
+        results.insert(tk.END, f"📁 Saved to: {self.file_path}\n")
+        results.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
+        results.see(tk.END)
+        messagebox.showinfo(
+            "Export Success",
+            "✅ Export Excel เรียบร้อย\n\n"
+            f"📁 {self.file_path}\n\n"
+            f"Success: {self.ok} | Warning: {self.warnings} | "
+            f"Failed: {self.failed} | Skipped: {self.skipped}",
+        )
+
+    # -- worker thread: the file ---------------------------------------------
+    def log(self, msg: str) -> None:
+        # เขียน log ลง Results จาก background thread อย่างปลอดภัย
+        def _write(m=msg):
+            self.gui.results_text.insert(tk.END, m)
+            self.gui.results_text.see(tk.END)
+
+        if not self.closing.is_set():  # the window no longer takes calls
+            self.gui.root.after(0, _write)
+
+    def work(self) -> None:
+        start_all = time.time()
+        try:
+            self.write_temp_file()
+            if self.closing.is_set():
+                raise _ExportCancelled  # closing: the chosen file stays as it was
+            self.replace_target()
+        except _ExportCancelled:
+            return  # nothing to report: the window is closing
+        except Exception as e:
+            error = e.__cause__ if isinstance(e, _ExportSaveError) else e
+            self.fatal_error = (
+                f"{type(error).__name__}: {redact_secrets(str(error), self.password)}"
+            )
+        finally:
+            self.discard_temp()
+
+        self.elapsed = time.time() - start_all
+        if self.closing.is_set():
+            return
+        self.gui.root.after(0, self.report)
+
+    def write_temp_file(self) -> None:
+        _ensure_export_target_writable(self.file_path)
+        self.temp_handle, self.temp_path = _create_export_temp_file(self.file_path)
+        temp_warning = _temp_permission_warning(self.file_path, self.temp_path)
+        if temp_warning:
+            self.log(f"{temp_warning}\n")
+        with _excel_writer_saved_on_success(self.temp_handle, self.closing) as writer:
+            for number, job in enumerate(self.jobs, 1):
+                _raise_if_export_cancelled(writer.book)
+                if self.stop_event.is_set():
+                    self.log(f"⏹ Stopped — {len(self.jobs) - number + 1} job(s) not exported\n")
+                    break
+                self.export_job(writer, number, job)
+
+            # Decided once here: a Stop pressed later must not change it
+            self.not_exported = self.stop_event.is_set() and self.ok + self.warnings == 0
+            writer.book._export_discard = self.not_exported  # nothing to save
+
+        self.temp_handle.close()  # flush fully before replace (Windows: close before rename)
+        if self.altered_cells and not self.not_exported:
+            self.log(
+                f"⚠️ Warning: {self.altered_cells:,} cell(s) had characters that Excel "
+                "cannot store (control characters, U+FFFE, U+FFFF or half surrogate "
+                "pairs); they were removed or replaced, so these cells differ from "
+                "the database.\n"
+            )
+
+    def replace_target(self) -> None:
+        """Put the finished temp file in place; keep it when that is not possible."""
+        if self.not_exported:
+            return  # discard_temp() deletes the temp file
+        file_path, temp_path = self.file_path, self.temp_path
+        try:
+            warning = _replace_export_with_retry(temp_path, file_path)
+            if warning:
+                self.log(f"{warning}\n")
+        except OSError as replace_err:
+            self.keep_temp = True
+            if self.closing.is_set():  # no window left to show the message in
+                _warn_while_closing(
+                    self.gui,
+                    "Export Excel: could not replace the file while closing; "
+                    f"the completed export was kept at: {_display_path(temp_path)}",
+                )
+            self.fatal_error = (
+                f"{type(replace_err).__name__}: Could not replace {file_path} "
+                f"({replace_err.strerror or replace_err}). The file may be open in "
+                "Excel or another program.\n"
+                f"The completed export was kept at: {_display_path(temp_path)}\n"
+                "Close the file, then rename the kept file to replace it."
+            )
+        else:
+            self.temp_path = None  # nothing left to delete
+
+    def discard_temp(self) -> None:
+        if self.temp_handle is not None and not self.temp_handle.closed:
+            try:
+                self.temp_handle.close()
+            except OSError:
+                pass
+        if self.temp_path is not None and not self.keep_temp:
+            remove_error = _discard_export_temp(self.temp_path)
+            if remove_error:
+                self.log(
+                    "⚠️ Could not delete temporary file: "
+                    f"{_display_path(self.temp_path)} ({remove_error})\n"
+                )
+
+    # -- worker thread: one job ----------------------------------------------
+    def export_job(self, writer: Any, number: int, job: Dict[str, Any]) -> None:
+        item = _ExportJob(number, job, job.get("name", f"Job {number}"), job["query"])
+        self.log(f"DEBUG Job Name : {item.name}\n")
+        started = time.time()
+        item.sheet = self.sheet_name(item)
+        self.log(f"{'─'*150}\n")
+        self.log(f"▶️ Job #{number}: {item.name}\n")
+        self.log(f"   Sheet: {item.sheet}\n")
+        try:
+            preloaded_df = job.get("_export_dataframe")
+            if preloaded_df is None:
+                self.render_query(item)
+                if not self.may_run(item.query):
+                    self.write_skipped(writer, item)
+                    return
+            df = self.job_dataframe(item, preloaded_df)
+            if df.empty:
+                self.write_empty(writer, item, df)
+            else:
+                self.write_result(writer, item, df, started)
+        except StoppedBeforeSend:
+            # the check at the top of the loop reports the jobs after this one
+            self.log(f"⏹ Stopped — {item.name}: {STOPPED_BEFORE_SEND_TEXT}\n")
+        except _ExportSaveError:
+            raise
+        except Exception as job_err:
+            self.write_failed(writer, item, job_err)
+
+    def sheet_name(self, item: _ExportJob) -> str:
+        # ---- ตั้งชื่อ Sheet จากชื่อ Job (<=31 ตัว, ห้ามมี [ ] : * ? / \ , ห้ามซ้ำ) ----
+        base = re.sub(r"[\[\]\:\*\?\/\\]", "_", self.strip_illegal(str(item.name)))
+        base = (base.strip().strip("'") or f"Job{item.number}")[:31]
+        sheet = base
+        n = 2
+        while sheet.lower() in self.used_names:
+            suffix = f"_{n}"
+            sheet = base[: 31 - len(suffix)] + suffix
+            n += 1
+        self.used_names.add(sheet.lower())
+        return sheet
+
+    def render_query(self, item: _ExportJob) -> None:
+        """Put the table data into the {TABLE_...} variables of the job's SQL."""
+        keep = self.keep[item.number - 1]
+        if not find_table_variables(item.query, keep):
+            return
+        rendered = render_table_variables(item.query, self.tables, self.db_type, keep=keep)
+        if not rendered.ok:
+            raise ValueError(
+                "Table variable has no data / is ambiguous: "
+                + ", ".join(rendered.missing_tokens + rendered.ambiguous_tokens)
+            )
+        item.query = rendered.sql
+
+    def may_run(self, query: str) -> bool:
+        """Only one SELECT statement is ever run by an export."""
+        if not self.gui.is_select_query(query, self.db_type):
+            return False
+        return ALLOW_MULTI_STATEMENT_SQL or assess_sql(query, self.db_type).statement_count <= 1
+
+    def job_dataframe(self, item: _ExportJob, preloaded_df: Any) -> Any:
+        """A copy of the last run's result, or the result of running the query now."""
+        query_start = time.time()
+        df = (
+            preloaded_df.copy()
+            if preloaded_df is not None
+            else self.gui.read_sql_dataframe(item.query, engine=self.engine)
+        )
+        query_elapsed = time.time() - query_start
+        _ensure_excel_row_limit(len(df))
+        self.log(f"Query Time : {query_elapsed:.2f}s\n")
+        return df
+
+    # -- worker thread: the sheet of a job -------------------------------------
+    def write_skipped(self, writer: Any, item: _ExportJob) -> None:
+        self.skipped += 1
+        self.log("   Status: ⏭️ Skipped (ไม่ใช่ SELECT - ไม่รันซ้ำเพื่อความปลอดภัย)\n\n")
+        row = {
+            "Status": "Skipped",
+            "Message": "Not a SELECT query - not executed during export",
+            "Query": item.query,
+        }
+        _write_text_sheet(writer, item.sheet, self.blank_oversized_cells(item.name, row))
+
+    def write_failed(self, writer: Any, item: _ExportJob, job_err: Exception) -> None:
+        """Called while `job_err` is handled: the log gets its traceback."""
+        self.failed += 1
+        # Masked once; the log and the Excel cell use the same text
+        error_text = redact_secrets(str(job_err), self.password)
+        self.log("\n=================================\n")
+        self.log(f"Job Failed : {item.name}\n")
+        self.log(f"Sheet : {item.sheet}\n")
+        self.log(f"Error Type : {type(job_err).__name__}\n")
+        self.log(f"Error : {error_text}\n")
+        self.log(redact_secrets(traceback.format_exc(), self.password))
+        self.log("\n=================================\n")
+
+        # ยังสร้าง Sheet ของ Job นี้ไว้ เพื่อให้ 1 Job = 1 Sheet ครบ
+        row = self.blank_oversized_cells(
+            item.name, {"Status": "Failed", "Error": error_text, "Query": item.query}
+        )
+        _discard_export_sheet(writer, item.sheet)  # rows written before the error
+        _write_text_sheet(writer, item.sheet, row)
+
+    def write_empty(self, writer: Any, item: _ExportJob, df: Any) -> None:
+        """No rows: the column names and the SQL."""
+        self.log("   ⚠️ No Data Found\n")
+        _ensure_excel_column_limit(df)
+        sql_lines = self.sql_lines_that_fit(item.query)
+        ws = _create_export_sheet(writer, item.sheet, _sheet_row_count(1, sql_lines), df.shape[1])
+        header = [_literal_cell(ws, self.strip_illegal(str(name))) for name in df.columns]
+        _append_export_row(ws, header)
+        _write_sql_rows(ws, sql_lines)
+        _finish_export_sheet(ws)
+        self.altered_cells += sum(str(name) != self.strip_illegal(str(name)) for name in df.columns)
+
+        if self.warn_blank_sql_lines(item.name, sql_lines):
+            self.warnings += 1
+        else:
+            self.ok += 1
+
+    def write_result(self, writer: Any, item: _ExportJob, df: Any, started: float) -> None:
+        """Header, data and the SQL below it. Changes `df` (it is this run's own)."""
+        from openpyxl.styles import Border, PatternFill, Side
+
+        altered_cells = self.clean_dataframe(df)
+        job_warning = self.blank_oversized_columns(item.name, df)
+
+        self.log(f"Writing Sheet: {item.sheet}\n")
+        self.log(f"Rows: {len(df)}\n")
+        self.log(f"Columns: {len(df.columns)}\n")
+        _ensure_excel_column_limit(df)
+
+        sql_lines = self.sql_lines_that_fit(item.query)
+        # header + data + blank row + SQL
+        sql_fits = len(df) + 2 + len(sql_lines) <= EXCEL_MAX_DATA_ROWS + 1
+        sql_rows = sql_lines if sql_fits else []
+        ws = _create_export_sheet(
+            writer, item.sheet, _sheet_row_count(len(df) + 1, sql_rows), df.shape[1]
+        )
+
+        # Freeze and column widths go to the file before the first row
+        ws.freeze_panes = "A2"
+        self.set_column_widths(ws, df)
+
+        # ใส่ Border เฉพาะ Header + Data เท่านั้น
+        thin = Side(border_style="thin", color="000000")
+        _write_export_table(
+            ws,
+            df,
+            PatternFill(fill_type="solid", fgColor="BC9BFF"),
+            Border(left=thin, right=thin, top=thin, bottom=thin),
+        )
+        self.log(f"📄 Sheet Exported: {item.sheet}\n\n")
+
+        # Append Original SQL Query
+        _write_sql_rows(ws, sql_rows)
+        _finish_export_sheet(ws)
+        self.altered_cells += altered_cells  # only of a sheet that was written
+        if sql_lines and not sql_fits:
+            self.log(
+                "⚠️ SQL annotation not added because the worksheet is full "
+                "(Excel limit: 1,048,576 rows).\n"
+            )
+        elif self.warn_blank_sql_lines(item.name, sql_lines):
+            job_warning = True
+
+        if job_warning:
+            self.warnings += 1
+            self.log(f"   Status: ⚠️ Warning ({time.time() - started:.2f}s)\n")
+        else:
+            self.ok += 1
+            self.log(f"   Status: ✅ Success ({time.time() - started:.2f}s)\n")
+        self.log(f"   Rows: {len(df):,} | Columns: {df.shape[1]}\n\n")
+
+    @staticmethod
+    def set_column_widths(ws: Any, df: Any) -> None:
+        from openpyxl.utils import get_column_letter
+
+        # ใช้แค่ 1000 แถวแรกในการคำนวณความกว้าง
+        sample_df = df.head(1000)
+        for col_idx, col_name in enumerate(df.columns, 1):
+            max_len = len(str(col_name)) + 2
+            try:
+                longest_value = sample_df[col_name].astype(str).map(len).max()
+                if pd.isna(longest_value):
+                    longest_value = 0
+                max_len = max(max_len, longest_value + 2)
+            except Exception:
+                pass  # cosmetic: keep the header-based column width
+            ws.column_dimensions[get_column_letter(col_idx)].width = min(max_len, 80)
+
+    # -- worker thread: values Excel can hold ----------------------------------
+    def strip_illegal(self, value: Any) -> Any:
+        """Drop control characters openpyxl refuses (same set as data values)
+        and replace half surrogate pairs."""
+        if not isinstance(value, str):
+            return value
+        return _replace_surrogates(self.ILLEGAL_CHARS.sub("", value))
+
+    def clean_dataframe(self, df: Any) -> int:
+        """Values and column names as they go into the file (in place); returns
+        how many cells (headers too) lost or had a character replaced."""
+        from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+        original_columns = list(df.columns)
+        altered = 0
+        # BH-2: duplicate names -> unique positions
+        df.columns = range(len(original_columns))
+        for col in df.columns:
+            try:
+                # Keeps leading/trailing spaces (e.g. CHAR columns)
+                text = _export_text_column(df[col])
+                df[col] = text.map(self.strip_illegal)
+                altered += int((df[col] != text).sum())
+            except Exception as clean_error:
+                # column is exported as it is (not cleaned)
+                log_suppressed("Export cell cleanup skipped", clean_error)
+
+        df.columns = original_columns
+
+        # Clean column names
+        names = [str(col) for col in df.columns]
+        df.columns = [_replace_surrogates(ILLEGAL_CHARACTERS_RE.sub("", name)) for name in names]
+        return altered + sum(old != new for old, new in zip(names, df.columns))
+
+    def blank_oversized_columns(self, job_name: Any, df: Any) -> bool:
+        """Blank the values too long for a cell (in place); True when there is one."""
+        found = False
+        for column_index, column_name in enumerate(df.columns):
+            column_values = df.iloc[:, column_index]
+            oversized = column_values.map(_excel_text_too_long)
+            if oversized.any():
+                df.iloc[:, column_index] = column_values.mask(oversized, "")
+                found = True
+                self.log(
+                    f"⚠️ Warning: Job '{job_name}', column "
+                    f"'{column_name}' contains string values over "
+                    "Excel's 32,767-character limit; oversized cells "
+                    "were left blank.\n"
+                )
+        return found
+
+    def blank_oversized_cells(self, job_name: Any, values: dict) -> dict:
+        """Copy of a Skipped / Failed row with oversized values set to "" (one log per column)."""
+        checked = {}
+        for column_name, value in values.items():
+            value = self.strip_illegal(value)
+            if _excel_text_too_long(value):
+                self.log(
+                    f"⚠️ Warning: Job '{job_name}', column '{column_name}' is over "
+                    "Excel's 32,767-character limit; the cell was left blank.\n"
+                )
+                value = ""
+            checked[column_name] = value
+        return checked
+
+    def sql_lines_that_fit(self, sql_text: str) -> List[Optional[str]]:
+        """SQL lines for the sheet; None for a line that cannot fit in a cell."""
+        return [
+            None if _excel_text_too_long(line) else _replace_surrogates(line)
+            for line in _excel_safe_lines(sql_text, self.ILLEGAL_CHARS)
+        ]
+
+    def warn_blank_sql_lines(self, job_name: Any, sql_lines: List[Optional[str]]) -> bool:
+        """Log the SQL lines left out; True when there is one."""
+        for line_no, line in enumerate(sql_lines, 1):
+            if line is None:
+                self.log(
+                    f"⚠️ Warning: Job '{job_name}', SQL line {line_no} is over "
+                    "Excel's 32,767-character limit; the cell was left blank.\n"
+                )
+        return None in sql_lines
+
+
+# ------------------------------------------ Reset Parameter / Load Excel
+def _value_dialog_window(root: Any, title: str) -> tk.Toplevel:
+    dialog = tk.Toplevel(root)
+    dialog.title(title)
+    dialog.transient(root)
+    dialog.grab_set()
+    dialog.geometry("1150x700")
+    dialog.minsize(900, 580)
+    dialog.configure(bg=UI["card"])
+    return dialog
+
+
+def _value_dialog_footer(dialog: tk.Toplevel) -> tk.Frame:
+    """The bar at the bottom that takes the buttons."""
+    footer = tk.Frame(dialog, bg=UI["surface"])
+    footer.pack(side="bottom", fill="x")
+    tk.Frame(footer, bg=UI["border"], height=1).pack(side="top", fill="x")
+    bar = tk.Frame(footer, bg=UI["surface"])
+    bar.pack(fill="x", padx=20, pady=12)
+    return bar
+
+
+def _column_listbox(panel: tk.Widget) -> tk.Listbox:
+    """Panel 1: the columns, one can be picked."""
+    scroll = ttk.Scrollbar(panel, orient="vertical")
+    listbox = tk.Listbox(
+        panel,
+        font=UI_FONT,
+        selectbackground="#DBEAFE",
+        selectforeground=UI["text"],
+        selectmode=tk.SINGLE,
+        exportselection=False,
+        bd=0,
+        highlightthickness=0,
+        yscrollcommand=scroll.set,
+    )
+    scroll.config(command=listbox.yview)
+    scroll.pack(side="right", fill="y")
+    listbox.pack(side="left", fill="both", expand=True, padx=6, pady=6)
+    return listbox
+
+
+def _selected_listbox(panel: tk.Widget) -> tk.Listbox:
+    """Panel 3: the ticked values."""
+    area = tk.Frame(panel, bg="#ffffff")
+    area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
+    scroll = ttk.Scrollbar(area, orient="vertical")
+    listbox = tk.Listbox(
+        area,
+        font=UI_FONT,
+        selectbackground="#DBEAFE",
+        selectforeground=UI["text"],
+        bd=0,
+        highlightthickness=0,
+        activestyle="none",
+        yscrollcommand=scroll.set,
+    )
+    scroll.config(command=listbox.yview)
+    scroll.pack(side="right", fill="y")
+    listbox.pack(side="left", fill="both", expand=True)
+    return listbox
+
+
+def _sql_preview_box(content: tk.Widget, row: int) -> scrolledtext.ScrolledText:
+    preview = scrolledtext.ScrolledText(
+        content,
+        height=5,
+        font=UI_FONT_MONO,
+        wrap=tk.WORD,
+        bg=UI["primary_soft"],
+        fg=UI["text"],
+        bd=0,
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground="#BFDBFE",
+        padx=10,
+        pady=8,
+    )
+    preview.grid(row=row, column=0, columnspan=3, sticky="nsew")
+    return preview
+
+
+class _ResetParameterWindow:
+    """The Reset Parameter window (`gui.show_reset_parameter_dialog`).
+
+    detected_mode: nothing tracked, the values come from the IN (...) lists
+    `detected` in `source_sql` (the SQL when the window opened).
+    """
+
+    def __init__(
+        self,
+        gui: Any,
+        detected_mode: bool,
+        detected: list,
+        source_sql: Optional[str],
+        close_after_selected: bool,
+    ) -> None:
+        self.gui = gui
+        self.detected_mode = detected_mode
+        self.detected = detected
+        self.source_sql = source_sql
+        self.close_after_selected = close_after_selected
+        self.shown_columns: list = []  # Listbox index -> parameter key
+        self.column_tokens: dict = {}  # parameter key -> SQL tokens currently in the SQL
+        self.column_selected: dict = {}  # parameter key -> set of tokens ticked for reset
+
+        self.dialog = _value_dialog_window(gui.root, "Reset Parameter")
+        self.search = PanelSearch(self.dialog)  # debounced, one per panel
+        self.column_var = tk.StringVar()
+        self.build_header()
+        self.footer_bar = _value_dialog_footer(self.dialog)
+        self.build_content()
+        self.build_column_panel()
+        self.build_values_panel()
+        self.build_selected_panel()
+        self.build_sql_preview()
+        self.build_buttons()
+        self.column_list.bind("<<ListboxSelect>>", self.on_column_select)
+
+        _release_on_destroy(self.dialog, self.values_canvas, self.search, self.forget_data)
+
+        self.load_tokens()
+        self.column_var.set("")
+        self.select_column(next(iter(self.column_tokens), ""))
+        self.render_column_list()
+
+    def forget_data(self) -> None:
+        """The window is closed: see _release_on_destroy."""
+        self.source_sql = None
+        self.detected = []
+        self.column_tokens.clear()
+        self.column_selected.clear()
+
+    def build_header(self) -> None:
+        head = tk.Frame(self.dialog, bg=UI["card"])
+        head.pack(side="top", fill="x", padx=20, pady=(16, 4))
+        tk.Label(
+            head,
+            text="Reset Parameter",
+            bg=UI["card"],
+            fg=UI["text"],
+            font=("Segoe UI Semibold", 14),
+        ).pack(anchor="w")
+        tk.Label(
+            head,
+            text="เลือกคอลัมน์ แล้วติ๊กค่าที่ต้องการเอาออกจาก SQL "
+            "(ถ้าเอาออกครบทุกค่า: parameter กลับเป็นค่าเดิมใน template; "
+            "Auto WHERE / IN-list ที่เอาออกครบจะกลายเป็น 1=0; "
+            "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
+            "จะ Reset ไม่ได้)",
+            bg=UI["card"],
+            fg=UI["muted"],
+            font=UI_FONT_SM,
+        ).pack(anchor="w")
+
+    def build_content(self) -> None:
+        """The grid of the three panels, with their titles."""
+        self.content = tk.Frame(self.dialog, bg=UI["card"])
+        self.content.pack(fill="both", expand=True, padx=20, pady=(8, 14))
+        for col in range(3):
+            self.content.columnconfigure(col, weight=1, uniform="panel")
+        self.content.rowconfigure(1, weight=1)
+
+        tk.Label(
+            self.content, text="①  เลือกคอลัมน์", bg=UI["card"], fg=UI["primary"], font=UI_FONT_SEMI
+        ).grid(row=0, column=0, sticky="w", padx=(0, 10), pady=(0, 6))
+        tk.Label(
+            self.content,
+            text="②  เลือกค่าที่จะ Reset",
+            bg=UI["card"],
+            fg=UI["primary"],
+            font=UI_FONT_SEMI,
+        ).grid(row=0, column=1, sticky="w", padx=10, pady=(0, 6))
+        self.selected_title = tk.Label(
+            self.content,
+            text="③ ค่าที่จะ Reset",
+            bg=UI["card"],
+            fg=UI["primary"],
+            font=UI_FONT_SEMI,
+        )
+        self.selected_title.grid(row=0, column=2, sticky="w", padx=(10, 0), pady=(0, 6))
+
+    def build_column_panel(self) -> None:
+        """Panel 1: loaded parameters / columns."""
+        _column_outer, column_panel = ui_round_frame(
+            self.content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
+        _column_outer.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+        self.column_search = self.search.make_box(column_panel, "columns", self.render_column_list)
+        self.column_list = _column_listbox(column_panel)
+
+    def build_values_panel(self) -> None:
+        """Panel 2: values of the column (checkboxes)."""
+        _values_outer, values_panel = ui_round_frame(
+            self.content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
+        _values_outer.grid(row=1, column=1, sticky="nsew", padx=10)
+        self.values_search = self.search.make_box(values_panel, "values", self.render_values)
+        self.values_buttons = ttk.Frame(values_panel)
+        self.values_buttons.pack(side="bottom", pady=8)
+        self.values_canvas, self.values_inner, self.value_list = _value_check_area(values_panel)
+
+    def build_selected_panel(self) -> None:
+        """Panel 3: values that will be reset."""
+        _selected_outer, selected_panel = ui_round_frame(
+            self.content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
+        _selected_outer.grid(row=1, column=2, sticky="nsew", padx=(10, 0))
+        self.selected_search = self.search.make_box(
+            selected_panel, "selected", self.refresh_selected_list
+        )
+        self.selected_list = _selected_listbox(selected_panel)
+
+    def build_sql_preview(self) -> None:
+        # ---- SQL preview ----
+        tk.Label(
+            self.content, text="SQL หลัง Reset", bg=UI["card"], fg=UI["muted"], font=UI_FONT_LABEL
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(14, 4))
+        self.sql_preview = _sql_preview_box(self.content, 3)
+
+    def build_buttons(self) -> None:
+        _o, _ = ui_button(
+            self.values_buttons, "ล้างที่เลือก", lambda: self.set_all_values(False), size="sm"
+        )
+        _o.pack(side="left", padx=4)
+        _o, _ = ui_button(
+            self.values_buttons, "☑  Select All", lambda: self.set_all_values(True), size="sm"
+        )
+        _o.pack(side="left", padx=4)
+
+        if self.detected_mode:
+            # Nothing tracked to restore — values come from IN (...) lists in the SQL
+            tk.Label(
+                self.footer_bar,
+                text="ค่าจาก IN (...) ใน SQL · IN-list ที่เอาออกครบจะกลายเป็น 1=0 · "
+                "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
+                "จะ Reset ไม่ได้",
+                bg=UI["surface"],
+                fg=UI["muted"],
+                font=UI_FONT_SM,
+            ).pack(side="left")
+        else:
+            _o, _ = ui_button(
+                self.footer_bar, "Reset All Parameters", self.reset_all, kind="danger", size="md"
+            )
+            _o.pack(side="left")
+        _o, _ = ui_button(
+            self.footer_bar,
+            "↩  Confirm · Reset ค่าที่เลือก",
+            self.reset_selected,
+            kind="primary",
+            size="md",
+        )
+        _o.pack(side="right")
+        _o, _ = ui_button(self.footer_bar, "ยกเลิก", self.dialog.destroy, size="md")
+        _o.pack(side="right", padx=(0, 8))
+
+    def load_tokens(self):
+        self.column_tokens.clear()
+        if self.detected_mode:
+            # key = index in `detected` (a column can appear in several IN lists)
+            for index, item in enumerate(self.detected):
+                self.column_tokens[str(index)] = item["tokens"]  # str: kept in a StringVar
+            return
+        for key, (_parameter, sql_values) in self.gui._excel_parameter_values.items():
+            self.column_tokens[key] = list(dict.fromkeys(self.gui._split_sql_values(sql_values)))
+        for key in list(self.column_selected):
+            if key not in self.column_tokens:
+                self.column_selected.pop(key)
+            else:
+                self.column_selected[key] &= set(self.column_tokens[key])
+
+    def column_label(self, key):
+        if self.detected_mode:
+            index = int(key)
+            column = self.detected[index]["column"]
+            same = [i for i, item in enumerate(self.detected) if item["column"] == column]
+            return column if len(same) == 1 else f"{column} #{same.index(index) + 1}"
+        if self.gui._excel_parameter_values[key][0] == self.gui.AUTO_WHERE_PARAMETER:
+            return key[len("WHERE ") :]
+        if self.gui._excel_parameter_values[key][0] == self.gui.IN_COLUMN_PARAMETER:
+            column, negated = self.gui._in_list_key_parts(key)
+            return f"NOT IN {column}" if negated else f"IN {column}"
+        if key == "__FIRST_IN_LIST__":
+            return "First IN (...) list"
+        return key
+
+    def selected_of(self, key):
+        chosen = self.column_selected.get(key, set())
+        return [token for token in self.column_tokens.get(key, []) if token in chosen]
+
+    def build_reset_values(self):
+        """Parameter values after removing every ticked value."""
+        result = {}
+        for key, (parameter, sql_values) in self.gui._excel_parameter_values.items():
+            chosen = self.column_selected.get(key)
+            if not chosen:
+                result[key] = (parameter, sql_values)
+                continue
+            remaining = [t for t in self.column_tokens.get(key, []) if t not in chosen]
+            # all values removed -> placeholder again, or 1=0 for an
+            # Auto WHERE column of an UPDATE / DELETE
+            value = self.gui._reset_parameter_value(
+                self.gui.sql_template, parameter, remaining, literal_db_type(self.gui)
+            )
+            if value is not None:
+                result[key] = value
+        return result
+
+    def render_sql(self, values):
+        return self.gui._render_sql_template(values) if values else self.gui.sql_template
+
+    def build_detected_sql(self):
+        selected = {int(key): chosen for key, chosen in self.column_selected.items()}
+        return self.gui._reset_sql_in_lists(
+            self.source_sql, self.detected, selected, literal_db_type(self.gui)
+        )
+
+    def refresh_sql_preview(self):
+        if self.detected_mode:
+            try:
+                preview_sql = self.build_detected_sql()
+            except ValueError as error:
+                preview_sql = f"{self.source_sql}\n\n-- {error}"
+        else:
+            try:
+                preview_sql = self.render_sql(self.build_reset_values())
+            except ValueError as error:
+                preview_sql = f"{self.gui.sql_template}\n\n-- {error}"
+        self.sql_preview.config(state="normal")
+        self.sql_preview.delete("1.0", tk.END)
+        self.sql_preview.insert("1.0", preview_sql or "")
+        self.sql_preview.config(state="disabled")
+
+    def refresh_selected_list(self):
+        self.search.cancel("selected")
+        query = self.selected_search.get().strip().lower()
+        self.selected_list.delete(0, tk.END)
+        key = self.column_var.get()
+        tokens = self.selected_of(key)
+        texts = [self.gui._sql_token_display(token) for token in tokens]
+        matches = [text for text in texts if query in text.lower()]
+        if matches:  # one call: thousands of single inserts are slow
+            self.selected_list.insert(tk.END, *matches)
+        title = f"③ ค่าที่จะ Reset ({len(tokens)} / {len(self.column_tokens.get(key, []))})"
+        used = [k for k in self.column_tokens if self.selected_of(k)]
+        if any(k != key for k in used):
+            total = sum(len(self.selected_of(k)) for k in used)
+            title += f"  ·  {len(used)} columns, {total} total"
+        self.selected_title.config(text=title)
+        if query and self.selected_list.size() == 0:
+            self.selected_list.insert(tk.END, "No matching values")
+            self.selected_list.itemconfig(tk.END, fg="#94A3B8")
+        self.refresh_sql_preview()
+
+    def on_value_toggled(self, token, var):
+        chosen = self.column_selected.setdefault(self.column_var.get(), set())
+        if var.get():
+            chosen.add(token)
+        else:
+            chosen.discard(token)
+        self.refresh_selected_list()
+        self.render_column_list()
+
+    def render_values(self):
+        self.search.cancel("values")
+        key = self.column_var.get()
+        query = self.values_search.get().strip().lower()
+        shown = [
+            token
+            for token in self.column_tokens.get(key, [])
+            if not query or query in self.gui._sql_token_display(token).lower()
+        ]
+        self.value_list.show(
+            shown,
+            self.gui._sql_token_display,
+            lambda token: token in self.column_selected.get(key, ()),
+            self.on_value_toggled,
+        )
+        if query and not shown:
+            tk.Label(self.values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8").pack(
+                anchor="w", padx=4, pady=4
+            )
+        self.values_canvas.yview_moveto(0)
+        self.refresh_selected_list()
+
+    def select_column(self, key):
+        changed = key != self.column_var.get()
+        self.column_var.set(key)
+        if changed and self.values_search.get():
+            self.values_search.set("")
+        self.render_values()
+
+    def render_column_list(self):
+        self.search.cancel("columns")
+        query = self.column_search.get().strip().lower()
+        self.column_list.delete(0, tk.END)
+        self.shown_columns.clear()
+        for key in self.column_tokens:
+            label = self.column_label(key)
+            if query and query not in label.lower():
+                continue
+            ticked = len(self.selected_of(key))
+            suffix = (
+                f"   ({ticked}/{len(self.column_tokens[key])})"
+                if ticked
+                else f"   ({len(self.column_tokens[key])})"
+            )
+            self.column_list.insert(tk.END, label + suffix)
+            self.shown_columns.append(key)
+            if key == self.column_var.get():
+                self.column_list.selection_set(tk.END)
+                self.column_list.see(tk.END)
+
+    def on_column_select(self, _event=None):
+        selection = self.column_list.curselection()
+        if selection:
+            self.select_column(self.shown_columns[selection[0]])
+
+    def set_all_values(self, checked):
+        chosen = self.column_selected.setdefault(self.column_var.get(), set())
+        for token in self.value_list.set_all(checked):
+            if checked:
+                chosen.add(token)
+            else:
+                chosen.discard(token)
+        self.refresh_selected_list()
+        self.render_column_list()
+
+    def write_sql(self, rendered_sql):
+        self.gui.sql_context.delete("1.0", tk.END)
+        self.gui.sql_context.insert("1.0", rendered_sql or "")
+        self.gui._excel_parameterized_sql = (
+            rendered_sql if self.gui._excel_parameter_values else None
+        )
+
+    def reset_selected(self):
+        if not any(self.selected_of(key) for key in self.column_tokens):
+            messagebox.showwarning(
+                "Reset Parameter", "Please select at least one value to reset", parent=self.dialog
+            )
+            return
+        if self.detected_mode:
+            # Values were typed into the SQL: edit the SQL text directly
+            try:
+                new_sql = self.build_detected_sql()
+            except ValueError as error:  # e.g. NOT IN (...) left empty
+                messagebox.showerror("Reset Error", str(error), parent=self.dialog)
+                return
+            self.gui.sql_context.delete("1.0", tk.END)
+            self.gui.sql_context.insert("1.0", new_sql)
+            self.dialog.destroy()
+            return
+        new_values = self.build_reset_values()
+        try:
+            rendered_sql = self.render_sql(new_values)
+        except ValueError as error:
+            messagebox.showerror("Reset Error", str(error), parent=self.dialog)
+            return
+        self.gui._excel_parameter_values.clear()
+        self.gui._excel_parameter_values.update(new_values)
+        self.write_sql(rendered_sql)
+        if self.gui.debug_mode.get():
+            self.gui._log_line(
+                "[Excel Parameter Debug] Reset values; remaining="
+                f"{list(self.gui._excel_parameter_values)}"
+            )
+        values_left = any(
+            self.gui._split_sql_values(sql_values)
+            for _parameter, sql_values in self.gui._excel_parameter_values.values()
+        )
+        if self.close_after_selected or not values_left:
+            self.dialog.destroy()
+            return
+        self.column_selected.clear()
+        self.load_tokens()
+        if self.column_var.get() not in self.column_tokens:
+            self.column_var.set(next(iter(self.column_tokens), ""))
+        self.render_column_list()
+        self.render_values()
+
+    def reset_all(self):
+        self.gui.reset_all_parameters()
+        self.dialog.destroy()
+
+
+class _LoadExcelWindow:
+    """The Load Excel -> SQL Parameter window (`gui.load_excel_template_dialog`)."""
+
+    AUTO_WHERE_CHOICE = "Auto WHERE (Excel column)"
+
+    def __init__(
+        self, gui: Any, file_path: str, excel_bytes: bytes, sheet_names: list, sql_template: str
+    ) -> None:
+        self.gui = gui
+        self.file_path = file_path
+        self.excel_bytes = excel_bytes
+        self.sheet_names = sheet_names
+        self.sql_template = sql_template
+        self.dataframe: Optional[pd.DataFrame] = None  # the sheet picked
+        self.column_lookup: dict = {}  # column name shown -> column in the dataframe
+        # Ticked values are kept per column, so several columns can be chosen
+        self.column_values: dict = {}  # column -> unique value strings, in Excel order
+        self.column_selected: dict = {}  # column -> set of ticked value strings
+        # One choice per "<column> IN (...)" list, so values go into the right column
+        self.in_list_choices: dict = {}  # combobox text -> SQL column
+        self.parameter_choices = self.find_parameter_choices()
+        self.parameter_var = tk.StringVar(value=self.parameter_choices[0])
+        self.sheet_var = tk.StringVar(value=sheet_names[0])
+        self.column_var = tk.StringVar()
+        gui._excel_selected_values = []
+
+        self.dialog = _value_dialog_window(gui.root, "Load Excel SQL Parameters")
+        # Per-panel search box (filters only the panel it sits in)
+        self.search = PanelSearch(self.dialog, ctrl_keys=True)
+        self.build_header()
+        self.footer_bar = _value_dialog_footer(self.dialog)
+        self.build_content()
+        self.build_choices()
+        self.build_panel_titles()
+        self.build_column_panel()
+        self.build_values_panel()
+        self.build_selected_panel()
+        self.build_sql_preview()
+        self.build_buttons()
+        self.sheet_combo.bind("<<ComboboxSelected>>", self.update_columns)
+        self.column_list.bind("<<ListboxSelect>>", self.show_column_values)
+        self.parameter_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_selected_list())
+
+        _release_on_destroy(self.dialog, self.values_canvas, self.search, self.forget_data)
+
+        self.update_columns()
+
+    def forget_data(self) -> None:
+        """The window is closed: see _release_on_destroy."""
+        self.excel_bytes = b""
+        self.dataframe = None
+        self.column_lookup.clear()
+        self.column_values.clear()
+        self.column_selected.clear()
+
+    def find_parameter_choices(self) -> list:
+        """Where the values can go in the SQL (fills `in_list_choices`)."""
+        db_type = literal_db_type(self.gui)
+        placeholders = _detect_sql_placeholders(self.sql_template, db_type)
+        for item in self.gui._detect_sql_in_lists_ex(self.sql_template, db_type):
+            kind = "NOT IN" if item["negated"] else "IN"
+            self.in_list_choices.setdefault(
+                f"{item['column']} {kind} (...)", (item["column"], item["negated"])
+            )
+        if placeholders:
+            return placeholders + [self.AUTO_WHERE_CHOICE]
+        if self.in_list_choices:
+            return list(self.in_list_choices) + [self.AUTO_WHERE_CHOICE]
+        if re.search(r"\bIN\s*\(", self.sql_template, flags=re.IGNORECASE):
+            return ["First IN (...) list", self.AUTO_WHERE_CHOICE]
+        return [self.AUTO_WHERE_CHOICE]
+
+    def build_header(self) -> None:
+        """Title + Excel file."""
+        head = tk.Frame(self.dialog, bg=UI["card"])
+        head.pack(side="top", fill="x", padx=20, pady=(16, 4))
+        tk.Label(
+            head,
+            text="Load Excel → SQL Parameter",
+            bg=UI["card"],
+            fg=UI["text"],
+            font=("Segoe UI Semibold", 14),
+        ).pack(anchor="w")
+        tk.Label(
+            head,
+            text=f"📗  {os.path.basename(self.file_path)}",
+            bg=UI["card"],
+            fg=UI["muted"],
+            font=UI_FONT_SM,
+        ).pack(anchor="w")
+
+    def build_content(self) -> None:
+        """The grid: worksheet / SQL parameter on top, then the three panels with titles."""
+        self.content = tk.Frame(self.dialog, bg=UI["card"])
+        self.content.pack(fill="both", expand=True, padx=20, pady=(8, 14))
+        self.content.columnconfigure(0, weight=1, uniform="panel")
+        self.content.columnconfigure(1, weight=1, uniform="panel")
+        self.content.columnconfigure(2, weight=1, uniform="panel")
+        self.content.rowconfigure(2, weight=1)
+
+    def build_choices(self) -> None:
+        """Top row: worksheet and SQL parameter."""
+        top_frame = tk.Frame(self.content, bg=UI["card"])
+        top_frame.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 14))
+
+        tk.Label(top_frame, text="Sheet", bg=UI["card"], fg=UI["muted"], font=UI_FONT_LABEL).pack(
+            side="left", padx=(0, 6)
+        )
+        self.sheet_combo = ttk.Combobox(
+            top_frame,
+            textvariable=self.sheet_var,
+            values=self.sheet_names,
+            state="readonly",
+            width=30,
+        )
+        self.sheet_combo.pack(side="left", padx=(0, 20))
+
+        tk.Label(
+            top_frame,
+            text="ใส่แทน parameter ใน SQL",
+            bg=UI["card"],
+            fg=UI["muted"],
+            font=UI_FONT_LABEL,
+        ).pack(side="left", padx=(0, 6))
+        self.parameter_combo = ttk.Combobox(
+            top_frame,
+            textvariable=self.parameter_var,
+            values=self.parameter_choices,
+            state="readonly",
+            width=30,
+        )
+        self.parameter_combo.pack(side="left")
+
+    def build_panel_titles(self) -> None:
+        # ---- Panel titles ----
+        tk.Label(
+            self.content, text="①  เลือกคอลัมน์", bg=UI["card"], fg=UI["primary"], font=UI_FONT_SEMI
+        ).grid(row=1, column=0, sticky="w", padx=(0, 10), pady=(0, 6))
+        tk.Label(
+            self.content, text="②  เลือกค่า", bg=UI["card"], fg=UI["primary"], font=UI_FONT_SEMI
+        ).grid(row=1, column=1, sticky="w", padx=10, pady=(0, 6))
+        self.selected_title = tk.Label(
+            self.content,
+            text="③ Selected values",
+            bg=UI["card"],
+            fg=UI["primary"],
+            font=UI_FONT_SEMI,
+        )
+        self.selected_title.grid(row=1, column=2, sticky="w", padx=(10, 0), pady=(0, 6))
+
+    def build_column_panel(self) -> None:
+        """Panel 1: column list."""
+        _column_panel_outer, column_panel = ui_round_frame(
+            self.content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
+        _column_panel_outer.grid(row=2, column=0, sticky="nsew", padx=(0, 10))
+        self.column_search = self.search.make_box(column_panel, "columns", self.render_column_list)
+        self.column_list = _column_listbox(column_panel)
+
+    def build_values_panel(self) -> None:
+        """Panel 2: values of the column (checkboxes)."""
+        _values_panel_outer, values_panel = ui_round_frame(
+            self.content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
+        _values_panel_outer.grid(row=2, column=1, sticky="nsew", padx=10)
+        self.values_search = self.search.make_box(values_panel, "values", self.render_values)
+
+        self.values_buttons = ttk.Frame(values_panel)
+        self.values_buttons.pack(side="bottom", pady=8)
+
+        self.values_canvas, self.values_inner, self.value_list = _value_check_area(values_panel)
+
+    def build_selected_panel(self) -> None:
+        """Panel 3: selected values."""
+        _selected_panel_outer, selected_panel = ui_round_frame(
+            self.content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
+        )
+        _selected_panel_outer.grid(row=2, column=2, sticky="nsew", padx=(10, 0))
+        self.selected_search = self.search.make_box(
+            selected_panel, "selected", self.refresh_selected_list
+        )
+
+        selected_buttons = ttk.Frame(selected_panel)
+        selected_buttons.pack(side="bottom", pady=8)
+
+        self.selected_list = _selected_listbox(selected_panel)
+
+    def build_sql_preview(self) -> None:
+        # ---- Bottom: SQL ----
+        tk.Label(
+            self.content, text="SQL ที่จะได้", bg=UI["card"], fg=UI["muted"], font=UI_FONT_LABEL
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(14, 4))
+        self.sql_preview = _sql_preview_box(self.content, 4)
+
+    def build_buttons(self) -> None:
+        _o, _ = ui_button(
+            self.values_buttons, "ล้างที่เลือก", lambda: self.set_all_values(False), size="sm"
+        )
+        _o.pack(side="left", padx=4)
+        _o, _ = ui_button(
+            self.values_buttons, "☑  Select All", lambda: self.set_all_values(True), size="sm"
+        )
+        _o.pack(side="left", padx=4)
+        tk.Label(
+            self.footer_bar,
+            text="ติ๊กค่าที่ต้องการ แล้วตรวจ SQL ด้านบนก่อนยืนยัน",
+            bg=UI["surface"],
+            fg=UI["muted"],
+            font=UI_FONT_SM,
+        ).pack(side="left")
+        _o, _ = ui_button(
+            self.footer_bar,
+            "✓  Confirm · ใส่ค่าใน SQL",
+            self.apply_parameters,
+            kind="primary",
+            size="md",
+        )
+        _o.pack(side="right")
+        _o, _ = ui_button(self.footer_bar, "ยกเลิก", self.dialog.destroy, size="md")
+        _o.pack(side="right", padx=(0, 8))
+
+    def is_auto_where(self):
+        return self.parameter_var.get() == self.AUTO_WHERE_CHOICE
+
+    def selected_of(self, column_name):
+        chosen = self.column_selected.get(column_name, set())
+        return [value for value in self.column_values.get(column_name, []) if value in chosen]
+
+    def columns_with_selection(self):
+        return [column for column in self.column_lookup if self.selected_of(column)]
+
+    def build_pending_values(self):
+        """Parameter entries that Confirm would add, from the current ticks."""
+        pending = {}
+        if self.is_auto_where():
+            for column in self.columns_with_selection():
+                sql_values = self.gui._format_excel_sql_values(
+                    self.selected_of(column), self.gui._sql_identifier_db_type()
+                )
+                if sql_values:
+                    sql_column = self.gui._sql_column_identifier(
+                        column, self.gui._sql_identifier_db_type()
+                    )
+                    pending[f"WHERE {sql_column}"] = (self.gui.AUTO_WHERE_PARAMETER, sql_values)
+            return pending
+
+        sql_values = self.gui._format_excel_sql_values(
+            self.selected_of(self.column_var.get()), self.gui._sql_identifier_db_type()
+        )
+        if not sql_values:
+            return pending
+        parameter = self.parameter_var.get()
+        if parameter == "First IN (...) list":
+            pending["__FIRST_IN_LIST__"] = (parameter, sql_values)
+        elif parameter in self.in_list_choices:
+            in_column, in_negated = self.in_list_choices[parameter]
+            prefix = self.gui.NOT_IN_KEY_PREFIX if in_negated else self.gui.IN_KEY_PREFIX
+            pending[f"{prefix}{in_column}"] = (self.gui.IN_COLUMN_PARAMETER, sql_values)
+        else:
+            pending[parameter.lstrip(":").strip("{}").strip().upper()] = (parameter, sql_values)
+        return pending
+
+    def refresh_sql_preview(self):
+        preview_values = dict(self.gui._excel_parameter_values)
+        preview_values.update(self.build_pending_values())
+        try:
+            preview_sql = self.gui._render_sql_template(preview_values)
+        except ValueError as error:
+            preview_sql = f"{self.sql_template}\n\n-- {error}"
+        self.sql_preview.config(state="normal")
+        self.sql_preview.delete("1.0", tk.END)
+        self.sql_preview.insert("1.0", preview_sql)
+        self.sql_preview.config(state="disabled")
+
+    def refresh_selected_list(self):
+        self.search.cancel("selected")
+        query = self.selected_search.get().strip().lower()
+        self.selected_list.delete(0, tk.END)
+        # Show only the values ticked in Panel 2 for the column picked in Panel 1
+        column_name = self.column_var.get()
+        values = self.selected_of(column_name)
+        matches = [value for value in values if query in value.lower()]
+        if matches:  # one call: thousands of single inserts are slow
+            self.selected_list.insert(tk.END, *matches)
+        total_values = len(self.column_values.get(column_name, []))
+        title = f"③ Selected values ({len(values)} / {total_values})"
+        if self.is_auto_where():
+            # Other columns' ticks still go into the WHERE; show the overall count
+            used = self.columns_with_selection()
+            if any(column != column_name for column in used):
+                all_count = sum(len(self.selected_of(column)) for column in used)
+                title += f"  ·  {len(used)} columns, {all_count} total"
+        self.selected_title.config(text=title)
+        if query and self.selected_list.size() == 0:
+            self.selected_list.insert(tk.END, "No matching values")
+            self.selected_list.itemconfig(tk.END, fg="#94A3B8")
+        self.refresh_sql_preview()
+
+    def on_value_toggled(self, value_str, var):
+        chosen = self.column_selected.setdefault(self.column_var.get(), set())
+        if var.get():
+            chosen.add(value_str)
+        else:
+            chosen.discard(value_str)
+        self.refresh_selected_list()
+
+    def load_column_values(self, column_name):
+        dataframe = self.dataframe
+        if dataframe is None or column_name not in self.column_lookup:
+            return
+        if column_name not in self.column_values:
+            # dict keeps Excel order and dedupes in O(n)
+            self.column_values[column_name] = list(
+                dict.fromkeys(
+                    excel_value_text(value)
+                    for value in dataframe[self.column_lookup[column_name]].dropna().tolist()
+                )
+            )
+
+    def render_values(self):
+        """Show the current column's values that match the Pick-values search."""
+        self.search.cancel("values")
+        column_name = self.column_var.get()
+        query = self.values_search.get().strip().lower()
+        loaded = self.dataframe is not None and column_name in self.column_lookup
+        shown = []
+        if loaded:
+            self.load_column_values(column_name)
+            shown = [
+                value_str
+                for value_str in self.column_values[column_name]
+                if not query or query in value_str.lower()
+            ]
+        self.value_list.show(
+            shown,
+            str,
+            lambda value_str: value_str in self.column_selected.get(column_name, ()),
+            self.on_value_toggled,
+        )
+        if loaded and query and not shown:
+            tk.Label(self.values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8").pack(
+                anchor="w", padx=4, pady=4
+            )
+
+        self.values_canvas.yview_moveto(0)
+        self.refresh_selected_list()
+
+    def select_column(self, column_name):
+        changed = column_name != self.column_var.get()
+        self.column_var.set(column_name)
+        self.load_column_values(column_name)
+        if changed and self.values_search.get():
+            self.values_search.set("")  # new column → start with an empty value search
+        # Excel column with the same name as an IN (...) column → target that list
+        if self.parameter_var.get() in self.in_list_choices:
+            picked = pick_in_list_choice(
+                self.in_list_choices, self.parameter_var.get(), column_name
+            )
+            if picked != self.parameter_var.get():
+                self.parameter_var.set(picked)
+        self.render_values()
+
+    def show_column_values(self, _event=None):
+        selection = self.column_list.curselection()
+        if selection:
+            self.select_column(self.column_list.get(selection[0]))
+
+    def render_column_list(self):
+        """Show column names that match the Select-column search; keep the current pick."""
+        self.search.cancel("columns")
+        query = self.column_search.get().strip().lower()
+        self.column_list.delete(0, tk.END)
+        for column_name in self.column_lookup:
+            if query and query not in column_name.lower():
+                continue
+            self.column_list.insert(tk.END, column_name)
+            if column_name == self.column_var.get():
+                self.column_list.selection_set(tk.END)
+                self.column_list.see(tk.END)
+
+    def update_columns(self, _event=None):
+        self.column_values.clear()
+        self.column_selected.clear()
+        try:
+            dataframe = read_excel_keeping_na_text(self.excel_bytes, self.sheet_var.get())
+            self.dataframe = dataframe
+            self.column_lookup.clear()
+            self.column_lookup.update({str(column): column for column in dataframe.columns})
+        except Exception as error:
+            self.dataframe = None
+            self.column_lookup.clear()
+            messagebox.showerror("Excel Import Error", str(error), parent=self.dialog)
+
+        self.column_var.set("")
+        self.select_column(next(iter(self.column_lookup), ""))
+        self.render_column_list()
+
+    def set_all_values(self, checked):
+        chosen = self.column_selected.setdefault(self.column_var.get(), set())
+        for value_str in self.value_list.set_all(checked):
+            if checked:
+                chosen.add(value_str)
+            else:
+                chosen.discard(value_str)
+        self.refresh_selected_list()
+
+    def apply_parameters(self):
+        dataframe = self.dataframe
+        column_name = self.column_var.get()
+        if dataframe is None or column_name not in self.column_lookup:
+            messagebox.showwarning("Excel Import", "Select a value column", parent=self.dialog)
+            return
+
+        if self.is_auto_where():
+            used_columns = self.columns_with_selection()
+            values = [value for column in used_columns for value in self.selected_of(column)]
+        else:
+            used_columns = [column_name]
+            values = self.selected_of(column_name)
+        self.gui._excel_selected_values = values
+
+        if not values:
+            messagebox.showwarning("Excel Import", "Please select values first", parent=self.dialog)
+            return
+
+        pending = self.build_pending_values()
+        if not pending:
+            messagebox.showwarning(
+                "Excel Import", "Selected column has no values", parent=self.dialog
+            )
+            return
+
+        parameter = self.parameter_var.get()
+        previous_values = dict(self.gui._excel_parameter_values)
+        self.gui._excel_parameter_values.update(pending)
+
+        try:
+            rendered_sql = self.gui._render_sql_template()
+        except ValueError as error:
+            self.gui._excel_parameter_values.clear()
+            self.gui._excel_parameter_values.update(previous_values)
+            messagebox.showwarning("SQL Parameter Not Found", str(error), parent=self.dialog)
+            return
+
+        self.gui.sql_context.delete("1.0", tk.END)
+        self.gui.sql_context.insert("1.0", rendered_sql)
+        self.gui._excel_parameterized_sql = rendered_sql
+        self.gui.loaded_excel_data = dataframe
+        if self.gui.debug_mode.get():
+            self.gui._log_line(
+                f"[Excel Parameter Debug] file={os.path.basename(self.file_path)!r}, "
+                f"sheet={self.sheet_var.get()!r}, columns={used_columns!r}, "
+                f"parameter={parameter!r}, values={len(values)}, "
+                f"replaced_parameters={list(self.gui._excel_parameter_values)}"
+            )
+        if self.is_auto_where():
+            target = "WHERE " + " AND ".join(used_columns)
+        else:
+            target = parameter
+        messagebox.showinfo(
+            "Excel Parameters Loaded",
+            f"Loaded {len(values)} values from {', '.join(used_columns)} into {target}.",
+            parent=self.dialog,
+        )
+        self.dialog.destroy()
+
+
+# Colours and small parts of the main window
+_APP_BG = "#F1F5F9"
+_SELECTED_BG = "#EFF6FF"
+_WARN_SOFT = "#FEF3C7"
+
+
+def _hline(parent, color=UI["border"]):
+    line = tk.Frame(parent, bg=color, height=1)
+    return line
+
+
+def _vline(parent, height=22):
+    return tk.Frame(parent, bg=UI["border"], width=1, height=height)
+
+
+def _ghost(parent, text, command, fg=UI["primary"], bg=None):
+    kind = {UI["muted"]: "ghost_muted", UI["danger"]: "ghost_danger"}.get(fg, "ghost")
+    return ui_rbutton(parent, text, command, kind=kind, size="sm")
+
+
 class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
     # Starter query shown in the SQL editor (app start, new / empty profiles)
@@ -3753,7 +6285,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     _script_groups_save_blocked: bool = False
     _script_groups_select: Optional[Callable[..., Any]] = None
     _script_groups_window: Any = None
-    _table_mappings_unreadable: bool = False
     current_widget: Any = None
     sqlserver_odbc_driver: str = ""
     # Widgets created by the UI builders (None until built)
@@ -3772,7 +6303,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
     _rg_set_btn: Any = None
     _rg_set_menu: Any = None
     _rg_set_var: Any = None
-    sync_status_label: Any = None
 
     def _init_runtime_state(self) -> None:
         """Fresh mutable runtime defaults per instance (C5). Plain Python
@@ -3805,7 +6335,67 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.root.geometry("1200x900")
         self.root.configure(bg=UI["bg"])
 
-        # Enhanced styling
+        self._build_base_styles()
+        self._build_main_window_styles()
+        self._build_app_state()
+
+        # Set close event handler
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+
+        # ==================================================================
+        # Main window layout (Figma "01 · Main Screen")
+        #   [Top bar: profile + connection]  [Connection details drawer]
+        #   [Sidebar: Saved Jobs] | [Workspace: SQL editor / Results]
+        #   [Status bar]
+        # Presentation only: every widget keeps its attribute name and command.
+        # ==================================================================
+
+        # Order matters: Tab order, and later steps use what earlier ones made.
+        self._build_window_frame(root)
+
+        top, top_inner = self._build_top_bar(root)
+        target_main, target_sub = self._build_profile_picker(top_inner)
+        conn_badge = self._build_connect_controls(top_inner)
+        self._build_profile_actions(top_inner)
+
+        form_wrap = self._build_connection_drawer(root)
+        self._build_drawer_toggle(form_wrap)
+        self._build_target_summary(target_main, target_sub)
+        self._build_connection_status(top, conn_badge)
+
+        sidebar, workspace = self._build_body(root)
+        self._build_sidebar(sidebar)
+
+        query_frame, results_card = self._build_workspace(workspace)
+        self._build_editor_toolbar(query_frame)
+        excel_strip, excel_strip_text = self._build_excel_strip(query_frame)
+        line_gutter = self._build_sql_editor(query_frame)
+        self._build_line_numbers(line_gutter)
+        self._build_editor_keys()
+
+        # Update jobs list
+        self.update_jobs_list()
+
+        banner = self._build_running_banner(results_card)
+        self._build_results_tabs(results_card)
+
+        status = self._build_status_bar(root)
+        self._build_run_progress()
+        self._build_live_ui(status, banner, excel_strip, excel_strip_text)
+
+        # Apply the Modern Enterprise theme to every dialog/popup (presentation only)
+        self._dialog_theme = DialogTheme(self.root)
+
+        self._refresh_stop_buttons()
+
+        # Auto-load last used profile
+        self.auto_load_last_profile()
+
+        # Add context menus
+        self.setup_context_menus()
+
+    def _build_base_styles(self) -> None:
+        """ttk theme and the base styles."""
         self.style = ttk.Style()
         self.style.theme_use("clam")
         # Base ttk styles — used by dialogs/popups (white surfaces)
@@ -3960,7 +6550,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         self.style.map("TScrollbar", background=[("active", UI["border_strong"])])
 
-        # Modern Enterprise theme styles (main window only)
+    def _build_main_window_styles(self) -> None:
+        """Modern Enterprise theme styles (main window only)."""
         self.style.configure(
             "Fluent.TEntry",
             fieldbackground="#FFFFFF",
@@ -4047,6 +6638,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         self.style.map("Fluent.Treeview.Heading", background=[("active", UI["hover"])])
 
+    def _build_app_state(self) -> None:
+        """Profiles, jobs and run state. Log lines wait in _startup_log_buffer (no log pane yet)."""
         self.engine = None
         self._connected_password: Optional[Tuple[Any, str]] = None
         self.config_file = os.path.join(APP_DIR, "db_profiles.json")
@@ -4061,12 +6654,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.table_data_file = os.path.join(APP_DIR, "mail_table_data.json")
         self.loaded_table_data = None
 
-        self.auto_sync_enabled = tk.BooleanVar(value=False)
-        self.sync_interval_seconds = 300  # 5 minutes default
         self.last_table_data_mtime = None
-        self.sync_timer_id = None
-        self.saved_table_mappings = {}  # Store table-to-variable mappings
-        self.query_templates = {}  # Store reusable query templates
         self.loaded_excel_data = None
         self.sql_template = None
         self._excel_parameterized_sql = None
@@ -4090,30 +6678,16 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self._pg_queries: Dict[Any, pg_session.PgQuery] = {}  # the PostgreSQL ones among them
         self._active_db_lock = threading.Lock()
 
-        self.load_table_mappings()
-
-        # Set close event handler
-        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
-
-        # ==================================================================
-        # Main window layout (Figma "01 · Main Screen")
-        #   [Top bar: profile + connection]  [Connection details drawer]
-        #   [Sidebar: Saved Jobs] | [Workspace: SQL editor / Results]
-        #   [Status bar]
-        # Presentation only: every widget keeps its attribute name and command.
-        # ==================================================================
-
-        APP_BG = "#F1F5F9"
-        SELECTED = "#EFF6FF"
-        WARN_SOFT = "#FEF3C7"
-        self.root.configure(bg=APP_BG)
+    def _build_window_frame(self, root) -> None:
+        """Background, size and grid of the main window."""
+        self.root.configure(bg=_APP_BG)
         self.root.minsize(1100, 680)
         ui_round_init(self.style)
         self.style.configure(
             "Running.Horizontal.TProgressbar",
             background=UI["warn"],
             troughcolor="#FFFFFF",
-            bordercolor=WARN_SOFT,
+            bordercolor=_WARN_SOFT,
             lightcolor=UI["warn"],
             darkcolor=UI["warn"],
         )
@@ -4126,26 +6700,17 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         root.columnconfigure(0, weight=1)
         root.rowconfigure(2, weight=1)
 
-        def _hline(parent, color=UI["border"]):
-            line = tk.Frame(parent, bg=color, height=1)
-            return line
-
-        def _vline(parent, height=22):
-            return tk.Frame(parent, bg=UI["border"], width=1, height=height)
-
-        def _ghost(parent, text, command, fg=UI["primary"], bg=None):
-            kind = {UI["muted"]: "ghost_muted", UI["danger"]: "ghost_danger"}.get(fg, "ghost")
-            return ui_rbutton(parent, text, command, kind=kind, size="sm")
-
-        # ------------------------------------------------------------------
-        # Top bar · profile + connection
-        # ------------------------------------------------------------------
+    def _build_top_bar(self, root) -> Tuple[tk.Frame, tk.Frame]:
+        """Top bar (profile + connection): (bar, inner row)."""
         top = tk.Frame(root, bg=UI["card"])
         top.grid(row=0, column=0, sticky="ew")
         _hline(top).pack(side="bottom", fill="x")
         top_inner = tk.Frame(top, bg=UI["card"])
         top_inner.pack(fill="x", padx=16, pady=9)
+        return top, top_inner
 
+    def _build_profile_picker(self, top_inner) -> Tuple[tk.Label, tk.Label]:
+        """Profile combobox; returns the two target lines next to it."""
         tk.Label(top_inner, text="Profile", bg=UI["card"], fg=UI["muted"], font=UI_FONT_LABEL).pack(
             side="left", padx=(0, 8)
         )
@@ -4166,7 +6731,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             target_box, text="", bg=UI["card"], fg=UI["muted"], font=UI_FONT_SM, anchor="w"
         )
         target_sub.pack(anchor="w")
+        return target_main, target_sub
 
+    def _build_connect_controls(self, top_inner) -> tk.Label:
+        """Details toggle, connection badge and Connect; returns the badge."""
         # Show / hide the connection fields (same toggle as before)
         self.creds_toggle_btn = ui_rbutton(top_inner, "✎  Details ▾", None, "secondary", "sm")
         self.creds_toggle_btn.pack(side="left", padx=(0, 12))
@@ -4180,8 +6748,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             top_inner, "🔌  Connect", self.connect_database, "primary", "sm"
         )
         self.connect_btn.pack(side="left")
+        return conn_badge
 
-        # Profile actions (right)
+    def _build_profile_actions(self, top_inner) -> None:
+        """Profile actions (right side of the top bar)."""
         more_menu = tk.Menu(self.root, tearoff=0, font=UI_FONT_SM)
         more_menu.add_command(label="Delete profile", command=self.delete_profile)
         more_menu.add_separator()
@@ -4207,9 +6777,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if _text != "Export":
                 self._profile_action_buttons.append(_b)
 
-        # ------------------------------------------------------------------
-        # Connection details drawer (hidden until "Details" is pressed)
-        # ------------------------------------------------------------------
+    def _build_connection_drawer(self, root) -> tk.Frame:
+        """Connection details drawer (hidden until "Details" is pressed)."""
         form_wrap = tk.Frame(root, bg=UI["surface"])
         form = tk.Frame(form_wrap, bg=UI["surface"])
         form.pack(fill="x", padx=16, pady=(10, 12))
@@ -4218,43 +6787,55 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         for _c in range(6):
             form.columnconfigure(_c, weight=2 if _c in (1, 3) else 1, uniform="conn")
 
-        def _field(col, label):
-            cell = tk.Frame(form, bg=UI["surface"])
-            cell.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 10, 0))
-            cell.columnconfigure(0, weight=1)
-            tk.Label(cell, text=label, bg=UI["surface"], fg=UI["muted"], font=UI_FONT_LABEL).grid(
-                row=0, column=0, sticky="w", pady=(0, 4)
-            )
-            return cell
+        self._build_connection_fields(form)
+        self._build_password_field(form)
 
-        _cell = _field(0, "DATABASE TYPE")
+        for _ew in (self.db_user, self.db_password, self.db_host, self.db_port, self.db_name):
+            _ew.bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "entry", self.root))
+        return form_wrap
+
+    def _build_drawer_field(self, form, col, label) -> tk.Frame:
+        """One labelled cell of the drawer."""
+        cell = tk.Frame(form, bg=UI["surface"])
+        cell.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 10, 0))
+        cell.columnconfigure(0, weight=1)
+        tk.Label(cell, text=label, bg=UI["surface"], fg=UI["muted"], font=UI_FONT_LABEL).grid(
+            row=0, column=0, sticky="w", pady=(0, 4)
+        )
+        return cell
+
+    def _build_connection_fields(self, form) -> None:
+        """Database type, host, port, database and user."""
+        _cell = self._build_drawer_field(form, 0, "DATABASE TYPE")
         self.db_type = ttk.Combobox(_cell, state="readonly", font=UI_FONT, style="Fluent.TCombobox")
         self.db_type.grid(row=1, column=0, sticky=(tk.W, tk.E))
         self.db_type["values"] = ("PostgreSQL", "MySQL", "Microsoft SQL Server", "Oracle")
         self.db_type.current(0)
         self.db_type.bind("<<ComboboxSelected>>", self.on_db_type_change)
 
-        _cell = _field(1, "HOST")
+        _cell = self._build_drawer_field(form, 1, "HOST")
         self.db_host = ttk.Entry(_cell, font=UI_FONT, style="Fluent.TEntry")
         self.db_host.grid(row=1, column=0, sticky=(tk.W, tk.E))
         self.db_host.insert(0, "test.com")
 
-        _cell = _field(2, "PORT")
+        _cell = self._build_drawer_field(form, 2, "PORT")
         self.db_port = ttk.Entry(_cell, font=UI_FONT, style="Fluent.TEntry")
         self.db_port.grid(row=1, column=0, sticky=(tk.W, tk.E))
         self.db_port.insert(0, "5432")
 
-        _cell = _field(3, "DATABASE / SERVICE NAME")
+        _cell = self._build_drawer_field(form, 3, "DATABASE / SERVICE NAME")
         self.db_name = ttk.Entry(_cell, font=UI_FONT, style="Fluent.TEntry")
         self.db_name.grid(row=1, column=0, sticky=(tk.W, tk.E))
         self.db_name.insert(0, "test")
 
-        _cell = _field(4, "USER")
+        _cell = self._build_drawer_field(form, 4, "USER")
         self.db_user = ttk.Entry(_cell, font=UI_FONT, style="Fluent.TEntry")
         self.db_user.grid(row=1, column=0, sticky=(tk.W, tk.E))
         self.db_user.insert(0, "test")
 
-        password_frame = _field(5, "PASSWORD")
+    def _build_password_field(self, form) -> None:
+        """Password entry with the show / hide icon."""
+        password_frame = self._build_drawer_field(form, 5, "PASSWORD")
         self.db_password = ttk.Entry(
             password_frame, show="*", font=UI_FONT, style="Password.Fluent.TEntry"
         )
@@ -4280,13 +6861,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         self.toggle_password_btn.bind("<Leave>", lambda e: self._refresh_password_icon())
 
-        for _ew in (self.db_user, self.db_password, self.db_host, self.db_port, self.db_name):
-            _ew.bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "entry", self.root))
-
-        def _refresh_target_summary() -> None:
-            """Read-only: show the connection target under the profile picker."""
-            if self._update_target_summary(target_main, target_sub):
-                self._poll_root().after(500, _refresh_target_summary)
+    def _build_drawer_toggle(self, form_wrap) -> None:
+        """Details button: show / hide the drawer."""
 
         def _toggle_creds():
             self.creds_expanded = not self.creds_expanded
@@ -4298,8 +6874,19 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 self.creds_toggle_btn.config(text="✎  Details ▾")
 
         self.creds_toggle_btn.config(command=_toggle_creds)
+
+    def _build_target_summary(self, target_main, target_sub) -> None:
+        """Start the poll of the target lines."""
+
+        def _refresh_target_summary() -> None:
+            """Read-only: show the connection target under the profile picker."""
+            if self._update_target_summary(target_main, target_sub):
+                self._poll_root().after(500, _refresh_target_summary)
+
         _refresh_target_summary()
 
+    def _build_connection_status(self, top, conn_badge) -> None:
+        """Status label and the badge that mirrors it."""
         # Connection Status — logic still writes here (text/foreground); the badge mirrors it.
         self.status_label = tk.Label(
             top,
@@ -4330,9 +6917,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         _refresh_conn_badge()
 
-        # ------------------------------------------------------------------
-        # Body · sidebar | workspace
-        # ------------------------------------------------------------------
+    def _build_body(self, root) -> Tuple[tk.Frame, tk.Frame]:
+        """Body: (sidebar, workspace) with a draggable divider."""
         body = tk.PanedWindow(
             root,
             orient=tk.HORIZONTAL,
@@ -4346,11 +6932,22 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         body.grid(row=2, column=0, sticky="nsew")
         sidebar = tk.Frame(body, bg=UI["card"])
-        workspace = tk.Frame(body, bg=APP_BG)
+        workspace = tk.Frame(body, bg=_APP_BG)
         body.add(sidebar, minsize=260, width=340, stretch="never")
         body.add(workspace, minsize=600, stretch="always")
+        return sidebar, workspace
 
-        # ---- Sidebar tabs: Saved Jobs (here) / Script Groups (window) ----
+    def _build_sidebar(self, sidebar) -> None:
+        """Tabs, run / export, job list and presets."""
+        self._build_sidebar_tabs(sidebar)
+        jobs_frame = tk.Frame(sidebar, bg=UI["card"])
+        jobs_frame.pack(fill="both", expand=True)
+        self._build_jobs_controls(jobs_frame)
+        self._build_presets(sidebar, jobs_frame)
+        self._build_jobs_list(jobs_frame)
+
+    def _build_sidebar_tabs(self, sidebar) -> None:
+        """Sidebar tabs: Saved Jobs (here) / Script Groups (window)."""
         side_tabs = tk.Frame(sidebar, bg=UI["card"])
         side_tabs.pack(fill="x", padx=8)
         _hline(sidebar).pack(fill="x")
@@ -4373,9 +6970,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         tab_groups.bind("<Enter>", lambda _e: tab_groups.config(fg=UI["text"]))
         tab_groups.bind("<Leave>", lambda _e: tab_groups.config(fg=UI["muted"]))
 
-        jobs_frame = tk.Frame(sidebar, bg=UI["card"])
-        jobs_frame.pack(fill="both", expand=True)
-
+    def _build_jobs_controls(self, jobs_frame) -> None:
+        """Run all, Export and the selection row."""
         # Run / export
         controls_frame = tk.Frame(jobs_frame, bg=UI["card"])
         controls_frame.pack(fill="x", padx=12, pady=(12, 8))
@@ -4417,7 +7013,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             select_frame, "🗑  Delete", self.delete_selected_jobs, fg=UI["danger"]
         )
 
-        # Presets (bottom of the sidebar)
+    def _build_presets(self, sidebar, jobs_frame) -> None:
+        """Presets (bottom of the sidebar)."""
         presets = tk.Frame(sidebar, bg=UI["surface"])
         _hline(presets).pack(side="top", fill="x")
         presets_inner = tk.Frame(presets, bg=UI["surface"])
@@ -4441,7 +7038,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         ).pack(side="left")
         presets.pack(side="bottom", fill="x", before=jobs_frame)
 
-        # Jobs list (scrollable)
+    def _build_jobs_list(self, jobs_frame) -> None:
+        """Jobs list (scrollable)."""
         jobs_list_frame = tk.Frame(jobs_frame, bg=UI["card"], bd=0, highlightthickness=0)
         jobs_list_frame.pack(fill="both", expand=True, padx=(8, 4))
         jobs_canvas = tk.Canvas(jobs_list_frame, bg=UI["card"], highlightthickness=0, height=200)
@@ -4504,11 +7102,12 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.jobs_scrollbar = jobs_scrollbar
         self._update_jobs_scroll_state = update_jobs_scroll_state
 
-        # ---- Workspace: editor card / results card (draggable divider) ----
+    def _build_workspace(self, workspace) -> Tuple[tk.Frame, tk.Frame]:
+        """Workspace: (editor card, results card) with a draggable divider."""
         split = tk.PanedWindow(
             workspace,
             orient=tk.VERTICAL,
-            bg=APP_BG,
+            bg=_APP_BG,
             sashwidth=12,
             sashrelief="flat",
             sashcursor="sb_v_double_arrow",
@@ -4521,19 +7120,20 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         def _card(parent):
             return ui_round_frame(parent, fill=UI["card"], border=UI["border"], radius=10, pad=3)
 
-        FL = UI
         _qf_outer, query_frame = _card(split)
         _rc_outer, results_card = _card(split)
         split.add(_qf_outer, minsize=180, height=330, stretch="always")
         split.add(_rc_outer, minsize=200, stretch="always")
         query_frame.columnconfigure(0, weight=1)
         query_frame.rowconfigure(3, weight=1)
+        return query_frame, results_card
 
-        # --- Editor toolbar ---------------------------------------------
-        toolbar = tk.Frame(query_frame, bg=FL["card"])
+    def _build_editor_toolbar(self, query_frame) -> None:
+        """Editor toolbar."""
+        toolbar = tk.Frame(query_frame, bg=UI["card"])
         toolbar.grid(row=0, column=0, sticky="ew")
-        tk.Frame(query_frame, bg=FL["border"], height=1).grid(row=1, column=0, sticky="ew")
-        tb = tk.Frame(toolbar, bg=FL["card"])
+        tk.Frame(query_frame, bg=UI["border"], height=1).grid(row=1, column=0, sticky="ew")
+        tb = tk.Frame(toolbar, bg=UI["card"])
         tb.pack(side="left", padx=12, pady=9)
 
         self.execute_btn = ui_rbutton(
@@ -4555,33 +7155,36 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.inspect_btn = _tool("▦  Tables", self.list_tables, state="disabled")
 
         tk.Label(
-            toolbar, text="Ctrl + Enter  เพื่อรัน", bg=FL["card"], fg=FL["subtle"], font=UI_FONT_SM
+            toolbar, text="Ctrl + Enter  เพื่อรัน", bg=UI["card"], fg=UI["subtle"], font=UI_FONT_SM
         ).pack(side="right", padx=14)
 
-        # --- Excel parameter strip (shown while Excel values are in the SQL)
-        excel_strip = tk.Frame(query_frame, bg=SELECTED)
+    def _build_excel_strip(self, query_frame) -> Tuple[tk.Frame, tk.Label]:
+        """Excel parameter strip (shown while Excel values are in the SQL): (strip, text)."""
+        excel_strip = tk.Frame(query_frame, bg=_SELECTED_BG)
         excel_strip_text = tk.Label(
-            excel_strip, text="", bg=SELECTED, fg=FL["text"], font=UI_FONT_SM, anchor="w"
+            excel_strip, text="", bg=_SELECTED_BG, fg=UI["text"], font=UI_FONT_SM, anchor="w"
         )
-        tk.Label(excel_strip, text="📗", bg=SELECTED, fg=FL["primary"], font=UI_FONT).pack(
+        tk.Label(excel_strip, text="📗", bg=_SELECTED_BG, fg=UI["primary"], font=UI_FONT).pack(
             side="left", padx=(12, 6), pady=5
         )
         excel_strip_text.pack(side="left", pady=5)
-        _ghost(excel_strip, "✎  เปลี่ยนค่า", self.load_excel_template_dialog, bg=SELECTED).pack(
+        _ghost(excel_strip, "✎  เปลี่ยนค่า", self.load_excel_template_dialog, bg=_SELECTED_BG).pack(
             side="right", padx=8
         )
-        tk.Frame(excel_strip, bg=FL["border"], height=1).place(
+        tk.Frame(excel_strip, bg=UI["border"], height=1).place(
             relx=0, rely=1.0, relwidth=1, anchor="sw"
         )
+        return excel_strip, excel_strip_text
 
-        # --- SQL editor -------------------------------------------------
-        editor_border = tk.Frame(query_frame, bg=FL["card"], bd=0)
+    def _build_sql_editor(self, query_frame) -> tk.Canvas:
+        """SQL editor; returns its line number gutter."""
+        editor_border = tk.Frame(query_frame, bg=UI["card"], bd=0)
         editor_border.grid(row=3, column=0, sticky="nsew")
         editor_border.columnconfigure(1, weight=1)
         editor_border.rowconfigure(0, weight=1)
 
         line_gutter = tk.Canvas(
-            editor_border, width=46, bg=FL["surface"], highlightthickness=0, bd=0
+            editor_border, width=46, bg=UI["surface"], highlightthickness=0, bd=0
         )
         line_gutter.grid(row=0, column=0, sticky="ns")
 
@@ -4593,10 +7196,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             undo=True,
             maxundo=-1,
             bg="#FFFFFF",
-            fg=FL["text"],
-            insertbackground=FL["text"],
+            fg=UI["text"],
+            insertbackground=UI["text"],
             selectbackground="#BFDBFE",
-            selectforeground=FL["text"],
+            selectforeground=UI["text"],
             relief="flat",
             bd=0,
             highlightthickness=0,
@@ -4614,6 +7217,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.sql_context.tag_configure("sql_param", foreground="#C2410C")
         self.sql_context.tag_configure("sql_comment", foreground="#94A3B8")
         self.sql_context.tag_raise("sel")
+        return line_gutter
+
+    def _build_line_numbers(self, line_gutter) -> None:
+        """Poll that keeps line numbers and syntax colours up to date."""
         _gutter_state = {"sig": None, "text": None, "covered": None}
         # The text alone misses a change: putting the same SQL back drops the colours.
         _edits = {"changed": False, "own_events": 0}
@@ -4633,7 +7240,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             """Redraw gutter numbers for the visible lines (read-only on the editor)."""
             line_gutter.delete("all")
             gutter_width = int(line_gutter.cget("width"))
-            line_gutter.create_line(gutter_width - 1, 0, gutter_width - 1, 10000, fill=FL["border"])
+            line_gutter.create_line(gutter_width - 1, 0, gutter_width - 1, 10000, fill=UI["border"])
             current_line = editor.index(tk.INSERT).split(".")[0]
             index = editor.index("@0,0")
             while True:
@@ -4647,7 +7254,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     anchor="e",
                     text=line_no,
                     font=UI_FONT_MONO,
-                    fill=FL["text"] if line_no == current_line else FL["subtle"],
+                    fill=UI["text"] if line_no == current_line else UI["subtle"],
                 )
                 next_index = editor.index(f"{index}+1line")
                 if next_index == index:
@@ -4693,32 +7300,28 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         _poll_line_numbers()
 
-        def _on_text_ctrl_key(e):
-            # Resolve root / raw insert / results_text at event time (late binding)
-            return handle_ctrl_key(
-                e,
-                "text",
-                self.root,
-                self._results_text_raw_insert,
-                getattr(self, "results_text", None),
-            )
-
-        self.sql_context.bind("<Control-KeyPress>", _on_text_ctrl_key)
-
-        # Keyboard shortcut binding
+    def _build_editor_keys(self) -> None:
+        """Keyboard shortcuts of the SQL editor."""
+        self.sql_context.bind("<Control-KeyPress>", self._on_text_ctrl_key)
         self.sql_context.bind("<Control-Return>", self._on_sql_ctrl_enter)
 
-        # Update jobs list
-        self.update_jobs_list()
+    def _on_text_ctrl_key(self, e):
+        # Resolve root / raw insert / results_text at event time (late binding)
+        return handle_ctrl_key(
+            e,
+            "text",
+            self.root,
+            self._results_text_raw_insert,
+            getattr(self, "results_text", None),
+        )
 
-        # ------------------------------------------------------------------
-        # Results card: [running banner] + tabs (Results / Logs / Error)
-        # ------------------------------------------------------------------
-        running_banner = tk.Frame(results_card, bg=WARN_SOFT)
-        rb_left = tk.Frame(running_banner, bg=WARN_SOFT)
+    def _build_running_banner(self, results_card) -> Tuple[tk.Frame, tk.Label, ttk.Progressbar]:
+        """Running banner with Stop (packed while queries run): (banner, text, progress)."""
+        running_banner = tk.Frame(results_card, bg=_WARN_SOFT)
+        rb_left = tk.Frame(running_banner, bg=_WARN_SOFT)
         rb_left.pack(side="left", fill="x", expand=True, padx=(14, 10), pady=8)
         rb_text = tk.Label(
-            rb_left, text="", bg=WARN_SOFT, fg=UI["text"], font=UI_FONT_SEMI, anchor="w"
+            rb_left, text="", bg=_WARN_SOFT, fg=UI["text"], font=UI_FONT_SEMI, anchor="w"
         )
         rb_text.pack(fill="x")
         rb_progress = ttk.Progressbar(
@@ -4730,7 +7333,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         self.stop_btn.pack(side="right", padx=12)
         self._register_stop_button(self.stop_btn)
+        return running_banner, rb_text, rb_progress
 
+    def _build_results_tabs(self, results_card) -> None:
+        """Results card tabs: Results / Logs / Error."""
         self.results_notebook = ttk.Notebook(results_card, style="Fluent.TNotebook")
         self.results_notebook.pack(fill="both", expand=True)
 
@@ -4745,6 +7351,21 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self._build_results_grid_tab(grid_tab)
 
         # --- Tab 2: Execution Logs (the existing results_text widget)
+        results_frame = self._build_execution_logs_tab()
+
+        # --- Tab 3: Error & Debug
+        debug_tab = tk.Frame(self.results_notebook, bg=UI["card"])
+        self._build_error_debug_tab(debug_tab)
+
+        self.results_notebook.add(grid_tab, text="📊 Results Grid")
+        self.results_notebook.add(results_frame, text="📋 Execution Logs")
+        self.results_notebook.add(debug_tab, text="🐛 Error & Debug")
+        self.results_notebook.select(results_frame)
+
+        self._build_log_pane_bindings()
+
+    def _build_execution_logs_tab(self) -> tk.Frame:
+        """Log pane (results_text) and its log file; returns the tab."""
         results_frame = tk.Frame(self.results_notebook, bg=UI["card"])
         results_frame.columnconfigure(0, weight=1)
         results_frame.rowconfigure(1, weight=1)
@@ -4786,15 +7407,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self._init_run_log()
         self._install_run_log_hook()
         self._flush_startup_logs()  # messages from load_profiles/load_jobs/etc.
+        return results_frame
 
-        # --- Tab 3: Error & Debug
-        debug_tab = tk.Frame(self.results_notebook, bg=UI["card"])
-        self._build_error_debug_tab(debug_tab)
-
-        self.results_notebook.add(grid_tab, text="📊 Results Grid")
-        self.results_notebook.add(results_frame, text="📋 Execution Logs")
-        self.results_notebook.add(debug_tab, text="🐛 Error & Debug")
-        self.results_notebook.select(results_frame)
+    def _build_log_pane_bindings(self) -> None:
+        """Mouse wheel and Ctrl keys of the log pane."""
 
         def _on_results_enter(_event):
             self.results_text.bind_all(
@@ -4807,11 +7423,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         self.results_text.bind("<Enter>", _on_results_enter)
         self.results_text.bind("<Leave>", _on_results_leave)
-        self.results_text.bind("<Control-KeyPress>", _on_text_ctrl_key)
+        self.results_text.bind("<Control-KeyPress>", self._on_text_ctrl_key)
 
-        # ------------------------------------------------------------------
-        # Status bar
-        # ------------------------------------------------------------------
+    def _build_status_bar(self, root) -> Tuple[Any, ...]:
+        """Status bar: (bar, activity, connection, excel, cursor, log); items = (dot, label)."""
         status_bar = tk.Frame(root, bg=UI["card"])
         status_bar.grid(row=3, column=0, sticky="ew")
         _hline(status_bar).pack(side="top", fill="x")
@@ -4834,7 +7449,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         _sb_cursor.pack(side="right")
         _sb_log = tk.Label(sb_inner, text="", bg=UI["card"], fg=UI["subtle"], font=UI_FONT_SM)
         _sb_log.pack(side="right", padx=(0, 16))
+        return status_bar, _sb_activity, _sb_conn, _sb_excel, _sb_cursor, _sb_log
 
+    def _build_run_progress(self) -> None:
         # Progress of the current run (display only): wrap the existing
         # methods so the banner knows "Job i / N" — behaviour is unchanged.
         self._ui_progress = {"total": 0, "index": 0, "name": "", "kind": None}
@@ -4862,28 +7479,33 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.update_job_status = _ui_update_job_status
         self.run_selected_job = _ui_run_selected_job
 
-        _run_clock = {"start": None}
-
-        def _excel_summary():
-            values = getattr(self, "_excel_parameter_values", {}) or {}
-            parts = []
-            for key, data in values.items():
-                try:
-                    parameter, sql_values = data
-                except (TypeError, ValueError):
-                    continue
-                count = len([v for v in str(sql_values).split(",") if v.strip()])
-                name = (
-                    key
-                    if parameter
-                    in (
-                        getattr(self, "AUTO_WHERE_PARAMETER", None),
-                        getattr(self, "IN_COLUMN_PARAMETER", None),
-                    )
-                    else parameter
+    def _excel_parameter_summary(self) -> List[str]:
+        """One text per Excel parameter in the SQL."""
+        values = getattr(self, "_excel_parameter_values", {}) or {}
+        parts = []
+        for key, data in values.items():
+            try:
+                parameter, sql_values = data
+            except (TypeError, ValueError):
+                continue
+            count = len([v for v in str(sql_values).split(",") if v.strip()])
+            name = (
+                key
+                if parameter
+                in (
+                    getattr(self, "AUTO_WHERE_PARAMETER", None),
+                    getattr(self, "IN_COLUMN_PARAMETER", None),
                 )
-                parts.append(f"{name} ← {count} ค่า")
-            return parts
+                else parameter
+            )
+            parts.append(f"{name} ← {count} ค่า")
+        return parts
+
+    def _build_live_ui(self, status, banner, excel_strip, excel_strip_text) -> None:
+        """Start the poll of the running banner, Excel strip and status bar."""
+        status_bar, _sb_activity, _sb_conn, _sb_excel, _sb_cursor, _sb_log = status
+        running_banner, rb_text, rb_progress = banner
+        _run_clock = {"start": None}
 
         def _refresh_live_ui():
             """Poll-only: banner, Excel strip, status bar. Never changes app state."""
@@ -4919,7 +7541,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     running_banner.pack_forget()
 
                 # Excel strip
-                parts = _excel_summary()
+                parts = self._excel_parameter_summary()
                 if parts:
                     strip_text = "Excel parameter:  " + "   ·   ".join(parts)
                     if excel_strip_text.cget("text") != strip_text:
@@ -4930,15 +7552,15 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     excel_strip.grid_forget()
 
                 # Status bar
-                _sb_activity[0].config(fg=FL["warn"] if busy else FL["ok"])
+                _sb_activity[0].config(fg=UI["warn"] if busy else UI["ok"])
                 _sb_activity[1].config(text="Running…" if busy else "Ready")
                 raw = str(self.status_label.cget("text"))
                 connected = raw.startswith("✅")
-                _sb_conn[0].config(fg=FL["ok"] if connected else FL["off"])
+                _sb_conn[0].config(fg=UI["ok"] if connected else UI["off"])
                 _sb_conn[1].config(
                     text=raw.replace("✅", "").strip() if connected else "Not connected"
                 )
-                _sb_excel[0].config(fg=FL["primary"] if parts else FL["off"])
+                _sb_excel[0].config(fg=UI["primary"] if parts else UI["off"])
                 _sb_excel[1].config(text=f"Excel: {len(parts)} parameter" if parts else "No Excel")
                 try:
                     _sb_log.config(text=f"Log: logs/{os.path.basename(self._run_log_path())}")
@@ -4951,17 +7573,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             status_bar.after(300, _refresh_live_ui)
 
         _refresh_live_ui()
-
-        # Apply the Modern Enterprise theme to every dialog/popup (presentation only)
-        self._dialog_theme = DialogTheme(self.root)
-
-        self._refresh_stop_buttons()
-
-        # Auto-load last used profile
-        self.auto_load_last_profile()
-
-        # Add context menus
-        self.setup_context_menus()
 
     def _create_centered_dialog(self, title, width, height):
         """Helper method to create centered dialog with consistent styling"""
@@ -6483,551 +9094,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             existing.focus_force()
             return
 
-        # Owned by the main window like the result popups: it stays above the
-        # main window (which comes forward when a result popup opens), while
-        # result popups of a group run can still be raised above it.
-        dialog = tk.Toplevel(self.root)
-        dialog.transient(self.root)
-        self._script_groups_window = dialog
-        dialog.title("Script Groups")
-        dialog.configure(bg=UI["card"])
-        dialog.geometry("1060x660")
-        dialog.minsize(860, 500)
-        x = self.root.winfo_rootx() + max((self.root.winfo_width() - 1060) // 2, 0)
-        y = self.root.winfo_rooty() + max((self.root.winfo_height() - 660) // 3, 0)
-        dialog.geometry(f"+{x}+{y}")
-
-        state = {"profile": None, "groups": []}
-        CARD, SURF = UI["card"], UI["surface"]
-
-        def _panel(parent):
-            return tk.Frame(
-                parent,
-                bg=SURF,
-                highlightthickness=1,
-                highlightbackground=UI["border"],
-                highlightcolor=UI["border"],
-            )
-
-        def _listbox(parent, **kw):
-            return tk.Listbox(
-                parent,
-                font=UI_FONT,
-                exportselection=False,
-                activestyle="none",
-                bd=0,
-                highlightthickness=1,
-                highlightbackground=UI["border"],
-                highlightcolor=UI["primary"],
-                selectbackground="#DBEAFE",
-                selectforeground=UI["text"],
-                fg=UI["text"],
-                bg=CARD,
-                **kw,
-            )
-
-        # Header: title + subtitle (profile), Import / Export on the right
-        header = tk.Frame(dialog, bg=CARD)
-        header.pack(fill="x", padx=20, pady=(16, 10))
-        titles = tk.Frame(header, bg=CARD)
-        titles.pack(side="left")
-        tk.Label(
-            titles, text="Script Groups", font=("Segoe UI Semibold", 15), bg=CARD, fg=UI["text"]
-        ).pack(anchor="w")
-        profile_label = tk.Label(titles, text="", font=UI_FONT_SM, bg=CARD, fg=UI["muted"])
-        profile_label.pack(anchor="w")
-        header_buttons = tk.Frame(header, bg=CARD)
-        header_buttons.pack(side="right")
-
-        # Run bar across the bottom of the window
-        run_wrap = tk.Frame(dialog, bg=SURF)
-        run_wrap.pack(side="bottom", fill="x")
-        tk.Frame(run_wrap, bg=UI["border"], height=1).pack(fill="x")
-        run_bar = tk.Frame(run_wrap, bg=SURF)
-        run_bar.pack(fill="x", padx=20, pady=12)
-
-        body = tk.Frame(dialog, bg=CARD)
-        body.pack(fill="both", expand=True, padx=20, pady=(0, 14))
-        body.columnconfigure(0, weight=1, minsize=270)
-        body.columnconfigure(1, weight=3)
-        body.rowconfigure(0, weight=1)
-
-        # ---- Left: groups ------------------------------------------------
-        _left_outer, left = ui_round_frame(body, fill=SURF, border=UI["border"], radius=10, pad=3)
-        _left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
-        left_head = tk.Frame(left, bg=SURF)
-        left_head.pack(fill="x", padx=12, pady=(12, 8))
-        tk.Label(
-            left_head, text="กลุ่ม", font=("Segoe UI Semibold", 11), bg=SURF, fg=UI["text"]
-        ).pack(side="left")
-        group_buttons = tk.Frame(left, bg=SURF)
-        group_buttons.pack(side="bottom", fill="x", padx=12, pady=12)
-        groups_box = _listbox(left)
-        groups_box.pack(fill="both", expand=True, padx=12)
-
-        # ---- Right: scripts of the selected group --------------------------
-        right = tk.Frame(body, bg=CARD)
-        right.grid(row=0, column=1, sticky="nsew")
-        right_head = tk.Frame(right, bg=CARD)
-        right_head.pack(fill="x", pady=(0, 8))
-        scripts_title = tk.Label(
-            right_head, text="Scripts", font=("Segoe UI Semibold", 11), bg=CARD, fg=UI["text"]
-        )
-        scripts_title.pack(side="left")
-        script_buttons = tk.Frame(right_head, bg=CARD)
-        script_buttons.pack(side="right")
-
-        list_row = tk.Frame(right, bg=CARD)
-        list_row.pack(fill="both", expand=True)
-        order_buttons = tk.Frame(list_row, bg=CARD)
-        order_buttons.pack(side="right", fill="y", padx=(8, 0))
-        scripts_box = _listbox(list_row, height=9)
-        scripts_box.pack(side="left", fill="both", expand=True)
-
-        tk.Label(right, text="SQL preview", font=UI_FONT_LABEL, bg=CARD, fg=UI["muted"]).pack(
-            anchor="w", pady=(10, 4)
-        )
-        preview = scrolledtext.ScrolledText(
-            right,
-            height=7,
-            font=UI_FONT_MONO,
-            wrap=tk.NONE,
-            bg=SURF,
-            fg=UI["text"],
-            bd=0,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=UI["border"],
-            padx=10,
-            pady=8,
-        )
-        preview.pack(fill="both", expand=False)
-        preview.config(state="disabled")
-
-        # ---- helpers -----------------------------------------------------
-        def current_group():
-            sel = groups_box.curselection()
-            if not sel or sel[0] >= len(state["groups"]):
-                return None
-            return state["groups"][sel[0]]
-
-        def current_script_index():
-            sel = scripts_box.curselection()
-            return sel[0] if sel else None
-
-        def show_preview(text_value):
-            preview.config(state="normal")
-            preview.delete("1.0", tk.END)
-            preview.insert("1.0", text_value)
-            preview.config(state="disabled")
-
-        def refresh_groups(select_name=None):
-            profile = self.profile_combo.get()
-            state["profile"] = profile
-            profile_label.config(
-                text=f"เก็บ Script เป็นชุด แยกจาก Saved Jobs · Profile: {profile or '-'}"
-            )
-            previous = current_group()
-            keep = select_name or (previous["name"] if previous else None)
-            state["groups"] = _usable_profile_groups(self.script_groups, profile)
-            groups_box.delete(0, tk.END)
-            for g in state["groups"]:
-                groups_box.insert(tk.END, f"{g['name']}  ({len(g.get('scripts', []))})")
-            index = 0
-            for i, g in enumerate(state["groups"]):
-                if g["name"] == keep:
-                    index = i
-            if state["groups"]:
-                groups_box.selection_set(index)
-                groups_box.see(index)
-            refresh_scripts()
-
-        def refresh_scripts(select_index=None, select_none: bool = False):
-            # select_none: list the scripts but select none (handoff group-only)
-            group = current_group()
-            scripts_box.delete(0, tk.END)
-            if group is None:
-                scripts_title.config(text="Scripts")
-                show_preview(
-                    "No group yet — click '+ New Group' to create one."
-                    if not state["groups"]
-                    else ""
-                )
-                update_buttons()
-                return
-            scripts = group.setdefault("scripts", [])
-            scripts_title.config(text=f"{group['name']}   ·   {len(scripts)} scripts · รันตามลำดับ")
-            for number, script in enumerate(scripts, 1):
-                scripts_box.insert(tk.END, f"{number}. {script.get('name', '')}")
-            if scripts and select_none:
-                show_preview("")
-            elif scripts:
-                index = 0 if select_index is None else max(0, min(select_index, len(scripts) - 1))
-                scripts_box.selection_set(index)
-                scripts_box.see(index)
-                show_preview(_query_text(scripts[index]))
-            else:
-                show_preview("This group has no scripts yet — add one with the buttons below.")
-            update_buttons()
-
-        def set_enabled(btn, enabled):
-            btn.config(state="normal" if enabled else "disabled")
-
-        def update_buttons():
-            has_group = current_group() is not None
-            has_scripts = has_group and bool(current_group().get("scripts"))
-            has_script = has_scripts and current_script_index() is not None
-            for btn in (rename_btn, delete_group_btn, add_editor_btn, add_jobs_btn):
-                set_enabled(btn, has_group)
-            for btn in (edit_btn, delete_script_btn, up_btn, down_btn):
-                set_enabled(btn, has_script)
-            for btn in (run_btn, export_btn):
-                set_enabled(btn, has_scripts and not self._is_busy())
-            set_enabled(run_script_btn, has_script and not self._is_busy())
-
-        def on_script_select(_event=None):
-            group = current_group()
-            index = current_script_index()
-            if group is not None and index is not None:
-                show_preview(_query_text(group["scripts"][index]))
-            update_buttons()
-
-        def name_taken(name, ignore=None):
-            return any(
-                g is not ignore and g["name"].lower() == name.lower() for g in state["groups"]
-            )
-
-        def save_or_rollback(
-            snapshot: list,  # deep copy of self.script_groups
-            select_name: Optional[str],
-            select_index: Optional[int],
-        ) -> bool:
-            """Save; on failure put self.script_groups back (in place) and redraw from it."""
-            if self.save_script_groups():
-                return True
-            self.script_groups[:] = snapshot
-            refresh_groups(select_name=select_name)
-            if select_index is not None:
-                refresh_scripts(select_index=select_index)
-            return False
-
-        # ---- group actions -------------------------------------------------
-        def new_group():
-            if not self.profile_combo.get():
-                messagebox.showwarning(
-                    "Script Groups", "Please select a profile first", parent=dialog
-                )
-                return
-            name = self._ask_group_text(dialog, "New Group", "Group name:")
-            if not name:
-                return
-            if name_taken(name):
-                messagebox.showwarning(
-                    "Script Groups", f"Group '{name}' already exists", parent=dialog
-                )
-                return
-            previous = current_group()
-            prev_name = previous["name"] if previous else None
-            prev_index = current_script_index()
-            snapshot = copy.deepcopy(self.script_groups)
-            self.script_groups.append(
-                {
-                    "name": name,
-                    "profile": self.profile_combo.get(),
-                    "created": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "scripts": [],
-                }
-            )
-            if not save_or_rollback(snapshot, prev_name, prev_index):
-                return
-            refresh_groups(select_name=name)
-
-        def rename_group():
-            group = current_group()
-            if group is None:
-                return
-            name = self._ask_group_text(dialog, "Rename Group", "New group name:", group["name"])
-            if not name or name == group["name"]:
-                return
-            if name_taken(name, ignore=group):
-                messagebox.showwarning(
-                    "Script Groups", f"Group '{name}' already exists", parent=dialog
-                )
-                return
-            prev_name = group["name"]
-            prev_index = current_script_index()
-            snapshot = copy.deepcopy(self.script_groups)
-            group["name"] = name
-            if not save_or_rollback(snapshot, prev_name, prev_index):
-                return
-            refresh_groups(select_name=name)
-
-        def delete_group():
-            group = current_group()
-            if group is None:
-                return
-            count = len(group.get("scripts", []))
-            if not messagebox.askyesno(
-                "Delete Group",
-                f"Delete group '{group['name']}' and its {count} script(s)?\n\n"
-                "Saved Jobs are not affected. This cannot be undone.",
-                parent=dialog,
-            ):
-                return
-            prev_name = group["name"]
-            prev_index = current_script_index()
-            snapshot = copy.deepcopy(self.script_groups)
-            self.script_groups.remove(group)
-            if not save_or_rollback(snapshot, prev_name, prev_index):
-                return
-            refresh_groups()
-
-        # ---- script actions ------------------------------------------------
-        def add_sql():
-            group = current_group()
-            if group is None:
-                return
-            result = self._edit_group_script_dialog(dialog, f"Add SQL to '{group['name']}'")
-            if not result:
-                return
-            result["created"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
-            prev_name = group["name"]
-            prev_index = current_script_index()
-            snapshot = copy.deepcopy(self.script_groups)
-            group["scripts"].append(result)
-            if not save_or_rollback(snapshot, prev_name, prev_index):
-                return
-            refresh_groups()
-            refresh_scripts(select_index=len(group["scripts"]) - 1)
-
-        def add_from_jobs():
-            group = current_group()
-            if group is None:
-                return
-            jobs = self._current_profile_jobs()
-            if not jobs:
-                messagebox.showinfo(
-                    "Script Groups", "This profile has no saved jobs", parent=dialog
-                )
-                return
-            chosen = self._pick_jobs_dialog(dialog, jobs)
-            if not chosen:
-                return
-            prev_name = group["name"]
-            prev_index = current_script_index()
-            snapshot = copy.deepcopy(self.script_groups)
-            for job in chosen:
-                copy_ = json.loads(
-                    json.dumps({k: v for k, v in job.items() if not k.startswith("_")}, default=str)
-                )
-                copy_.pop("run_index", None)
-                copy_.pop("profile", None)
-                copy_["created"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
-                group["scripts"].append(copy_)
-            if not save_or_rollback(snapshot, prev_name, prev_index):
-                return
-            refresh_groups()
-            refresh_scripts(select_index=len(group["scripts"]) - 1)
-
-        def edit_script(_event=None):
-            group = current_group()
-            index = current_script_index()
-            if group is None or index is None:
-                return
-            script = group["scripts"][index]
-            result = self._edit_group_script_dialog(dialog, "Edit Script", script)
-            if not result:
-                return
-            prev_name = group["name"]
-            snapshot = copy.deepcopy(self.script_groups)
-            script.pop("sql_template", None)
-            script.pop("excel_parameters", None)
-            script.update(result)
-            if not save_or_rollback(snapshot, prev_name, index):
-                return
-            refresh_scripts(select_index=index)
-
-        def delete_script():
-            group = current_group()
-            index = current_script_index()
-            if group is None or index is None:
-                return
-            script = group["scripts"][index]
-            if not messagebox.askyesno(
-                "Delete Script",
-                f"Remove '{script.get('name', '')}' from group '{group['name']}'?",
-                parent=dialog,
-            ):
-                return
-            prev_name = group["name"]
-            snapshot = copy.deepcopy(self.script_groups)
-            del group["scripts"][index]
-            if not save_or_rollback(snapshot, prev_name, index):
-                return
-            refresh_groups()
-            refresh_scripts(select_index=index)
-
-        def move_script(step):
-            group = current_group()
-            index = current_script_index()
-            if group is None or index is None:
-                return
-            target = index + step
-            scripts = group["scripts"]
-            if 0 <= target < len(scripts):
-                prev_name = group["name"]
-                snapshot = copy.deepcopy(self.script_groups)
-                scripts[index], scripts[target] = scripts[target], scripts[index]
-                if not save_or_rollback(snapshot, prev_name, index):
-                    return
-                refresh_scripts(select_index=target)
-
-        def group_jobs(group):
-            profile = state["profile"]
-            return [
-                dict(script, profile=profile, query=_query_text(script))
-                for script in group.get("scripts", [])
-            ]
-
-        def run_group():
-            group = current_group()
-            if group is None or not group.get("scripts"):
-                return
-            if not self.engine:
-                messagebox.showerror("Error", "Please connect to database first", parent=dialog)
-                return
-            # run_selected_job refuses (and logs why) while another run is in progress
-            self.run_selected_job(jobs_override=group_jobs(group))
-
-        def run_script():
-            # Only the selected Script - never group_jobs()/run_group (R21-D1)
-            if current_group() is None or current_script_index() is None:
-                return
-            if not self.engine:
-                # same check/parent as Run Group, so the box is not behind this window
-                messagebox.showerror("Error", "Please connect to database first", parent=dialog)
-                return
-            self.run_group_script(current_group(), current_script_index(), state["profile"])
-
-        def export_group():
-            group = current_group()
-            if group is None or not group.get("scripts"):
-                return
-            self.export_jobs_to_excel(jobs_override=group_jobs(group), file_prefix=group["name"])
-
-        # ---- backup: export / import -----------------------------------------
-        def export_groups():
-            self.export_script_groups(dialog, state["groups"], state["profile"], current_group())
-
-        def import_groups():
-            self.import_script_groups(dialog)
-
-        # ---- buttons -------------------------------------------------------
-        KIND = {
-            "#27ae60": "success",
-            "#3498db": "secondary",
-            "#e74c3c": "danger",
-            "#95a5a6": "secondary",
-        }
-
-        def _btn(parent, text, command, color="#95a5a6", size="sm", **pack):
-            b = ui_rbutton(parent, text, command, kind=KIND.get(color, "secondary"), size=size)
-            b.pack(**pack)
-            return b
-
-        _btn(left_head, "＋ New Group", new_group, "#27ae60", side="right")
-        _btn(header_buttons, "⇧  Import Groups", import_groups, side="left", padx=(0, 6))
-        _btn(header_buttons, "⇩  Export Groups", export_groups, side="left")
-        rename_btn = _btn(group_buttons, "✎  Rename", rename_group, side="left", padx=(0, 6))
-        delete_group_btn = _btn(group_buttons, "🗑  Delete", delete_group, "#e74c3c", side="left")
-
-        up_btn = _btn(
-            order_buttons, "↑", lambda: move_script(-1), side="top", pady=(0, 4), fill="x"
-        )
-        down_btn = _btn(
-            order_buttons, "↓", lambda: move_script(1), side="top", pady=(0, 12), fill="x"
-        )
-        edit_btn = _btn(order_buttons, "✎ Edit", edit_script, side="top", pady=(0, 4), fill="x")
-        delete_script_btn = _btn(
-            order_buttons, "🗑 Remove", delete_script, "#e74c3c", side="top", fill="x"
-        )
-
-        add_editor_btn = _btn(script_buttons, "＋ Add SQL", add_sql, side="left", padx=(0, 6))
-        add_jobs_btn = _btn(script_buttons, "🕘  From Saved Jobs", add_from_jobs, side="left")
-
-        # Run Script: left of Run Group, same look; never default, no <Return>, no focus (R21-D8)
-        run_script_btn = _btn(
-            run_bar, "▶  Run Script", run_script, "#27ae60", size="md", side="left", padx=(0, 8)
-        )
-        run_script_btn.configure(takefocus=False)
-        run_btn = _btn(
-            run_bar, "▶  Run Group", run_group, "#27ae60", size="md", side="left", padx=(0, 8)
-        )
-        export_btn = _btn(run_bar, "⇩  Export Group to Excel", export_group, size="md", side="left")
-
-        def group_run_idle_state():
-            group = current_group()
-            return "normal" if group is not None and group.get("scripts") else "disabled"
-
-        def script_run_idle_state():
-            has_script = current_group() is not None and current_script_index() is not None
-            return "normal" if has_script else "disabled"
-
-        for btn in (run_btn, export_btn):
-            self._register_run_lock_button(btn, group_run_idle_state)
-        self._register_run_lock_button(run_script_btn, script_run_idle_state)
-        stop_group_btn = ui_rbutton(run_bar, "⏹  Stop", self.stop_running_queries, "danger", "md")
-        stop_group_btn.pack(side="left", padx=8)
-        self._register_stop_button(stop_group_btn)
-        self._result_windows_checkbox(run_bar, UI["surface"]).pack(side="right")
-
-        groups_box.bind("<<ListboxSelect>>", lambda _e: refresh_scripts())
-        groups_box.bind("<Double-Button-1>", lambda _e: rename_group())
-        scripts_box.bind("<<ListboxSelect>>", on_script_select)
-        scripts_box.bind("<Double-Button-1>", edit_script)
-
-        # Follow the main window's profile while the window stays open
-        def _on_focus(_event=None):
-            if state["profile"] != self.profile_combo.get():
-                refresh_groups()
-
-        dialog.bind("<FocusIn>", _on_focus, add="+")
-
-        # Lets an import from outside this window (sidebar) refresh its list
-        def registered(name=None):
-            refresh_groups(select_name=name)
-
-        self._script_groups_refresh = registered
-
-        # Planning Progress handoff (R20-T4, R23): select only - never run, focus the list.
-        # script_index None = group-only: select the group, no script.
-        def select_target(group_name: str, script_index: Optional[int]) -> bool:
-            refresh_groups(select_name=group_name)
-            group = current_group()
-            if group is None or group.get("name") != group_name:
-                return False
-            if script_index is None:
-                refresh_scripts(select_none=True)
-                groups_box.focus_set()
-                return True
-            if not 0 <= script_index < len(group.get("scripts", [])):
-                return False
-            refresh_scripts(select_index=script_index)
-            scripts_box.focus_set()
-            return True
-
-        self._script_groups_select = select_target
-
-        def _on_destroy(event):
-            # <Destroy> of every child widget also reaches the Toplevel binding
-            if event.widget is dialog and self._script_groups_select is select_target:
-                self._script_groups_select = None
-            if event.widget is dialog and self._script_groups_refresh is registered:
-                self._script_groups_refresh = None
-
-        dialog.bind("<Destroy>", _on_destroy, add="+")
-
-        refresh_groups()
+        _ScriptGroupsWindow(self)
 
     def save_preset_dialog(self):
         """Save current jobs as a preset"""
@@ -7463,1017 +9530,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         self.db_port.delete(0, tk.END)
         self.db_port.insert(0, port_defaults.get(db_type, "5432"))
 
-    def load_table_data_dialog(self):
-        """ENHANCED: Load table data with smart auto-sync and templates"""
-        try:
-            # Check if table data file exists
-            if not os.path.exists(self.table_data_file):
-                messagebox.showinfo(
-                    "No Table Data",
-                    "No table data found from Mail Notify Tool.\n\n"
-                    "Please:\n"
-                    "1. Select tables in Mail Notify Tool\n"
-                    "2. Click 'Run SQL Scripts' button\n"
-                    "3. Table data will be automatically exported",
-                )
-                return
-
-            # ==================================================
-            # FORCE CLEAR OLD CACHE
-            # ==================================================
-
-            self.loaded_table_data = None
-
-            if hasattr(self, "saved_table_mappings"):
-                self.saved_table_mappings = dict(self.saved_table_mappings)
-
-            # Force reload latest file
-            with open(self.table_data_file, "r", encoding="utf-8") as f:
-                self.loaded_table_data = json.load(f)
-
-            # Update file timestamp
-            self.last_table_data_mtime = os.path.getmtime(self.table_data_file)
-
-            tables = self.loaded_table_data.get("tables", {})
-
-            if not tables:
-                messagebox.showinfo(
-                    "No Tables",
-                    "No tables found in exported data.\n\n"
-                    "Please select tables in Mail Notify Tool first.",
-                )
-                return
-
-            # Show ENHANCED table selection dialog
-            self.show_enhanced_table_data_selection_dialog(tables)
-
-        except Exception as e:
-            messagebox.showerror("Load Error", f"Failed to load table data:\n{str(e)}")
-
-    def show_enhanced_table_data_selection_dialog(self, tables):
-        """ENHANCED: Smart table data selection with auto-sync and templates"""
-        dialog = self._create_centered_dialog("📊 Smart Table Data Manager", 1200, 850)
-
-        # Suppress main canvas mousewheel scroll while dialog is open
-        self.canvas.unbind_all("<MouseWheel>")
-
-        def _restore_main_scroll(e=None):
-            self.canvas.bind_all("<MouseWheel>", self._main_mousewheel)
-
-        dialog.bind("<Destroy>", _restore_main_scroll)
-
-        # Content frame
-        content_frame = tk.Frame(dialog, bg="#ffffff", relief="solid", bd=1)
-        content_frame.pack(fill="both", expand=True, padx=15, pady=15)
-
-        # Title with status indicator
-        title_frame = tk.Frame(content_frame, bg="#ffffff")
-        title_frame.pack(fill="both", pady=(10, 15))
-
-        tk.Label(
-            title_frame,
-            text="📊 Smart Table Data Manager",
-            font=("Arial", 14, "bold"),
-            bg="#ffffff",
-            fg="#2c3e50",
-        ).pack(side="left")
-
-        # Auto-sync status indicator
-        self.sync_status_label = tk.Label(
-            title_frame,
-            text="🔴 Auto-sync OFF",
-            font=("Arial", 9, "bold"),
-            bg="#ffffff",
-            fg="#e74c3c",
-        )
-        self.sync_status_label.pack(side="right", padx=10)
-
-        # Info section with file monitoring
-        info_frame = tk.Frame(content_frame, bg="#e8f4f8", relief="solid", bd=1)
-        info_frame.pack(fill="both", pady=(0, 10))
-
-        phase = self.loaded_table_data.get("phase", "N/A")
-        timestamp = self.loaded_table_data.get("timestamp", "N/A")
-
-        info_text = f"📋 Phase: {phase} | 🕒 Exported: {timestamp} | 📊 Tables: {len(tables)}"
-
-        tk.Label(info_frame, text=info_text, font=("Arial", 10), bg="#e8f4f8", fg="#2c3e50").pack(
-            pady=8, padx=10
-        )
-
-        # NEW: Quick Actions Bar
-        quick_actions = tk.Frame(content_frame, bg="#f8f9fa", relief="solid", bd=1)
-        quick_actions.pack(fill="both", pady=(0, 10))
-
-        tk.Label(
-            quick_actions,
-            text="⚡ Quick Actions:",
-            font=("Arial", 10, "bold"),
-            bg="#f8f9fa",
-            fg="#2c3e50",
-        ).pack(side="left", padx=10, pady=8)
-        tk.Button(
-            quick_actions,
-            text="🔄 Reload Latest Data",
-            command=self.load_table_data_dialog,
-            bg="#e67e22",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            relief="flat",
-            padx=12,
-            pady=4,
-        ).pack(side="left", padx=2)
-
-        tk.Button(
-            quick_actions,
-            text="🔄 Enable Auto-Sync",
-            command=lambda: self.toggle_auto_sync(True),
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            relief="flat",
-            padx=12,
-            pady=4,
-        ).pack(side="left", padx=2)
-
-        tk.Button(
-            quick_actions,
-            text="💾 Save as Template",
-            command=lambda: self.save_query_template_dialog(),
-            bg="#3498db",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            relief="flat",
-            padx=12,
-            pady=4,
-        ).pack(side="left", padx=2)
-
-        tk.Button(
-            quick_actions,
-            text="📋 Load Template",
-            command=lambda: self.load_query_template_dialog(tables),
-            bg="#9b59b6",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            relief="flat",
-            padx=12,
-            pady=4,
-        ).pack(side="left", padx=2)
-
-        tk.Button(
-            quick_actions,
-            text="🎯 Smart Map All",
-            command=lambda: self.smart_map_all_tables(tables),
-            bg="#e67e22",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            relief="flat",
-            padx=12,
-            pady=4,
-        ).pack(side="left", padx=2)
-
-        # Main content - Enhanced 3-column layout
-        main_content = tk.Frame(content_frame, bg="#ffffff")
-        main_content.pack(fill="both", expand=True, pady=(0, 10))
-
-        # LEFT: Table Selection (30%)
-        left_frame = tk.Frame(main_content, bg="#ffffff", width=300)
-        left_frame.pack(side="left", fill="both", expand=False, padx=(10, 5))
-        left_frame.pack_propagate(False)
-
-        table_frame = tk.LabelFrame(
-            left_frame,
-            text="① Select Table",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#27ae60",
-            relief="groove",
-            bd=2,
-        )
-        table_frame.pack(fill="both", expand=True)
-
-        # Table list with icons
-        table_list_frame = tk.Frame(table_frame, bg="#ffffff")
-        table_list_frame.pack(fill="both", expand=True, padx=10, pady=10)
-
-        table_scrollbar = tk.Scrollbar(table_list_frame)
-        table_scrollbar.pack(side="right", fill="y")
-
-        table_listbox = tk.Listbox(
-            table_list_frame,
-            yscrollcommand=table_scrollbar.set,
-            font=("Arial", 10),
-            selectmode=tk.SINGLE,
-            exportselection=False,
-            bg="white",
-            selectbackground="#3498db",
-            selectforeground="white",
-        )
-        table_listbox.pack(side="left", fill="both", expand=True)
-        table_scrollbar.config(command=table_listbox.yview)
-
-        table_names = list(tables.keys())
-        for table_name in table_names:
-            table_info = tables[table_name]
-            # Add indicator if table has saved mapping
-            has_mapping = table_name in self.saved_table_mappings
-            icon = "📌" if has_mapping else "📊"
-            table_listbox.insert("end", f"{icon} {table_name} ({table_info['columns']} cols)")
-
-        # MIDDLE: Column Selection with Multi-Select (35%)
-        middle_frame = tk.Frame(main_content, bg="#ffffff", width=350)
-        middle_frame.pack(side="left", fill="both", expand=False, padx=5)
-        middle_frame.pack_propagate(False)
-
-        column_frame = tk.LabelFrame(
-            middle_frame,
-            text="② Select Columns",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#3498db",
-            relief="groove",
-            bd=2,
-        )
-        column_frame.pack(fill="both", expand=True)
-
-        # Column controls
-        column_control_frame = tk.Frame(column_frame, bg="#ffffff")
-        column_control_frame.pack(fill="both", padx=10, pady=(10, 5))
-
-        tk.Label(
-            column_control_frame,
-            text="💡 Ctrl+Click for multiple",
-            font=("Arial", 8, "italic"),
-            bg="#ffffff",
-            fg="#7f8c8d",
-        ).pack(side="left")
-
-        def select_all_columns():
-            column_listbox.select_set(0, tk.END)
-            update_preview()
-
-        def clear_all_columns():
-            column_listbox.selection_clear(0, tk.END)
-            update_preview()
-
-        tk.Button(
-            column_control_frame,
-            text="✅ All",
-            command=select_all_columns,
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 7, "bold"),
-            padx=6,
-            pady=2,
-        ).pack(side="right", padx=(2, 0))
-
-        tk.Button(
-            column_control_frame,
-            text="❌ Clear",
-            command=clear_all_columns,
-            bg="#e74c3c",
-            fg="white",
-            font=("Arial", 7, "bold"),
-            padx=6,
-            pady=2,
-        ).pack(side="right")
-
-        column_list_frame = tk.Frame(column_frame, bg="#ffffff")
-        column_list_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-
-        column_scrollbar = tk.Scrollbar(column_list_frame)
-        column_scrollbar.pack(side="right", fill="y")
-
-        column_listbox = tk.Listbox(
-            column_list_frame,
-            yscrollcommand=column_scrollbar.set,
-            font=("Arial", 10),
-            selectmode=tk.EXTENDED,
-            exportselection=False,
-            bg="white",
-            selectbackground="#3498db",
-            selectforeground="white",
-        )
-        column_listbox.pack(side="left", fill="both", expand=True)
-        column_scrollbar.config(command=column_listbox.yview)
-
-        # RIGHT: Options & Preview (35%)
-        right_frame = tk.Frame(main_content, bg="#ffffff")
-        right_frame.pack(side="right", fill="both", expand=True, padx=(5, 10))
-
-        # Insert Mode
-        mode_frame = tk.LabelFrame(
-            right_frame,
-            text="③ Insert Mode",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#9b59b6",
-            relief="groove",
-            bd=2,
-        )
-        mode_frame.pack(fill="both", pady=(0, 8))
-
-        insert_mode_var = tk.StringVar(value="raw")
-
-        mode_inner = tk.Frame(mode_frame, bg="#ffffff")
-        mode_inner.pack(fill="both", padx=10, pady=8)
-
-        tk.Radiobutton(
-            mode_inner,
-            text="📝 Raw Data (direct insert)",
-            variable=insert_mode_var,
-            value="raw",
-            font=("Arial", 9),
-            bg="#ffffff",
-            command=lambda: update_preview(),
-        ).pack(anchor="w", pady=2)
-
-        tk.Radiobutton(
-            mode_inner,
-            text="🔤 Variable (for templates)",
-            variable=insert_mode_var,
-            value="variable",
-            font=("Arial", 9),
-            bg="#ffffff",
-            command=lambda: update_preview(),
-        ).pack(anchor="w", pady=2)
-
-        # NEW: Auto-Sync Settings
-        sync_frame = tk.LabelFrame(
-            right_frame,
-            text="🔄 Auto-Sync Settings",
-            font=("Arial", 11, "bold"),
-            bg="#ffffff",
-            fg="#e67e22",
-        )
-        sync_frame.pack(fill="both", pady=(0, 8))
-
-        sync_inner = tk.Frame(sync_frame, bg="#ffffff")
-        sync_inner.pack(fill="both", padx=10, pady=8)
-
-        sync_enabled = tk.Checkbutton(
-            sync_inner,
-            text="Enable auto-sync when file changes",
-            variable=self.auto_sync_enabled,
-            font=("Arial", 9),
-            bg="#ffffff",
-            command=lambda: self.toggle_auto_sync(self.auto_sync_enabled.get()),
-        )
-        sync_enabled.pack(anchor="w", pady=2)
-
-        interval_frame = tk.Frame(sync_inner, bg="#ffffff")
-        interval_frame.pack(fill="both", pady=(5, 0))
-
-        tk.Label(interval_frame, text="Check interval:", font=("Arial", 9), bg="#ffffff").pack(
-            side="left"
-        )
-
-        interval_var = tk.StringVar(value="300")
-        interval_entry = tk.Entry(
-            interval_frame, textvariable=interval_var, width=5, font=("Arial", 9)
-        )
-        interval_entry.pack(side="left", padx=5)
-
-        tk.Label(interval_frame, text="seconds", font=("Arial", 9), bg="#ffffff").pack(side="left")
-
-        def update_sync_interval():
-            try:
-                self.sync_interval_seconds = int(interval_var.get())
-                if self.auto_sync_enabled.get():
-                    self.schedule_next_sync_check()
-            except (ValueError, tk.TclError):
-                pass  # ค่าไม่ใช่ตัวเลข: คงค่าเดิม
-
-        tk.Button(
-            interval_frame,
-            text="✓",
-            command=update_sync_interval,
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            padx=4,
-            pady=1,
-        ).pack(side="left", padx=2)
-
-        # Preview
-        preview_frame = tk.LabelFrame(
-            right_frame, text="👁️ Preview", font=("Arial", 11, "bold"), bg="#ffffff", fg="#e67e22"
-        )
-        preview_frame.pack(fill="both", expand=True)
-
-        preview_text_frame = tk.Frame(preview_frame, bg="#ffffff")
-        preview_text_frame.pack(fill="both", expand=True, padx=10, pady=10)
-
-        preview_scrollbar = tk.Scrollbar(preview_text_frame)
-        preview_scrollbar.pack(side="right", fill="y")
-
-        preview_text = tk.Text(
-            preview_text_frame,
-            height=15,
-            font=("Courier", 8),
-            bg="#f8f9fa",
-            state="disabled",
-            wrap=tk.WORD,
-            yscrollcommand=preview_scrollbar.set,
-        )
-        preview_text.pack(side="left", fill="both", expand=True)
-        preview_scrollbar.config(command=preview_text.yview)
-
-        # Update preview function
-        def update_preview(event=None):
-            table_selection = table_listbox.curselection()
-            column_selections = column_listbox.curselection()
-
-            preview_text.configure(state="normal")
-            preview_text.delete(1.0, tk.END)
-
-            if not table_selection:
-                preview_text.insert(tk.END, "Select a table first")
-                preview_text.configure(state="disabled")
-                return
-
-            selected_table = table_names[table_selection[0]]
-            table_data = tables[selected_table]
-            column_data_dict = table_data.get("column_data", {})
-
-            if not column_selections:
-                preview_text.insert(tk.END, f"Table: {selected_table}\n")
-                preview_text.insert(tk.END, f"{'='*50}\n\n")
-                preview_text.insert(tk.END, f"Columns ({len(column_data_dict)}):\n\n")
-                for col_name in column_data_dict.keys():
-                    preview_text.insert(tk.END, f"  • {col_name}\n")
-                preview_text.insert(tk.END, "\n💡 Select columns to preview")
-                preview_text.configure(state="disabled")
-                return
-
-            column_names = list(column_data_dict.keys())
-            selected_columns = [column_names[i] for i in column_selections]
-
-            preview_text.insert(tk.END, f"📊 {selected_table}\n")
-            preview_text.insert(tk.END, f"Selected: {len(selected_columns)} column(s)\n")
-            preview_text.insert(tk.END, f"{'='*50}\n\n")
-
-            for col_name in selected_columns:
-                column_values = column_data_dict[col_name]
-                preview_text.insert(tk.END, f"📌 {col_name}  ({len(column_values)} values)\n")
-
-                # Show ALL values
-                for i, value in enumerate(column_values, 1):
-                    preview_text.insert(tk.END, f"   {i}. {value}\n")
-
-                preview_text.insert(tk.END, f"\n{'─'*50}\n\n")
-
-            preview_text.configure(state="disabled")
-
-        # Table selection handler
-        def on_table_select(event):
-            column_listbox.delete(0, tk.END)
-
-            table_selection = table_listbox.curselection()
-            if not table_selection:
-                return
-
-            selected_table = table_names[table_selection[0]]
-            table_data = tables[selected_table]
-            column_data_dict = table_data.get("column_data", {})
-
-            # Populate columns with mapping indicators
-            for col_name in column_data_dict.keys():
-                col_values = column_data_dict[col_name]
-                # Check if this column has saved mapping
-                has_mapping = (
-                    selected_table in self.saved_table_mappings
-                    and col_name in self.saved_table_mappings[selected_table]
-                )
-                icon = "📌" if has_mapping else "📋"
-                column_listbox.insert("end", f"{icon} {col_name} ({len(col_values)} vals)")
-
-            update_preview()
-
-            # Auto-select columns if mapping exists
-            if selected_table in self.saved_table_mappings:
-                saved_cols = self.saved_table_mappings[selected_table]
-                all_cols = list(column_data_dict.keys())
-                for saved_col in saved_cols:
-                    if saved_col in all_cols:
-                        idx = all_cols.index(saved_col)
-                        column_listbox.selection_set(idx)
-                update_preview()
-
-        # Bind events
-        table_listbox.bind("<<ListboxSelect>>", on_table_select)
-        column_listbox.bind("<<ListboxSelect>>", update_preview)
-        table_listbox.bind("<ButtonRelease-1>", on_table_select)
-        column_listbox.bind("<ButtonRelease-1>", update_preview)
-
-        # Auto-select first table
-        if table_names:
-            table_listbox.selection_set(0)
-            table_listbox.event_generate("<<ListboxSelect>>")
-            on_table_select(None)
-
-        # Action Buttons
-        button_frame = tk.Frame(content_frame, bg="#ffffff")
-        button_frame.pack(fill="both", pady=(0, 10))
-
-        def insert_and_save_mapping():
-            table_selection = table_listbox.curselection()
-            column_selections = column_listbox.curselection()
-
-            if not table_selection or not column_selections:
-                messagebox.showwarning(
-                    "No Selection", "Please select table and column(s)", parent=dialog
-                )
-                return
-
-            selected_table = table_names[table_selection[0]]
-            table_data = tables[selected_table]
-            column_data_dict = table_data.get("column_data", {})
-
-            column_names = list(column_data_dict.keys())
-            selected_columns = [column_names[i] for i in column_selections]
-
-            insert_mode = insert_mode_var.get()
-            cursor_pos = self.sql_context.index(tk.INSERT)
-
-            inserted_items = []
-
-            for col_name in selected_columns:
-                column_values = column_data_dict[col_name]
-
-                if insert_mode == "variable":
-                    variable_name = table_variable_name(selected_table, col_name)
-
-                    self.sql_context.insert(cursor_pos, variable_name + " ")
-                    inserted_items.append(f"Variable: {variable_name}")
-                else:
-                    insert_db_type = literal_db_type(self)
-                    formatted_vals = [format_sql_value(v, insert_db_type) for v in column_values]
-                    # Normalize column name: strip spaces for SQL matching
-                    col_lower = col_name.lower().replace(" ", "")
-                    if len(formatted_vals) == 1:
-                        new_expr = f"{col_lower} = {formatted_vals[0]}"
-                    else:
-                        vals_joined = ", ".join(formatted_vals)
-                        new_expr = f"{col_lower} in ({vals_joined})"
-
-                    # Smart replace: update existing condition, or append after bare column name
-
-                    current_sql = self.sql_context.get(1.0, tk.END).rstrip("\n")
-                    col_esc = re.escape(col_lower)
-
-                    # Case 1: column already has IN(...) or = value → replace the full condition
-                    pattern_with_cond = re.compile(
-                        rf'({col_esc})\s*(?:in\s*\([^)]*\)|=\s*(?:\'[^\']*\'|"[^"]*"|\S+))',
-                        re.IGNORECASE,
-                    )
-                    # Case 2: column exists at end of string or followed only by whitespace/EOL → append condition
-                    pattern_bare = re.compile(rf"({col_esc})\s*$", re.IGNORECASE | re.MULTILINE)
-
-                    if pattern_with_cond.search(current_sql):
-                        # function replacement: backslashes in values stay literal
-                        new_sql = pattern_with_cond.sub(lambda m: new_expr, current_sql, count=1)
-                        self.sql_context.delete(1.0, tk.END)
-                        self.sql_context.insert(1.0, new_sql)
-                        inserted_items.append(f"Updated: {new_expr[:100]}")
-                    elif pattern_bare.search(current_sql):
-                        if len(formatted_vals) == 1:
-                            suffix = f" = {formatted_vals[0]}"
-                        else:
-                            vals_joined2 = ", ".join(formatted_vals)
-                            suffix = f" in ({vals_joined2})"
-                        new_sql = pattern_bare.sub(
-                            lambda m: m.group(1) + suffix, current_sql, count=1
-                        )
-                        self.sql_context.delete(1.0, tk.END)
-                        self.sql_context.insert(1.0, new_sql)
-                        inserted_items.append(f"Updated: {new_expr[:100]}")
-                    else:
-                        self.sql_context.insert(cursor_pos, new_expr + " ")
-                        inserted_items.append(f"SQL: {new_expr[:100]}")
-
-            # Save mapping
-            if selected_table not in self.saved_table_mappings:
-                self.saved_table_mappings[selected_table] = []
-            self.saved_table_mappings[selected_table] = selected_columns
-            mapping_saved = self.save_table_mappings()
-
-            success_msg = f"✅ Inserted {len(selected_columns)} column(s)!\n"
-            if mapping_saved:
-                success_msg += "📌 Mapping saved for future use\n"
-            success_msg += "\n"
-            success_msg += "\n".join(inserted_items)
-
-            if insert_mode == "variable" and self.auto_sync_enabled.get():
-                success_msg += (
-                    "\n\n🔄 Auto-sync enabled - variables use the latest data on every Run"
-                )
-
-            messagebox.showinfo("Success", success_msg, parent=dialog)
-            dialog.destroy()
-
-        tk.Button(
-            button_frame,
-            text="📝 Insert & Save Mapping",
-            command=insert_and_save_mapping,
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            padx=20,
-            pady=6,
-        ).pack(side="left")
-
-        cancel_btn = tk.Button(
-            button_frame,
-            text="✖ Cancel",
-            width=12,
-            height=2,
-            bg="#95a5a6",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            command=dialog.destroy,
-        )
-
-        cancel_btn.pack(side="left", padx=5)
-
-    # NEW: Auto-sync methods
-
-    def toggle_auto_sync(self, enabled):
-        """Toggle auto-sync on/off"""
-        if enabled:
-            self.auto_sync_enabled.set(True)
-            self.sync_status_label.config(text="🟢 Auto-sync ON", fg="#27ae60")
-            self.schedule_next_sync_check()
-            self.results_text.insert(tk.END, "🔄 Auto-sync enabled\n")
-            self.results_text.insert(tk.END, f"   Checking every {self.sync_interval_seconds}s\n\n")
-        else:
-            self.auto_sync_enabled.set(False)
-            self.sync_status_label.config(text="🔴 Auto-sync OFF", fg="#e74c3c")
-            if self.sync_timer_id:
-                self.root.after_cancel(self.sync_timer_id)
-                self.sync_timer_id = None
-            self.results_text.insert(tk.END, "⏸️ Auto-sync disabled\n\n")
-        self.results_text.see(tk.END)
-
-    def schedule_next_sync_check(self):
-        """Schedule next sync check"""
-        if self.sync_timer_id:
-            self.root.after_cancel(self.sync_timer_id)
-
-        if self.auto_sync_enabled.get():
-            self.sync_timer_id = self.root.after(
-                self.sync_interval_seconds * 1000,  # Convert to milliseconds
-                self.check_and_sync_table_data,
-            )
-
-    def check_and_sync_table_data(self):
-        """Check if table data file has changed and auto-sync"""
-        try:
-            if not os.path.exists(self.table_data_file):
-                self.schedule_next_sync_check()
-                return
-
-            # Check file modification time
-            current_mtime = os.path.getmtime(self.table_data_file)
-
-            if self.last_table_data_mtime is None:
-                self.last_table_data_mtime = current_mtime
-                self.schedule_next_sync_check()
-                return
-
-            # File has been modified
-            if current_mtime > self.last_table_data_mtime:
-                # Parse into a local first: a half-written or invalid file
-                # keeps the last good data and is retried on the next check
-                try:
-                    with open(self.table_data_file, "r", encoding="utf-8") as f:
-                        new_data = json.load(f)
-                except (OSError, ValueError) as error:
-                    logging.getLogger("database_connect_gui").warning(
-                        "Auto-sync: table data file not readable yet: %s", _file_error_text(error)
-                    )
-                    self.schedule_next_sync_check()
-                    return
-                if not isinstance(new_data, dict) or not isinstance(new_data.get("tables"), dict):
-                    logging.getLogger("database_connect_gui").warning(
-                        "Auto-sync: table data file has no 'tables' — keeping previous data"
-                    )
-                    self.schedule_next_sync_check()
-                    return
-
-                self.last_table_data_mtime = current_mtime
-                self.loaded_table_data = new_data
-
-                # The editor keeps its {TABLE_...} variables; they are filled on Run
-                result = self.auto_replace_table_variables()
-                if find_table_variables(self.sql_context.get(1.0, tk.END)):
-                    self.results_text.insert(tk.END, "🔄 Auto-sync: table data reloaded\n")
-                    self.results_text.insert(
-                        tk.END,
-                        f"   {len(result.replaced_tokens)} variable(s) in the editor will use "
-                        "the new values on Run\n",
-                    )
-                    problems = result.missing_tokens + result.ambiguous_tokens
-                    if problems:
-                        self.results_text.insert(
-                            tk.END, f"   ⚠️ No data / ambiguous: {', '.join(problems)}\n"
-                        )
-                self.results_text.insert(
-                    tk.END, f"   Time: {pd.Timestamp.now().strftime('%H:%M:%S')}\n\n"
-                )
-                self.results_text.see(tk.END)
-
-            # Schedule next check
-            self.schedule_next_sync_check()
-
-        except Exception as e:
-            logging.getLogger("database_connect_gui").warning(
-                "Auto-sync error: %s", _file_error_text(e)
-            )
-            self.schedule_next_sync_check()
-
-    def auto_replace_table_variables(self, apply_to_editor=False):
-        """Fill {TABLE_...} variables in the editor SQL with the loaded table data.
-
-        Returns a TemplateRenderResult. The editor is left unchanged (so the
-        variables keep working on the next sync) unless apply_to_editor is
-        True and every variable could be filled.
-        """
-        sql_query = self.sql_context.get(1.0, "end-1c")
-        result = render_table_variables(
-            sql_query, self._current_table_data_tables(), literal_db_type(self)
-        )
-        if apply_to_editor and result.ok and result.replaced_tokens:
-            self.sql_context.delete(1.0, tk.END)
-            self.sql_context.insert(1.0, result.sql)
-        return result
-
-    def save_table_mappings(self) -> bool:
-        """Save table-to-column mappings; return True only when the file was written"""
-        if self._table_mappings_unreadable:
-            self._log_line("table_mappings.json is unreadable: not overwriting it")
-            return False
-        try:
-            mappings_file = os.path.join(os.path.dirname(self.config_file), "table_mappings.json")
-            write_json_atomic(mappings_file, self.saved_table_mappings)
-            return True
-        except Exception as e:
-            self._log_line(f"Failed to save mappings: {_file_error_text(e)}")
-            return False
-
-    def load_table_mappings(self):
-        """Load saved table mappings"""
-        try:
-            mappings_file = os.path.join(os.path.dirname(self.config_file), "table_mappings.json")
-            if os.path.exists(mappings_file):
-                with open(mappings_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if not isinstance(loaded, dict):
-                    raise ValueError("table_mappings.json must hold a JSON object")
-                self.saved_table_mappings = loaded
-        except Exception as e:
-            # File exists but cannot be used: start empty but never save over it
-            self.saved_table_mappings = {}
-            self._table_mappings_unreadable = True
-            self._log_line(f"Cannot load table_mappings.json: {_file_error_text(e)}")
-
-    def smart_map_all_tables(self, tables):
-        """Automatically map all tables based on previous patterns"""
-        mapped_count = 0
-
-        for table_name in tables.keys():
-            if table_name in self.saved_table_mappings:
-                mapped_count += 1
-
-        if mapped_count == 0:
-            messagebox.showinfo(
-                "No Mappings",
-                "No saved mappings found.\n\n" "Select and save columns first to use Smart Map.",
-            )
-            return
-
-        msg = f"📊 Found saved mappings for {mapped_count} table(s)\n\n"
-        msg += "These will be auto-selected when you choose the table.\n\n"
-        msg += "💡 Use 'Insert & Save Mapping' to update mappings."
-
-        messagebox.showinfo("Smart Map Status", msg)
-
-    def _store_query_template(self, template_name, sql_query, parent=None):
-        """Merge one template into query_templates.json. Returns True if saved.
-
-        Reads the file first so templates not yet loaded are kept; if the file
-        exists but cannot be read/validated, nothing is written.
-        """
-        templates_file = os.path.join(os.path.dirname(self.config_file), "query_templates.json")
-        try:
-            existing = {}
-            if os.path.exists(templates_file):
-                with open(templates_file, "r", encoding="utf-8") as f:
-                    existing, error = validate_query_templates(json.load(f))
-                if existing is None:
-                    raise ValueError(error)
-        except (OSError, ValueError) as read_error:
-            messagebox.showerror(
-                "Cannot Save Template",
-                "query_templates.json exists but cannot be read, so nothing was saved:\n\n"
-                f"{read_error}\n\n{templates_file}",
-                parent=parent,
-            )
-            return False
-        existing[template_name] = {
-            "query": sql_query,
-            "created": pd.Timestamp.now().isoformat(),
-        }
-        # Same rules as loading: a file that cannot be loaded is never written
-        _checked, rule_error = validate_query_templates(existing)
-        if rule_error is not None:
-            messagebox.showerror(
-                "Cannot Save Template",
-                f"Template was not saved:\n\n{rule_error}",
-                parent=parent,
-            )
-            return False
-        try:
-            write_json_atomic(templates_file, existing)
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to save:\n{e}", parent=parent)
-            return False
-        self.query_templates = existing
-        messagebox.showinfo("Success", f"Template '{template_name}' saved!", parent=parent)
-        return True
-
-    def save_query_template_dialog(self):
-        """Save current query as reusable template"""
-        sql_query = self.sql_context.get(1.0, tk.END).strip()
-        if not sql_query:
-            messagebox.showwarning("No Query", "Please enter a query first")
-            return
-
-        dialog = self._create_centered_dialog("💾 Save Query Template", 500, 300)
-
-        content = tk.Frame(dialog, bg="#ffffff", relief="solid", bd=1)
-        content.pack(fill="both", expand=True, padx=15, pady=15)
-
-        tk.Label(
-            content, text="💾 Save Query Template", font=("Arial", 12, "bold"), bg="#ffffff"
-        ).pack(pady=(10, 15))
-
-        tk.Label(content, text="Template Name:", font=("Arial", 10), bg="#ffffff").pack(
-            anchor="w", padx=10, pady=(0, 5)
-        )
-
-        name_entry = tk.Entry(content, font=("Arial", 10), width=50)
-        name_entry.pack(padx=10, pady=(0, 10))
-        name_entry.focus()
-
-        tk.Label(
-            content,
-            text=f"Query: {sql_query[:100]}{'...' if len(sql_query) > 100 else ''}",
-            font=("Arial", 8),
-            bg="#ffffff",
-            fg="#7f8c8d",
-        ).pack(padx=10)
-
-        def save():
-            template_name = name_entry.get().strip()
-            if not template_name:
-                messagebox.showwarning("No Name", "Enter template name", parent=dialog)
-                return
-
-            if self._store_query_template(template_name, sql_query, dialog):
-                dialog.destroy()
-
-        button_frame = tk.Frame(content, bg="#ffffff")
-        button_frame.pack(pady=(15, 15))
-
-        save_btn = tk.Button(
-            button_frame,
-            text="💾 Save",
-            width=12,
-            height=2,
-            bg="#27ae60",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            command=save,
-        )
-
-        save_btn.pack(side="left", padx=5)
-
-        cancel_btn = tk.Button(
-            button_frame,
-            text="✖ Cancel",
-            width=12,
-            height=2,
-            bg="#95a5a6",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            command=dialog.destroy,
-        )
-
-        cancel_btn.pack(side="left", padx=5)
-
-    def load_query_template_dialog(self, tables):
-        """Load saved query template"""
-        templates_file = os.path.join(os.path.dirname(self.config_file), "query_templates.json")
-
-        if os.path.exists(templates_file):
-            # Validate the whole file first; on any problem keep the templates
-            # already in memory and leave the editor alone
-            log_error = None
-            try:
-                with open(templates_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                templates, error = validate_query_templates(loaded)
-            except (OSError, ValueError) as read_error:
-                templates, error = None, f"Cannot read file: {read_error}"
-                log_error = f"Cannot read file: {_file_error_text(read_error)}"
-            if templates is None:
-                self._log_line(f"query_templates.json rejected: {log_error or error}")
-                messagebox.showerror(
-                    "Invalid Templates File",
-                    f"query_templates.json was not loaded:\n\n{error}\n\n{templates_file}",
-                )
-            else:
-                self.query_templates = templates
-
-        if not self.query_templates:
-            messagebox.showinfo("No Templates", "No saved templates found")
-            return
-
-        dialog = self._create_centered_dialog("📋 Load Query Template", 600, 400)
-
-        content = tk.Frame(dialog, bg="#ffffff", relief="solid", bd=1)
-        content.pack(fill="both", expand=True, padx=15, pady=15)
-
-        tk.Label(content, text="📋 Select Template", font=("Arial", 12, "bold"), bg="#ffffff").pack(
-            pady=(10, 15)
-        )
-
-        list_frame = tk.Frame(content, bg="#ffffff")
-        list_frame.pack(fill="both", expand=True, pady=(0, 15))
-
-        scrollbar = tk.Scrollbar(list_frame)
-        scrollbar.pack(side="right", fill="y")
-
-        template_listbox = tk.Listbox(list_frame, font=("Arial", 10), yscrollcommand=scrollbar.set)
-        template_listbox.pack(side="left", fill="both", expand=True)
-        scrollbar.config(command=template_listbox.yview)
-
-        for template_name, template_data in self.query_templates.items():
-            template_listbox.insert(
-                "end", f"📄 {query_template_label(template_name, template_data['query'])}"
-            )
-
-        def load_selected():
-            selection = template_listbox.curselection()
-            if not selection:
-                messagebox.showwarning("No Selection", "Select a template", parent=dialog)
-                return
-
-            template_names = list(self.query_templates.keys())
-            selected_name = template_names[selection[0]]
-            template_data = self.query_templates[selected_name]
-
-            # Load to editor
-            self.sql_context.delete(1.0, tk.END)
-            self.sql_context.insert(1.0, template_data["query"])
-
-            self.results_text.insert(
-                tk.END,
-                f"📋 Loaded template: {query_template_label(selected_name, template_data['query'])}\n\n",
-            )
-            self.results_text.see(tk.END)
-
-            messagebox.showinfo("Success", f"Template '{selected_name}' loaded!", parent=dialog)
-            dialog.destroy()
-
-        button_frame = tk.Frame(content, bg="#ffffff")
-        button_frame.pack(pady=(15, 15))
-
-        tk.Button(
-            button_frame,
-            text="📋 Load",
-            command=load_selected,
-            bg="#3498db",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            padx=20,
-            pady=6,
-        ).pack(side="left", padx=5)
-
-        cancel_btn = tk.Button(
-            button_frame,
-            text="✖ Cancel",
-            width=12,
-            height=2,
-            bg="#95a5a6",
-            fg="white",
-            font=("Arial", 10, "bold"),
-            command=dialog.destroy,
-        )
-
-        cancel_btn.pack(side="left", padx=5)
-
     def _create_loading_dialog_with_retry(self, sql_query):
         """NEW: Create loading dialog with retry capability"""
         loading_dialog = tk.Toplevel(self.root)
@@ -8577,7 +9633,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
             try:
                 # Check if it's a SELECT query or data modification
-                if self.is_select_query(sql_query):
+                if self.is_select_query(sql_query, engine_db_type(engine)):
                     # Execute SELECT query and get results
                     df = self.read_sql_dataframe(sql_query, engine=engine)
 
@@ -8617,7 +9673,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
                 # Handle error in main thread
                 self.root.after(
-                    0, lambda: self.on_query_error_enhanced(error_details, loading_dialog)
+                    0,
+                    lambda: self.on_query_error_enhanced(error_details, loading_dialog, password),
                 )
 
         # Start background thread
@@ -8627,7 +9684,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         )
         thread.start()
 
-    def on_query_error_enhanced(self, error_details, loading_dialog):
+    def on_query_error_enhanced(
+        self, error_details, loading_dialog, password: Optional[str] = None
+    ):
         """NEW: Enhanced error handling with detailed debugging and retry option"""
         try:
             dialog_open = bool(loading_dialog.winfo_exists())
@@ -8718,9 +9777,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             self.results_text.see(tk.END)
 
         except Exception as e:
-            password = self._connected_password_for(getattr(self, "engine", None))
+            if password is None:
+                password = self._connected_password_for(getattr(self, "engine", None))
             self._log_line(f"Error in error handler: {redact_secrets(str(e), password)}")
-            logging.getLogger("database_connect_gui").error(
+            _LOG.error(
                 "Error in error handler:\n%s", redact_secrets(traceback.format_exc(), password)
             )
             loading_dialog.destroy()
@@ -9219,7 +10279,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         if engine is None:
             engine = self.engine
         # DBeaver accepts a trailing ';' or '/', the driver does not
-        sql = strip_sql_terminator(sql_query)
+        sql = strip_sql_terminator(sql_query, engine_db_type(engine))
+        sql = fit_sql_to_engine(sql, engine)
 
         raw_connection = engine.raw_connection()
         try:
@@ -9248,7 +10309,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         dbapi_connection.outputtypehandler = _output_type_handler
                     driver_cursor.arraysize = 1000
 
-                with (
+                with _keeping_db_text(engine, dbapi_connection), (
                     self._hold_when_stopped(dbapi_connection)
                     if _is_pg8000(engine)
                     else contextlib.nullcontext()
@@ -9289,8 +10350,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         """
         if engine is None:
             engine = self.engine
-        sql = strip_sql_terminator(sql_query)
-        changes_session = changes_session_state(sql)
+        db_type = engine_db_type(engine)
+        sql = strip_sql_terminator(sql_query, db_type)
+        changes_session = changes_session_state(sql, db_type)
+        sql = fit_sql_to_engine(sql, engine)
         with engine.connect() as conn:
             try:
                 with (
@@ -9356,13 +10419,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         (and so the run log) by the Tk main loop."""
         self.root.after(0, self._handoff_log, line)
 
-    def is_select_query(self, query):
+    def is_select_query(self, query, db_type=None):
         """True when the SQL is read-only and is run as a result set.
 
         Understands comments, strings, CTEs (WITH ... SELECT vs
         WITH ... UPDATE/DELETE) and multiple statements — see assess_sql.
         """
-        return assess_sql(query or "").risk is SqlRisk.READ_ONLY
+        return assess_sql(query or "", db_type).risk is SqlRisk.READ_ONLY
 
     def _prepare_run_sql(self, jobs):
         """Main thread, before any run: fill {TABLE_...} variables and check
@@ -9377,7 +10440,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         for job in jobs:
             name = job.get("name") or "SQL Editor"
             sql = job.get("query", "") or ""
-            if find_table_variables(sql):
+            keep = table_literals_to_keep(self, job)
+            if find_table_variables(sql, keep):
                 if not tables_checked:
                     tables_checked = True
                     tables = self._current_table_data_tables()
@@ -9396,7 +10460,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         f"({file_name}) — try again"
                     )
                     continue
-                result = render_table_variables(sql, tables, literal_db_type(self))
+                result = render_table_variables(sql, tables, literal_db_type(self), keep=keep)
                 if not result.ok:
                     detail = []
                     if result.missing_tokens:
@@ -9411,7 +10475,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     f"🔄 {name}: filled {len(result.replaced_tokens)} table variable(s) "
                     "from table data\n",
                 )
-            if not ALLOW_MULTI_STATEMENT_SQL and assess_sql(sql).statement_count > 1:
+            if not ALLOW_MULTI_STATEMENT_SQL and assess_sql(sql, literal_db_type(self)).statement_count > 1:
                 problems.append(f"• {name} — contains more than one SQL statement")
                 continue
             prepared.append(sql)
@@ -9423,7 +10487,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 + "\n".join(problems[:10])
                 + ("\n..." if len(problems) > 10 else "")
                 + "\n\nRun one statement at a time. Table variables need data "
-                "from the table-data file (open the table data dialog first).",
+                "from the table-data file (mail_table_data.json).",
             )
             return None
         return prepared
@@ -9433,7 +10497,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         File missing / unreadable / not a dict -> None (never falls back to
         old data). The cached data and mtime are only replaced after a
-        successful read, and are shared with Auto-sync.
+        successful read.
         """
         try:
             mtime = os.path.getmtime(self.table_data_file)
@@ -9718,7 +10782,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 ):
                     os.remove(path)
         except Exception as e:
-            logging.getLogger("database_connect_gui").warning("Run log: %s", _file_error_text(e))
+            _LOG.warning("Run log: %s", _file_error_text(e))
         self._refresh_log_file_label()
 
     def _run_log_path(self):
@@ -9756,9 +10820,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 with open(self._run_log_path(), "a", encoding="utf-8") as f:
                     f.writelines(out)
             except Exception as e:
-                logging.getLogger("database_connect_gui").warning(
-                    "Run log: cannot write: %s", _file_error_text(e)
-                )
+                _LOG.warning("Run log: cannot write: %s", _file_error_text(e))
         if refresh_label:
             self._refresh_log_file_label()
 
@@ -9924,9 +10986,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         try:
             busy = self._is_busy()
         except Exception as e:  # never let a failed check stop this poll
-            logging.getLogger("database_connect_gui").warning(
-                "Busy check failed: %s", _file_error_text(e)
-            )
+            _LOG.warning("Busy check failed: %s", _file_error_text(e))
             self._poll_root().after(300, self._refresh_stop_buttons)
             return
         try:
@@ -9946,9 +11006,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         try:
             self._apply_run_lock(busy)
         except Exception as e:  # never let the lock step stop this poll
-            logging.getLogger("database_connect_gui").warning(
-                "Run lock refresh failed: %s", _file_error_text(e)
-            )
+            _LOG.warning("Run lock refresh failed: %s", _file_error_text(e))
         self._poll_root().after(300, self._refresh_stop_buttons)
 
     def _register_run_lock_button(self, button, idle_state: Callable[[], str]) -> None:
@@ -10036,7 +11094,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         """
         changes, risks = [], {}
         for job in jobs:
-            assessment = assess_sql(job.get("query", "") or "")
+            assessment = assess_sql(job.get("query", "") or "", literal_db_type(self))
             if assessment.risk is not SqlRisk.READ_ONLY:
                 changes.append(job)
                 risks[id(job)] = assessment.risk
@@ -10204,7 +11262,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             loading_dialog.destroy()
 
             # Determine operation type (skips leading comments and WITH ...)
-            command = assess_sql(sql_query).command
+            command = assess_sql(sql_query, literal_db_type(self)).command
             if command == "UPDATE":
                 operation = "UPDATE"
                 icon = "✏️"
@@ -10986,27 +12044,18 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         }
         self.export_jobs_to_excel(jobs_override=[job])
 
-    def list_tables(self):
-        """List all schemas and tables in the database"""
-        if self._block_if_busy("Tables"):
-            return
-        target = self._capture_run_target()
-        if DatabaseConnectorGUI._block_if_profile_mismatch(self, "Tables", target=target):
-            return
-        if not self.engine:
-            messagebox.showerror("Error", "Please connect to database first")
-            return
-
-        # The engine + target of this run, taken once on the main thread;
-        # the worker below never reads self.engine or the Details fields
-        engine = target.engine
+    def _tables_connection(
+        self, target: RunTarget
+    ) -> Optional[Tuple[str, str, Tuple[str, str, str, str]]]:
+        """Main thread: (db type, database, (user, password, host, port)) of a Tables
+        run; None (with a log line) when the password of the connection is gone."""
         info = target.info
         if info is not None:
             # Connected through connect_database: everything comes from the
             # snapshot + the password of this engine (never the Details fields)
             db_type = info.db_type
             current_db_name = info.database
-            password = self._connected_password_for(engine)
+            password = self._connected_password_for(target.engine)
             if password is None and not current_db_name and db_type != "Oracle":
                 self.results_text.insert(
                     tk.END,
@@ -11014,7 +12063,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     "— กด Connect ใหม่แล้วลองอีกครั้ง\n",
                 )
                 self.results_text.see(tk.END)
-                return
+                return None
             # The password is only needed to open one engine per database
             # (list-all mode, not Oracle): keep it out of the thread otherwise.
             needs_password = not current_db_name and db_type != "Oracle"
@@ -11039,6 +12088,26 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 getattr(self, "db_host", None).get() if getattr(self, "db_host", None) else "",
                 getattr(self, "db_port", None).get() if getattr(self, "db_port", None) else "",
             )
+        return db_type, current_db_name, connection_credentials
+
+    def list_tables(self):
+        """List all schemas and tables in the database"""
+        if self._block_if_busy("Tables"):
+            return
+        target = self._capture_run_target()
+        if DatabaseConnectorGUI._block_if_profile_mismatch(self, "Tables", target=target):
+            return
+        if not self.engine:
+            messagebox.showerror("Error", "Please connect to database first")
+            return
+
+        # The engine + target of this run, taken once on the main thread;
+        # the worker below never reads self.engine or the Details fields
+        engine = target.engine
+        source = self._tables_connection(target)
+        if source is None:
+            return
+        db_type, current_db_name, connection_credentials = source
 
         self._stop_lines = []
         # A new event per run: an earlier Stop must not end this one
@@ -11067,267 +12136,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         # Execute in background thread
         def fetch_tables_in_background(credentials=connection_credentials):
-            def log_progress(line: str) -> None:
-                """One progress line -> Execution Logs via the Tk main loop."""
-                self._log_on_main_thread(line)
-
-            def log_error(prefix: str, exc: BaseException) -> None:
-                """Execution Logs + run log get the prefix with the error type and
-                code only; the full message and traceback go to logging only
-                (all with the password masked)."""
-                pw = credentials[1]
-                try:
-                    summary = _error_log_summary(exc, pw)
-                except Exception:
-                    summary = f"{type(exc).__name__} code=-"
-                self._log_on_main_thread(f"{prefix}: {summary}")
-                logging.getLogger("database_connect_gui").warning(
-                    "Tables: %s: %s\n%s",
-                    prefix.strip(),
-                    redact_secrets(str(exc), pw),
-                    redact_secrets(traceback.format_exc(), pw),
-                )
-
             try:
-                # Check if we should list all databases or just current
-                if stop_event.is_set():
-                    pass  # stopped before the first query
-                elif not current_db_name:
-                    # List all databases - need to query database list first
-                    databases_to_check = []
-
-                    # Get database list
-                    try:
-                        with engine.connect() as conn:
-                            if db_type == "PostgreSQL":
-                                result = conn.execute(
-                                    text(
-                                        "SELECT datname FROM pg_database WHERE datistemplate = false AND datname NOT IN ('postgres', 'template0', 'template1')"
-                                    )
-                                )
-                                databases_to_check = [row[0] for row in result]
-                            elif db_type == "MySQL":
-                                result = conn.execute(text("SHOW DATABASES"))
-                                databases_to_check = [
-                                    row[0]
-                                    for row in result
-                                    if row[0]
-                                    not in [
-                                        "mysql",
-                                        "information_schema",
-                                        "performance_schema",
-                                        "sys",
-                                    ]
-                                ]
-                            elif db_type == "Microsoft SQL Server":
-                                # Query ALL databases without filtering
-                                result = conn.execute(text("""
-                                    SELECT name
-                                    FROM sys.databases
-                                    WHERE state_desc = 'ONLINE'
-                                    ORDER BY name
-                                """))
-                                databases_to_check = [row[0] for row in result]
-                                log_progress(f"\n{SEPARATOR_LINE}")
-                                log_progress(
-                                    f"SQL Server - Found {len(databases_to_check)} databases:"
-                                )
-                                for db in databases_to_check:
-                                    log_progress(f"  - {db}")
-                                log_progress(f"{SEPARATOR_LINE}\n")
-                            elif db_type == "Oracle":
-                                result = conn.execute(
-                                    text(
-                                        "SELECT username FROM all_users WHERE username NOT IN ('SYS', 'SYSTEM', 'DBSNMP', 'SYSMAN', 'OUTLN', 'MDSYS', 'ORDSYS', 'EXFSYS', 'DMSYS', 'WMSYS', 'CTXSYS', 'ANONYMOUS', 'XDB', 'XS$NULL', 'OJVMSYS', 'LBACSYS', 'APEX_PUBLIC_USER', 'FLOWS_FILES', 'APEX_040000', 'APEX_040200', 'SPATIAL_CSW_ADMIN_USR', 'SPATIAL_WFS_ADMIN_USR', 'PUBLIC') ORDER BY username"
-                                    )
-                                )
-                                databases_to_check = [row[0] for row in result]
-                    except Exception as e:
-                        if not stop_event.is_set():
-                            log_error(f"\n❌ ERROR getting database list for {db_type}", e)
-                        databases_to_check = []
-
-                    # For each database, connect and get tables
-                    for database in databases_to_check:
-                        if stop_event.is_set():
-                            break
-                        try:
-                            log_progress(f"\n{'─'*150}")
-                            log_progress(f"📁 Processing database: {database}")
-                            if db_type == "Oracle":
-                                # For Oracle, use current connection with schema
-                                inspector = inspect(engine)
-                                if stop_event.is_set():
-                                    break
-                                try:
-                                    tables = inspector.get_table_names(schema=database)
-                                    for table in tables:
-                                        table_list.append(
-                                            {
-                                                "Database": database,
-                                                "Schema": database,
-                                                "Table": table,
-                                            }
-                                        )
-                                except Exception as e:
-                                    if stop_event.is_set():
-                                        break
-                                    log_suppressed(f"Cannot list tables of schema {database}", e)
-                            else:
-                                # Create connection for specific database
-                                temp_conn_str = self.get_connection_string(
-                                    db_type,
-                                    credentials[0],
-                                    credentials[1],
-                                    credentials[2],
-                                    credentials[3],
-                                    database,
-                                )
-                                log_progress(f"   🔌 Connecting to {database}...")
-                                temp_engine = create_engine(
-                                    temp_conn_str, connect_args=self.get_connect_args(db_type)
-                                )
-                                unblock_pg_socket(temp_engine, db_type)
-                                try:
-                                    if _is_pg8000(temp_engine):  # Stop can cancel its queries
-                                        self._track_engine_connections(temp_engine)
-                                    if stop_event.is_set():
-                                        break
-                                    temp_inspector = inspect(temp_engine)
-                                    if stop_event.is_set():
-                                        break
-                                    temp_schemas = temp_inspector.get_schema_names()
-                                    log_progress(
-                                        f"   ✅ Connected! Found {len(temp_schemas)} schemas: {temp_schemas}"
-                                    )
-
-                                    # Define skip_schemas based on database type
-                                    if db_type == "Microsoft SQL Server":
-                                        # Only skip true system schemas, not user schemas
-                                        skip_schemas = ["information_schema", "sys", "guest"]
-                                    elif db_type == "PostgreSQL":
-                                        skip_schemas = [
-                                            "information_schema",
-                                            "pg_catalog",
-                                            "pg_toast",
-                                            "pg_toast_temp_1",
-                                        ]
-                                    else:  # MySQL
-                                        skip_schemas = [
-                                            "information_schema",
-                                            "mysql",
-                                            "performance_schema",
-                                            "sys",
-                                        ]
-
-                                    schema_count = 0
-                                    for schema in temp_schemas:
-                                        if stop_event.is_set():
-                                            break
-                                        if schema.lower() in skip_schemas:
-                                            log_progress(
-                                                f"      ⏭️  Skipping system schema: {schema}"
-                                            )
-                                            continue
-
-                                        try:
-                                            # Use raw SQL for SQL Server to avoid HY104 error
-                                            if db_type == "Microsoft SQL Server":
-                                                with temp_engine.connect() as temp_conn:
-                                                    query = text("""
-                                                        SELECT TABLE_NAME
-                                                        FROM INFORMATION_SCHEMA.TABLES
-                                                        WHERE TABLE_SCHEMA = :schema
-                                                        AND TABLE_TYPE = 'BASE TABLE'
-                                                        ORDER BY TABLE_NAME
-                                                    """)
-                                                    result = temp_conn.execute(
-                                                        query, {"schema": schema}
-                                                    )
-                                                    tables = [row[0] for row in result]
-                                            else:
-                                                tables = temp_inspector.get_table_names(
-                                                    schema=schema
-                                                )
-
-                                            if len(tables) > 0:
-                                                log_progress(
-                                                    f"      ✅ Schema '{schema}': {len(tables)} tables"
-                                                )
-                                                schema_count += 1
-                                                for table in tables:
-                                                    table_list.append(
-                                                        {
-                                                            "Database": database,
-                                                            "Schema": schema,
-                                                            "Table": table,
-                                                        }
-                                                    )
-                                            else:
-                                                log_progress(
-                                                    f"      ⚠️  Schema '{schema}': 0 tables (skipping)"
-                                                )
-                                        except Exception as schema_err:
-                                            if stop_event.is_set():
-                                                break
-                                            log_error(
-                                                f"      ❌ Error reading schema '{schema}'",
-                                                schema_err,
-                                            )
-                                            # Skip this schema and continue with others
-                                            continue
-                                finally:
-                                    temp_engine.dispose()
-
-                                if stop_event.is_set():
-                                    break
-                                total_tables = len(
-                                    [t for t in table_list if t["Database"] == database]
-                                )
-                                log_progress(
-                                    f"   📊 Completed {database}: {schema_count} schemas, {total_tables} tables total"
-                                )
-                        except Exception as e:
-                            if stop_event.is_set():
-                                break
-                            log_error(f"   ❌ ERROR accessing database {database}", e)
-                else:
-                    # List tables from currently connected database only
-                    inspector = inspect(engine)
-                    schemas = [] if stop_event.is_set() else inspector.get_schema_names()
-
-                    for schema in schemas:
-                        if stop_event.is_set():
-                            break
-                        skip_schemas = [
-                            "information_schema",
-                            "pg_catalog",
-                            "pg_toast",
-                            "pg_toast_temp_1",
-                            "SYSTEM",
-                            "SYS",
-                            "MDSYS",
-                            "CTXSYS",
-                            "XDB",
-                            "ORDSYS",
-                            "EXFSYS",
-                            "WMSYS",
-                            "DBSNMP",
-                        ]
-                        if schema in skip_schemas:
-                            continue
-
-                        try:
-                            tables = inspector.get_table_names(schema=schema)
-                            for table in tables:
-                                table_list.append(
-                                    {"Database": current_db_name, "Schema": schema, "Table": table}
-                                )
-                        except Exception as e:
-                            if stop_event.is_set():
-                                break
-                            log_suppressed(f"Cannot list tables of schema {schema}", e)
-
+                _TablesReader(
+                    self, engine, db_type, current_db_name, credentials, stop_event, table_list
+                ).read()
                 # Update UI in main thread
                 self.root.after(
                     0,
@@ -11337,7 +12149,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                         )
                     ),
                 )
-
             except Exception as e:
                 # Handle error in main thread
                 self.root.after(
@@ -11870,7 +12681,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
             start_time = time.perf_counter()
             try:
-                if self.is_select_query(sql_query):
+                if self.is_select_query(sql_query, engine_db_type(engine)):
                     result_data = self.read_sql_dataframe(sql_query, engine=engine)
                     query_type = "select"
                 else:
@@ -12014,7 +12825,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     job_sql = run_sql[id(job)]
                     try:
                         # Check if it's a SELECT query or data modification
-                        if self.is_select_query(job_sql):
+                        if self.is_select_query(job_sql, engine_db_type(run_engine)):
                             # Execute SELECT query
                             df = self.read_sql_dataframe(job_sql, engine=run_engine)
                             elapsed_time = time.time() - start_time
@@ -12120,7 +12931,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
                         # Check if this is a data modification query (UPDATE/INSERT/DELETE)
                         # If so, stop execution immediately
-                        if not self.is_select_query(job_sql):
+                        if not self.is_select_query(job_sql, engine_db_type(run_engine)):
                             # Stop execution - break the loop
                             not_run = len(profile_jobs) - idx
                             if not_run:
@@ -12440,9 +13251,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
 
         # ตรวจสอบว่ามี openpyxl หรือยัง
         try:
-            import openpyxl
-            from openpyxl.cell import WriteOnlyCell
-            from openpyxl.styles import Border, Side, PatternFill
+            import openpyxl  # noqa: F401
         except ImportError:
             err = "ไม่พบ library 'openpyxl'\nกรุณารันคำสั่ง: pip install openpyxl"
             self.results_text.insert(tk.END, f"❌ EXPORT EXCEL ERROR\n{err}\n\n")
@@ -12463,15 +13272,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             return
 
         # เลือกที่บันทึกไฟล์
-        default_name = f"jobs_export_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-        if file_prefix:
-            safe_prefix = re.sub(r'[\\/:*?"<>|]', "_", str(file_prefix)).strip() or "group"
-            default_name = f"{safe_prefix}_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
         file_path = filedialog.asksaveasfilename(
             title="Export Jobs to Excel",
             defaultextension=".xlsx",
             filetypes=[("Excel files", "*.xlsx")],
-            initialfile=default_name,
+            initialfile=_export_file_name(file_prefix),
         )
         if not file_path:
             return  # User cancelled
@@ -12488,471 +13293,13 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             return
         self._start_stoppable_run(target=target)
 
-        # ---- เขียน log เริ่มต้นลง Results ----
-        self.results_text.delete("1.0", tk.END)
-        self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
-        self.results_text.insert(tk.END, "📤 Export Excel Started\n")
-        self.results_text.insert(tk.END, f"📁 File: {file_path}\n")
-        self.results_text.insert(tk.END, f"📊 Total Jobs: {len(jobs)}\n")
-        self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
-        self.results_text.see(tk.END)
-
+        run = _ExcelExportRun(self, jobs, file_path, export_engine, export_password)
+        run.show_started()
         self.export_excel_btn.config(state="disabled", text="⏳ Exporting...")
-        closing = threading.Event()  # set by on_closing: give up, leave no temp file
+        run.read_main_thread_state()
 
-        def log(msg):
-
-            # เขียน log ลง Results จาก background thread อย่างปลอดภัย
-            def _write(m=msg):
-                self.results_text.insert(tk.END, m)
-                self.results_text.see(tk.END)
-
-            if not closing.is_set():  # the window no longer takes calls
-                self.root.after(0, _write)
-
-        def on_done(ok, failed, skipped, warnings, elapsed, fatal_error, not_exported):
-            if closing.is_set():
-                return  # queued just before the close: no popup from a hidden window
-            self.export_excel_btn.config(state="normal", text="⇩  Export")
-            self.results_text.insert(tk.END, f"\n{SEPARATOR_LINE}\n")
-            if fatal_error:
-                self.results_text.insert(tk.END, "❌ EXPORT EXCEL FAILED\n")
-                self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
-                self.results_text.insert(tk.END, f"Error: {fatal_error}\n\n")
-                self.results_text.see(tk.END)
-                messagebox.showerror("Export Error", f"Export Excel ไม่สำเร็จ:\n\n{fatal_error}")
-                return
-            if not_exported:
-                kept = os.path.exists(file_path)
-                self.results_text.insert(tk.END, f"⏹ Export Excel Stopped ({elapsed:.2f}s)\n")
-                self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
-                self.results_text.insert(tk.END, f"❌ Failed: {failed}\n")
-                self.results_text.insert(tk.END, f"⏭️ Skipped (not SELECT): {skipped}\n")
-                self.results_text.insert(
-                    tk.END,
-                    "📁 Not exported — "
-                    + ("existing file was not changed" if kept else "no file was created")
-                    + f": {file_path}\n",
-                )
-                self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
-                self.results_text.see(tk.END)
-                messagebox.showinfo(
-                    "Export Stopped",
-                    "⏹ หยุดแล้ว ไม่ได้ export ข้อมูล\n\n"
-                    + ("ไฟล์เดิมไม่ถูกเปลี่ยน" if kept else "ไม่ได้สร้างไฟล์")
-                    + f"\n📁 {file_path}\n\nFailed: {failed} | Skipped: {skipped}",
-                )
-                return
-            self.results_text.insert(tk.END, f"🏁 Export Excel Completed ({elapsed:.2f}s)\n")
-            self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n")
-            self.results_text.insert(tk.END, f"✅ Success: {ok}\n")
-            self.results_text.insert(tk.END, f"⚠️ Warning: {warnings}\n")
-            self.results_text.insert(tk.END, f"❌ Failed: {failed}\n")
-            self.results_text.insert(tk.END, f"⏭️ Skipped (not SELECT): {skipped}\n")
-            self.results_text.insert(tk.END, f"📁 Saved to: {file_path}\n")
-            self.results_text.insert(tk.END, f"{SEPARATOR_LINE}\n\n")
-            self.results_text.see(tk.END)
-            messagebox.showinfo(
-                "Export Success",
-                "✅ Export Excel เรียบร้อย\n\n"
-                f"📁 {file_path}\n\n"
-                f"Success: {ok} | Warning: {warnings} | Failed: {failed} | Skipped: {skipped}",
-            )
-
-        # Table data for {TABLE_...} variables, read here on the main thread
-        export_tables = (
-            self._current_table_data_tables()
-            if any(find_table_variables(j.get("query", "")) for j in jobs)
-            else None
-        )
-        export_db_type = literal_db_type(self)  # main thread: worker must not read widgets
-        if export_tables is not None:
-            self.results_text.insert(
-                tk.END,
-                table_data_source_text(self.loaded_table_data, self.last_table_data_mtime),
-            )
-
-        stop_event = getattr(self, "_stop_event", None)
-
-        def worker():
-
-            illegal_chars = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-
-            used_names = set()
-            ok = failed = skipped = warnings = 0
-            fatal_error = None
-            not_exported = False  # stopped before any job exported its data
-            start_all = time.time()
-
-            def strip_illegal(value):
-                """Drop control characters openpyxl refuses (same set as data values)."""
-                return illegal_chars.sub("", value) if isinstance(value, str) else value
-
-            def sql_lines_that_fit(sql_text) -> List[Optional[str]]:
-                """SQL lines for the sheet; None for a line that cannot fit in a cell."""
-                return [
-                    None if _excel_text_too_long(line) else line
-                    for line in _excel_safe_lines(sql_text, illegal_chars)
-                ]
-
-            def warn_blank_sql_lines(job_name: str, sql_lines: List[Optional[str]]) -> bool:
-                """Log the SQL lines left out; True when there is one."""
-                for line_no, line in enumerate(sql_lines, 1):
-                    if line is None:
-                        log(
-                            f"⚠️ Warning: Job '{job_name}', SQL line {line_no} is over "
-                            "Excel's 32,767-character limit; the cell was left blank.\n"
-                        )
-                return None in sql_lines
-
-            def blank_oversized_cells(job_name: str, values: dict) -> dict:
-                """Copy of a Skipped / Failed row with oversized values set to "" (one log per column)."""
-                checked = {}
-                for column_name, value in values.items():
-                    value = strip_illegal(value)
-                    if _excel_text_too_long(value):
-                        log(
-                            f"⚠️ Warning: Job '{job_name}', column '{column_name}' is over "
-                            "Excel's 32,767-character limit; the cell was left blank.\n"
-                        )
-                        value = ""
-                    checked[column_name] = value
-                return checked
-
-            temp_handle: Optional[BinaryIO] = None
-            temp_path: Optional[str] = None
-            keep_temp = False
-            try:
-                _ensure_export_target_writable(file_path)
-                temp_handle, temp_path = _create_export_temp_file(file_path)
-                temp_warning = _temp_permission_warning(file_path, temp_path)
-                if temp_warning:
-                    log(f"{temp_warning}\n")
-                with _excel_writer_saved_on_success(temp_handle, closing) as writer:
-                    for idx, job in enumerate(jobs, 1):
-                        _raise_if_export_cancelled(writer.book)
-                        if stop_event.is_set():
-                            log(f"⏹ Stopped — {len(jobs) - idx + 1} job(s) not exported\n")
-                            break
-                        job_name = job.get("name", f"Job {idx}")
-                        query = job["query"]
-                        log(f"DEBUG Job Name : {job_name}\n")
-                        t0 = time.time()
-
-                        # ---- ตั้งชื่อ Sheet จากชื่อ Job (<=31 ตัว, ห้ามมี [ ] : * ? / \ , ห้ามซ้ำ) ----
-                        base = (
-                            re.sub(r"[\[\]\:\*\?\/\\]", "_", strip_illegal(str(job_name)))
-                            .strip()
-                            .strip("'")
-                        )
-                        base = (base or f"Job{idx}")[:31]
-                        sheet = base
-                        n = 2
-                        while sheet.lower() in used_names:
-                            suffix = f"_{n}"
-                            sheet = base[: 31 - len(suffix)] + suffix
-                            n += 1
-                        used_names.add(sheet.lower())
-
-                        log(f"{'─'*150}\n")
-                        log(f"▶️ Job #{idx}: {job_name}\n")
-                        log(f"   Sheet: {sheet}\n")
-
-                        try:
-                            preloaded_df = job.get("_export_dataframe")
-                            if preloaded_df is None and find_table_variables(query):
-                                rendered = render_table_variables(
-                                    query, export_tables, export_db_type
-                                )
-                                if not rendered.ok:
-                                    raise ValueError(
-                                        "Table variable has no data / is ambiguous: "
-                                        + ", ".join(
-                                            rendered.missing_tokens + rendered.ambiguous_tokens
-                                        )
-                                    )
-                                query = rendered.sql
-                            if preloaded_df is None and (
-                                not self.is_select_query(query)
-                                or (
-                                    not ALLOW_MULTI_STATEMENT_SQL
-                                    and assess_sql(query).statement_count > 1
-                                )
-                            ):
-                                skipped += 1
-                                log(
-                                    "   Status: ⏭️ Skipped (ไม่ใช่ SELECT - ไม่รันซ้ำเพื่อความปลอดภัย)\n\n"
-                                )
-                                skipped_row = blank_oversized_cells(
-                                    job_name,
-                                    {
-                                        "Status": "Skipped",
-                                        "Message": (
-                                            "Not a SELECT query - not executed during export"
-                                        ),
-                                        "Query": query,
-                                    },
-                                )
-                                _write_text_sheet(writer, sheet, skipped_row)
-                                continue
-                            query_start = time.time()
-                            df = (
-                                preloaded_df.copy()
-                                if preloaded_df is not None
-                                else self.read_sql_dataframe(query, engine=export_engine)
-                            )
-                            query_elapsed = time.time() - query_start
-                            _ensure_excel_row_limit(len(df))
-
-                            log("Query Time : " f"{query_elapsed:.2f}s\n")
-                            if df.empty:
-
-                                log("   ⚠️ No Data Found\n")
-
-                                _ensure_excel_column_limit(df)
-                                sql_lines = sql_lines_that_fit(query)
-                                ws = _create_export_sheet(
-                                    writer, sheet, _sheet_row_count(1, sql_lines), df.shape[1]
-                                )
-                                header = [
-                                    WriteOnlyCell(ws, _pandas_excel_value(name))
-                                    for name in df.columns
-                                ]
-                                _append_export_row(ws, header)
-                                _write_sql_rows(ws, sql_lines)
-                                _finish_export_sheet(ws)
-
-                                if warn_blank_sql_lines(job_name, sql_lines):
-                                    warnings += 1
-                                else:
-                                    ok += 1
-
-                                continue
-
-                            def clean_value(x):
-
-                                if isinstance(x, bytes):
-                                    return format_db_value(x)
-
-                                # Numbers / dates stay real Excel numbers / dates
-                                # (like DBeaver); NULL becomes [NULL]
-                                typed = excel_db_value(x)
-                                if not isinstance(typed, str):
-                                    return typed
-                                value = typed.replace("\x00", "")
-
-                                value = illegal_chars.sub("", value)
-
-                                # Keep leading/trailing spaces (e.g. CHAR columns)
-                                # so the data matches the database exactly
-                                return value
-
-                            original_columns = list(df.columns)
-                            # BH-2: duplicate names -> unique positions
-                            df.columns = range(len(original_columns))
-                            for col in df.columns:
-
-                                try:
-
-                                    df[col] = df[col].map(clean_value)
-
-                                except Exception as clean_error:
-                                    # column is exported as it is (not cleaned)
-                                    log_suppressed("Export cell cleanup skipped", clean_error)
-
-                            # ตัด timezone ออก (openpyxl เขียน datetime ที่มี tz ไม่ได้)
-                            for col in df.columns:
-                                if isinstance(df[col].dtype, pd.DatetimeTZDtype):
-                                    df[col] = df[col].dt.tz_localize(None)
-                                elif df[col].dtype == object:
-                                    df[col] = df[col].map(
-                                        lambda v: (
-                                            illegal_chars.sub("", v) if isinstance(v, str) else v
-                                        )
-                                    )
-                            df.columns = original_columns
-
-                            from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-
-                            # Clean column names
-                            df.columns = [
-                                ILLEGAL_CHARACTERS_RE.sub("", str(col)) for col in df.columns
-                            ]
-
-                            job_warning = False
-                            if hasattr(df, "iloc"):
-                                for column_index, column_name in enumerate(df.columns):
-                                    column_values = df.iloc[:, column_index]
-                                    oversized = column_values.map(_excel_text_too_long)
-                                    if oversized.any():
-                                        df.iloc[:, column_index] = column_values.mask(oversized, "")
-                                        job_warning = True
-                                        log(
-                                            f"⚠️ Warning: Job '{job_name}', column "
-                                            f"'{column_name}' contains string values over "
-                                            "Excel's 32,767-character limit; oversized cells "
-                                            "were left blank.\n"
-                                        )
-
-                            log(f"Writing Sheet: {sheet}\n")
-                            log(f"Rows: {len(df)}\n")
-                            log(f"Columns: {len(df.columns)}\n")
-                            _ensure_excel_column_limit(df)
-
-                            sql_lines = sql_lines_that_fit(query)
-                            # header + data + blank row + SQL
-                            sql_fits = len(df) + 2 + len(sql_lines) <= EXCEL_MAX_DATA_ROWS + 1
-                            sql_rows = sql_lines if sql_fits else []
-                            ws = _create_export_sheet(
-                                writer,
-                                sheet,
-                                _sheet_row_count(len(df) + 1, sql_rows),
-                                df.shape[1],
-                            )
-
-                            # Freeze and column widths go to the file before the first row
-                            ws.freeze_panes = "A2"
-
-                            # ใช้แค่ 1000 แถวแรกในการคำนวณความกว้าง
-                            sample_df = df.head(1000)
-
-                            for col_idx, col_name in enumerate(df.columns, 1):
-
-                                letter = openpyxl.utils.get_column_letter(col_idx)
-
-                                max_len = len(str(col_name)) + 2
-
-                                try:
-
-                                    longest_value = sample_df[col_name].astype(str).map(len).max()
-
-                                    if pd.isna(longest_value):
-                                        longest_value = 0
-
-                                    max_len = max(max_len, longest_value + 2)
-
-                                except Exception:
-                                    pass  # cosmetic: keep the header-based column width
-
-                                ws.column_dimensions[letter].width = min(max_len, 80)
-
-                            # ใส่ Border เฉพาะ Header + Data เท่านั้น
-                            thin = Side(border_style="thin", color="000000")
-                            _write_export_table(
-                                ws,
-                                df,
-                                PatternFill(fill_type="solid", fgColor="BC9BFF"),
-                                Border(left=thin, right=thin, top=thin, bottom=thin),
-                            )
-                            log(f"📄 Sheet Exported: {sheet}\n\n")
-
-                            # Append Original SQL Query
-                            _write_sql_rows(ws, sql_rows)
-                            _finish_export_sheet(ws)
-                            if sql_lines and not sql_fits:
-                                log(
-                                    "⚠️ SQL annotation not added because the worksheet is full "
-                                    "(Excel limit: 1,048,576 rows).\n"
-                                )
-                            elif warn_blank_sql_lines(job_name, sql_lines):
-                                job_warning = True
-
-                            if job_warning:
-                                warnings += 1
-                                log(f"   Status: ⚠️ Warning ({time.time() - t0:.2f}s)\n")
-                            else:
-                                ok += 1
-                                log(f"   Status: ✅ Success ({time.time() - t0:.2f}s)\n")
-                            log(f"   Rows: {len(df):,} | Columns: {df.shape[1]}\n\n")
-                        except StoppedBeforeSend:
-                            # the check at the top of the loop reports the jobs after this one
-                            log(f"⏹ Stopped — {job_name}: {STOPPED_BEFORE_SEND_TEXT}\n")
-                        except _ExportSaveError:
-                            raise
-                        except Exception as job_err:
-                            failed += 1
-                            import traceback
-
-                            # Masked once; the log and the Excel cell use the same text
-                            error_text = redact_secrets(str(job_err), export_password)
-                            log("\n=================================\n")
-                            log(f"Job Failed : {job_name}\n")
-                            log(f"Sheet : {sheet}\n")
-                            log(f"Error Type : {type(job_err).__name__}\n")
-                            log(f"Error : {error_text}\n")
-                            log(redact_secrets(traceback.format_exc(), export_password))
-                            log("\n=================================\n")
-
-                            # ยังสร้าง Sheet ของ Job นี้ไว้ เพื่อให้ 1 Job = 1 Sheet ครบ
-                            failed_row = blank_oversized_cells(
-                                job_name,
-                                {"Status": "Failed", "Error": error_text, "Query": query},
-                            )
-                            _discard_export_sheet(writer, sheet)  # rows written before the error
-                            _write_text_sheet(writer, sheet, failed_row)
-
-                    # Decided once here: a Stop pressed later must not change it
-                    not_exported = stop_event.is_set() and ok + warnings == 0
-                    writer.book._export_discard = not_exported  # nothing to save
-
-                temp_handle.close()  # flush fully before replace (Windows: close before rename)
-                if closing.is_set():
-                    raise _ExportCancelled  # closing: the chosen file stays as it was
-                try:
-                    if not not_exported:  # else the temp file is discarded below
-                        warning = _replace_export_with_retry(temp_path, file_path)
-                        if warning:
-                            log(f"{warning}\n")
-                except OSError as replace_err:
-                    keep_temp = True
-                    if closing.is_set():  # no window left to show the message in
-                        _warn_while_closing(
-                            self,
-                            "Export Excel: could not replace the file while closing; "
-                            f"the completed export was kept at: {_display_path(temp_path)}"
-                        )
-                    fatal_error = (
-                        f"{type(replace_err).__name__}: Could not replace {file_path} "
-                        f"({replace_err.strerror or replace_err}). The file may be open in "
-                        "Excel or another program.\n"
-                        f"The completed export was kept at: {_display_path(temp_path)}\n"
-                        "Close the file, then rename the kept file to replace it."
-                    )
-                else:
-                    if not not_exported:
-                        temp_path = None  # nothing left to delete
-
-            except _ExportCancelled:
-                return  # nothing to report: the window is closing
-            except Exception as e:
-                error = e.__cause__ if isinstance(e, _ExportSaveError) else e
-                fatal_error = (
-                    f"{type(error).__name__}: {redact_secrets(str(error), export_password)}"
-                )
-            finally:
-                if temp_handle is not None and not temp_handle.closed:
-                    try:
-                        temp_handle.close()
-                    except OSError:
-                        pass
-                if temp_path is not None and not keep_temp:
-                    remove_error = _discard_export_temp(temp_path)
-                    if remove_error:
-                        log(
-                            "⚠️ Could not delete temporary file: "
-                            f"{_display_path(temp_path)} ({remove_error})\n"
-                        )
-
-            elapsed = time.time() - start_all
-            if closing.is_set():
-                return
-            self.root.after(
-                0,
-                lambda: on_done(ok, failed, skipped, warnings, elapsed, fatal_error, not_exported),
-            )
-
-        thread = threading.Thread(target=_with_stop_event(stop_event, worker), daemon=True)
-        self._excel_export = (thread, closing)
+        thread = threading.Thread(target=_with_stop_event(run.stop_event, run.work), daemon=True)
+        self._excel_export = (thread, run.closing)
         thread.start()
 
     def show_batch_error(self, error):
@@ -13821,7 +14168,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         return template, values, query
 
     @classmethod
-    def _drop_unrenderable_in_bindings(cls, template, values):
+    def _drop_unrenderable_in_bindings(cls, template, values, db_type=None):
         """Split values into (kept, skipped_keys): an IN/NOT IN binding whose
         list is no longer in the template cannot be rendered."""
         kept, skipped = {}, []
@@ -13829,7 +14176,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if data[0] == cls.IN_COLUMN_PARAMETER:
                 column, negated = cls._in_list_key_parts(key)
                 try:
-                    cls._replace_column_in_list(template, column, "", negated)
+                    cls._replace_column_in_list(
+                        template, column, "", negated, db_type=db_type
+                    )
                 except ValueError:
                     skipped.append(key)
                     continue
@@ -13858,7 +14207,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         template, values, rendered = self._excel_state_from_job(job)
         if template is None or not values:
             return template, values, rendered
-        values, skipped = self._drop_unrenderable_in_bindings(template, values)
+        values, skipped = self._drop_unrenderable_in_bindings(
+            template, values, literal_db_type(self)
+        )
         for key in skipped:
             column, negated = self._in_list_key_parts(key)
             self._log_line(
@@ -13937,6 +14288,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 # Escape single quotes inside the value (O'Brien -> 'O''Brien')
                 escaped_value = escape_sql_string_body(cleaned_value, db_type)
                 formatted_values.append(f"'{escaped_value}'")
+                if _TABLE_VAR_RE.search(escaped_value):  # kept when the SQL is edited
+                    literals = self.__dict__.setdefault("_excel_table_literals", set())
+                    literals.add(formatted_values[-1])
 
         return join_sql_values(formatted_values)
 
@@ -13955,10 +14309,8 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             parameter_values = self._excel_parameter_values
 
         rendered_sql = self.sql_template
-        # Decides what is a comment; only asked for when a value could leave one
-        db_type = None
-        if any(sql_values_need_fit(values) for _name, values in parameter_values.values()):
-            db_type = self._sql_identifier_db_type()
+        # Decides where comments and strings end (MySQL: "#" and backslash escapes)
+        db_type = self._sql_identifier_db_type()
         # Values go in as markers and are filled in together at the end, so text
         # inside a value is never taken as another placeholder or IN list
         placed = []
@@ -13981,11 +14333,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             if parameter == self.IN_COLUMN_PARAMETER:
                 column, negated = self._in_list_key_parts(parameter_key)
                 rendered_sql = self._replace_column_in_list(
-                    rendered_sql, column, sql_values, negated, place
+                    rendered_sql, column, sql_values, negated, place, db_type
                 )
                 continue
             if parameter_key == "__FIRST_IN_LIST__":
-                tokens = list(_scan_sql(rendered_sql))
+                tokens = list(_scan_sql(rendered_sql, db_type))
                 list_span = None
                 for index, token in enumerate(tokens[:-1]):
                     if token[:2] != ("word", "IN") or tokens[index + 1][:2] != ("punct", "("):
@@ -14032,7 +14384,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         rendered_sql = re.sub(
             f"{opening}([0-9]+){closing}", lambda match: placed[int(match.group(1))], rendered_sql
         )
-        return self._append_where_conditions(rendered_sql, where_conditions)
+        return self._append_where_conditions(rendered_sql, where_conditions, db_type)
 
     def reset_all_parameters(self):
         self._excel_parameter_values.clear()
@@ -14051,10 +14403,10 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
         # the SQL): fall back to the IN (...) lists found in the SQL itself.
         self._sync_parameter_state_with_editor()
         detected_mode = not self._excel_parameter_values
-        detected = []
+        detected, source_sql = [], None
         if detected_mode:
             source_sql = self.sql_context.get("1.0", tk.END).rstrip("\n")
-            detected = self._detect_sql_in_lists(source_sql)
+            detected = self._detect_sql_in_lists(source_sql, literal_db_type(self))
             if not detected:
                 messagebox.showwarning(
                     "Reset Parameter",
@@ -14063,466 +14415,11 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                 )
                 return
 
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Reset Parameter")
-        dialog.transient(self.root)
-        dialog.grab_set()
-        dialog.geometry("1150x700")
-        dialog.minsize(900, 580)
-        dialog.configure(bg=UI["card"])
-        CARD = UI["card"]
-
-        # Header
-        _head = tk.Frame(dialog, bg=CARD)
-        _head.pack(side="top", fill="x", padx=20, pady=(16, 4))
-        tk.Label(
-            _head, text="Reset Parameter", bg=CARD, fg=UI["text"], font=("Segoe UI Semibold", 14)
-        ).pack(anchor="w")
-        tk.Label(
-            _head,
-            text="เลือกคอลัมน์ แล้วติ๊กค่าที่ต้องการเอาออกจาก SQL "
-            "(ถ้าเอาออกครบทุกค่า: parameter กลับเป็นค่าเดิมใน template; "
-            "Auto WHERE / IN-list ที่เอาออกครบจะกลายเป็น 1=0; "
-            "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
-            "จะ Reset ไม่ได้)",
-            bg=CARD,
-            fg=UI["muted"],
-            font=UI_FONT_SM,
-        ).pack(anchor="w")
-
-        # Footer (buttons added at the end)
-        _footer = tk.Frame(dialog, bg=UI["surface"])
-        _footer.pack(side="bottom", fill="x")
-        tk.Frame(_footer, bg=UI["border"], height=1).pack(side="top", fill="x")
-        _footer_bar = tk.Frame(_footer, bg=UI["surface"])
-        _footer_bar.pack(fill="x", padx=20, pady=12)
-
-        content = tk.Frame(dialog, bg=CARD)
-        content.pack(fill="both", expand=True, padx=20, pady=(8, 14))
-        for col in range(3):
-            content.columnconfigure(col, weight=1, uniform="panel")
-        content.rowconfigure(1, weight=1)
-
-        _step_font = UI_FONT_SEMI
-        tk.Label(content, text="①  เลือกคอลัมน์", bg=CARD, fg=UI["primary"], font=_step_font).grid(
-            row=0, column=0, sticky="w", padx=(0, 10), pady=(0, 6)
+        window = _ResetParameterWindow(
+            self, detected_mode, detected, source_sql, close_after_selected
         )
-        tk.Label(
-            content, text="②  เลือกค่าที่จะ Reset", bg=CARD, fg=UI["primary"], font=_step_font
-        ).grid(row=0, column=1, sticky="w", padx=10, pady=(0, 6))
-        selected_title = tk.Label(
-            content, text="③ ค่าที่จะ Reset", bg=CARD, fg=UI["primary"], font=_step_font
-        )
-        selected_title.grid(row=0, column=2, sticky="w", padx=(10, 0), pady=(0, 6))
-
-        # ---- Search boxes (debounced, one per panel) ----
-        search_jobs = {}
-
-        def debounce(key, fn, delay=150):
-            job = search_jobs.pop(key, None)
-            if job:
-                dialog.after_cancel(job)
-
-            def _run():
-                search_jobs.pop(key, None)
-                fn()
-
-            search_jobs[key] = dialog.after(delay, _run)
-
-        def cancel_debounce(key):
-            job = search_jobs.pop(key, None)
-            if job:
-                dialog.after_cancel(job)
-
-        def make_search(panel, key, on_change):
-            var = tk.StringVar()
-            row = tk.Frame(panel, bg="#ffffff")
-            row.pack(side="top", fill="x", padx=6, pady=(6, 0))
-            tk.Label(row, text="🔍", bg="#ffffff", fg=UI["muted"], font=UI_FONT_SM).pack(
-                side="left", padx=(0, 4)
-            )
-            entry = ttk.Entry(row, textvariable=var)
-            entry.pack(side="left", fill="x", expand=True)
-            tk.Button(
-                row,
-                text="✕",
-                relief="flat",
-                bd=0,
-                bg="#ffffff",
-                fg="#64748B",
-                activebackground="#ffffff",
-                cursor="hand2",
-                command=lambda: (var.set(""), entry.focus_set()),
-            ).pack(side="left", padx=(4, 0))
-            entry.bind("<Escape>", lambda _e: var.set(""))
-            var.trace_add("write", lambda *_a: debounce(key, on_change))
-            return var
-
-        # ---- Panel 1: loaded parameters / columns ----
-        _column_outer, column_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
-        )
-        _column_outer.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
-        column_search = make_search(column_panel, "columns", lambda: render_column_list())
-        column_scroll = ttk.Scrollbar(column_panel, orient="vertical")
-        column_list = tk.Listbox(
-            column_panel,
-            font=UI_FONT,
-            selectbackground="#DBEAFE",
-            selectforeground=UI["text"],
-            selectmode=tk.SINGLE,
-            exportselection=False,
-            bd=0,
-            highlightthickness=0,
-            yscrollcommand=column_scroll.set,
-        )
-        column_scroll.config(command=column_list.yview)
-        column_scroll.pack(side="right", fill="y")
-        column_list.pack(side="left", fill="both", expand=True, padx=6, pady=6)
-
-        # ---- Panel 2: values of the column (checkboxes) ----
-        _values_outer, values_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
-        )
-        _values_outer.grid(row=1, column=1, sticky="nsew", padx=10)
-        values_search = make_search(values_panel, "values", lambda: render_values())
-        values_buttons = ttk.Frame(values_panel)
-        values_buttons.pack(side="bottom", pady=8)
-        values_area = tk.Frame(values_panel, bg="#ffffff")
-        values_area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
-        values_canvas = tk.Canvas(values_area, bg="#ffffff", highlightthickness=0)
-        values_scroll = ttk.Scrollbar(values_area, orient="vertical", command=values_canvas.yview)
-        values_inner = tk.Frame(values_canvas, bg="#ffffff")
-        values_window = values_canvas.create_window((0, 0), window=values_inner, anchor="nw")
-        value_list = ValueCheckList(values_canvas, values_inner, values_window, values_scroll)
-        values_scroll.pack(side="right", fill="y")
-        values_canvas.pack(side="left", fill="both", expand=True)
-
-        def _on_values_wheel(event):
-            values_canvas.yview_scroll(int(-event.delta / 120), "units")
-
-        values_canvas.bind(
-            "<Enter>", lambda _e: values_canvas.bind_all("<MouseWheel>", _on_values_wheel)
-        )
-        values_canvas.bind("<Leave>", lambda _e: values_canvas.unbind_all("<MouseWheel>"))
-
-        # ---- Panel 3: values that will be reset ----
-        _selected_outer, selected_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
-        )
-        _selected_outer.grid(row=1, column=2, sticky="nsew", padx=(10, 0))
-        selected_search = make_search(selected_panel, "selected", lambda: refresh_selected_list())
-        selected_area = tk.Frame(selected_panel, bg="#ffffff")
-        selected_area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
-        selected_scroll = ttk.Scrollbar(selected_area, orient="vertical")
-        selected_list = tk.Listbox(
-            selected_area,
-            font=UI_FONT,
-            selectbackground="#DBEAFE",
-            selectforeground=UI["text"],
-            bd=0,
-            highlightthickness=0,
-            activestyle="none",
-            yscrollcommand=selected_scroll.set,
-        )
-        selected_scroll.config(command=selected_list.yview)
-        selected_scroll.pack(side="right", fill="y")
-        selected_list.pack(side="left", fill="both", expand=True)
-
-        # ---- SQL preview ----
-        tk.Label(content, text="SQL หลัง Reset", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(14, 4)
-        )
-        sql_preview = scrolledtext.ScrolledText(
-            content,
-            height=5,
-            font=UI_FONT_MONO,
-            wrap=tk.WORD,
-            bg=UI["primary_soft"],
-            fg=UI["text"],
-            bd=0,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground="#BFDBFE",
-            padx=10,
-            pady=8,
-        )
-        sql_preview.grid(row=3, column=0, columnspan=3, sticky="nsew")
-
-        # ---- State ----
-        column_var = tk.StringVar()
-        shown_columns = []  # Listbox index -> parameter key
-        column_tokens = {}  # parameter key -> SQL tokens currently in the SQL
-        column_selected = {}  # parameter key -> set of tokens ticked for reset
-
-        def load_tokens():
-            column_tokens.clear()
-            if detected_mode:
-                # key = index in `detected` (a column can appear in several IN lists)
-                for index, item in enumerate(detected):
-                    column_tokens[str(index)] = item["tokens"]  # str: kept in a StringVar
-                return
-            for key, (_parameter, sql_values) in self._excel_parameter_values.items():
-                column_tokens[key] = list(dict.fromkeys(self._split_sql_values(sql_values)))
-            for key in list(column_selected):
-                if key not in column_tokens:
-                    column_selected.pop(key)
-                else:
-                    column_selected[key] &= set(column_tokens[key])
-
-        def column_label(key):
-            if detected_mode:
-                index = int(key)
-                column = detected[index]["column"]
-                same = [i for i, item in enumerate(detected) if item["column"] == column]
-                return column if len(same) == 1 else f"{column} #{same.index(index) + 1}"
-            if self._excel_parameter_values[key][0] == self.AUTO_WHERE_PARAMETER:
-                return key[len("WHERE ") :]
-            if self._excel_parameter_values[key][0] == self.IN_COLUMN_PARAMETER:
-                column, negated = self._in_list_key_parts(key)
-                return f"NOT IN {column}" if negated else f"IN {column}"
-            if key == "__FIRST_IN_LIST__":
-                return "First IN (...) list"
-            return key
-
-        def selected_of(key):
-            chosen = column_selected.get(key, set())
-            return [token for token in column_tokens.get(key, []) if token in chosen]
-
-        def build_reset_values():
-            """Parameter values after removing every ticked value."""
-            result = {}
-            for key, (parameter, sql_values) in self._excel_parameter_values.items():
-                chosen = column_selected.get(key)
-                if not chosen:
-                    result[key] = (parameter, sql_values)
-                    continue
-                remaining = [t for t in column_tokens.get(key, []) if t not in chosen]
-                # all values removed -> placeholder again, or 1=0 for an
-                # Auto WHERE column of an UPDATE / DELETE
-                value = self._reset_parameter_value(self.sql_template, parameter, remaining)
-                if value is not None:
-                    result[key] = value
-            return result
-
-        def render_sql(values):
-            return self._render_sql_template(values) if values else self.sql_template
-
-        def build_detected_sql():
-            selected = {int(key): chosen for key, chosen in column_selected.items()}
-            return self._reset_sql_in_lists(source_sql, detected, selected)
-
-        def refresh_sql_preview():
-            if detected_mode:
-                try:
-                    preview_sql = build_detected_sql()
-                except ValueError as error:
-                    preview_sql = f"{source_sql}\n\n-- {error}"
-            else:
-                try:
-                    preview_sql = render_sql(build_reset_values())
-                except ValueError as error:
-                    preview_sql = f"{self.sql_template}\n\n-- {error}"
-            sql_preview.config(state="normal")
-            sql_preview.delete("1.0", tk.END)
-            sql_preview.insert("1.0", preview_sql or "")
-            sql_preview.config(state="disabled")
-
-        def refresh_selected_list():
-            cancel_debounce("selected")
-            query = selected_search.get().strip().lower()
-            selected_list.delete(0, tk.END)
-            key = column_var.get()
-            tokens = selected_of(key)
-            texts = [self._sql_token_display(token) for token in tokens]
-            matches = [text for text in texts if query in text.lower()]
-            if matches:  # one call: thousands of single inserts are slow
-                selected_list.insert(tk.END, *matches)
-            title = f"③ ค่าที่จะ Reset ({len(tokens)} / {len(column_tokens.get(key, []))})"
-            used = [k for k in column_tokens if selected_of(k)]
-            if any(k != key for k in used):
-                total = sum(len(selected_of(k)) for k in used)
-                title += f"  ·  {len(used)} columns, {total} total"
-            selected_title.config(text=title)
-            if query and selected_list.size() == 0:
-                selected_list.insert(tk.END, "No matching values")
-                selected_list.itemconfig(tk.END, fg="#94A3B8")
-            refresh_sql_preview()
-
-        def on_value_toggled(token, var):
-            chosen = column_selected.setdefault(column_var.get(), set())
-            if var.get():
-                chosen.add(token)
-            else:
-                chosen.discard(token)
-            refresh_selected_list()
-            render_column_list()
-
-        def render_values():
-            cancel_debounce("values")
-            key = column_var.get()
-            query = values_search.get().strip().lower()
-            shown = [
-                token
-                for token in column_tokens.get(key, [])
-                if not query or query in self._sql_token_display(token).lower()
-            ]
-            value_list.show(
-                shown,
-                self._sql_token_display,
-                lambda token: token in column_selected.get(key, ()),
-                on_value_toggled,
-            )
-            if query and not shown:
-                tk.Label(values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8").pack(
-                    anchor="w", padx=4, pady=4
-                )
-            values_canvas.yview_moveto(0)
-            refresh_selected_list()
-
-        def select_column(key):
-            changed = key != column_var.get()
-            column_var.set(key)
-            if changed and values_search.get():
-                values_search.set("")
-            render_values()
-
-        def render_column_list():
-            cancel_debounce("columns")
-            query = column_search.get().strip().lower()
-            column_list.delete(0, tk.END)
-            shown_columns.clear()
-            for key in column_tokens:
-                label = column_label(key)
-                if query and query not in label.lower():
-                    continue
-                ticked = len(selected_of(key))
-                suffix = (
-                    f"   ({ticked}/{len(column_tokens[key])})"
-                    if ticked
-                    else f"   ({len(column_tokens[key])})"
-                )
-                column_list.insert(tk.END, label + suffix)
-                shown_columns.append(key)
-                if key == column_var.get():
-                    column_list.selection_set(tk.END)
-                    column_list.see(tk.END)
-
-        def on_column_select(_event=None):
-            selection = column_list.curselection()
-            if selection:
-                select_column(shown_columns[selection[0]])
-
-        def set_all_values(checked):
-            chosen = column_selected.setdefault(column_var.get(), set())
-            for token in value_list.set_all(checked):
-                if checked:
-                    chosen.add(token)
-                else:
-                    chosen.discard(token)
-            refresh_selected_list()
-            render_column_list()
-
-        def write_sql(rendered_sql):
-            self.sql_context.delete("1.0", tk.END)
-            self.sql_context.insert("1.0", rendered_sql or "")
-            self._excel_parameterized_sql = rendered_sql if self._excel_parameter_values else None
-
-        def reset_selected():
-            if not any(selected_of(key) for key in column_tokens):
-                messagebox.showwarning(
-                    "Reset Parameter", "Please select at least one value to reset", parent=dialog
-                )
-                return
-            if detected_mode:
-                # Values were typed into the SQL: edit the SQL text directly
-                try:
-                    new_sql = build_detected_sql()
-                except ValueError as error:  # e.g. NOT IN (...) left empty
-                    messagebox.showerror("Reset Error", str(error), parent=dialog)
-                    return
-                self.sql_context.delete("1.0", tk.END)
-                self.sql_context.insert("1.0", new_sql)
-                dialog.destroy()
-                return
-            new_values = build_reset_values()
-            try:
-                rendered_sql = render_sql(new_values)
-            except ValueError as error:
-                messagebox.showerror("Reset Error", str(error), parent=dialog)
-                return
-            self._excel_parameter_values.clear()
-            self._excel_parameter_values.update(new_values)
-            write_sql(rendered_sql)
-            if self.debug_mode.get():
-                self._log_line(
-                    "[Excel Parameter Debug] Reset values; remaining="
-                    f"{list(self._excel_parameter_values)}"
-                )
-            values_left = any(
-                self._split_sql_values(sql_values)
-                for _parameter, sql_values in self._excel_parameter_values.values()
-            )
-            if close_after_selected or not values_left:
-                dialog.destroy()
-                return
-            column_selected.clear()
-            load_tokens()
-            if column_var.get() not in column_tokens:
-                column_var.set(next(iter(column_tokens), ""))
-            render_column_list()
-            render_values()
-
-        def reset_all():
-            self.reset_all_parameters()
-            dialog.destroy()
-
-        _o, _ = ui_button(values_buttons, "ล้างที่เลือก", lambda: set_all_values(False), size="sm")
-        _o.pack(side="left", padx=4)
-        _o, _ = ui_button(values_buttons, "☑  Select All", lambda: set_all_values(True), size="sm")
-        _o.pack(side="left", padx=4)
-
-        if detected_mode:
-            # Nothing tracked to restore — values come from IN (...) lists in the SQL
-            tk.Label(
-                _footer_bar,
-                text="ค่าจาก IN (...) ใน SQL · IN-list ที่เอาออกครบจะกลายเป็น 1=0 · "
-                "ถ้า Reset แล้วอาจกระทบแถวมากขึ้นใน UPDATE/DELETE/INSERT/MERGE "
-                "จะ Reset ไม่ได้",
-                bg=UI["surface"],
-                fg=UI["muted"],
-                font=UI_FONT_SM,
-            ).pack(side="left")
-        else:
-            _o, _ = ui_button(
-                _footer_bar, "Reset All Parameters", reset_all, kind="danger", size="md"
-            )
-            _o.pack(side="left")
-        _o, _ = ui_button(
-            _footer_bar, "↩  Confirm · Reset ค่าที่เลือก", reset_selected, kind="primary", size="md"
-        )
-        _o.pack(side="right")
-        _o, _ = ui_button(_footer_bar, "ยกเลิก", dialog.destroy, size="md")
-        _o.pack(side="right", padx=(0, 8))
-
-        column_list.bind("<<ListboxSelect>>", on_column_select)
-
-        def _on_dialog_destroy(e):
-            if e.widget is not dialog:
-                return
-            values_canvas.unbind_all("<MouseWheel>")
-            for key in list(search_jobs):
-                cancel_debounce(key)
-
-        dialog.bind("<Destroy>", _on_dialog_destroy)
-
-        load_tokens()
-        column_var.set("")
-        select_column(next(iter(column_tokens), ""))
-        render_column_list()
-
         if wait:
-            dialog.wait_window()
+            window.dialog.wait_window()
 
     @staticmethod
     def _read_file_bytes_shared(file_path):
@@ -14607,8 +14504,6 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             return
 
         try:
-            import io
-
             excel_bytes = self._read_file_bytes_shared(file_path)
             with pd.ExcelFile(io.BytesIO(excel_bytes)) as workbook:
                 sheet_names = workbook.sheet_names
@@ -14619,531 +14514,9 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             messagebox.showerror("Excel Import Error", str(error), parent=self.root)
             return
 
-        placeholders = _detect_sql_placeholders(sql_template)
-        auto_where_choice = "Auto WHERE (Excel column)"
-        # One choice per "<column> IN (...)" list, so values go into the right column
-        in_list_choices = {}  # combobox text -> SQL column
-        for item in self._detect_sql_in_lists_ex(sql_template):
-            kind = "NOT IN" if item["negated"] else "IN"
-            in_list_choices.setdefault(
-                f"{item['column']} {kind} (...)", (item["column"], item["negated"])
-            )
-        if placeholders:
-            parameter_choices = placeholders + [auto_where_choice]
-        elif in_list_choices:
-            parameter_choices = list(in_list_choices) + [auto_where_choice]
-        elif re.search(r"\bIN\s*\(", sql_template, flags=re.IGNORECASE):
-            parameter_choices = ["First IN (...) list", auto_where_choice]
-        else:
-            parameter_choices = [auto_where_choice]
-        parameter_var = tk.StringVar(value=parameter_choices[0])
-        sheet_var = tk.StringVar(value=sheet_names[0])
-        sheet_data = {"dataframe": None}
-        column_lookup = {}
-        column_var = tk.StringVar()
-        self._excel_selected_values = []
-
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Load Excel SQL Parameters")
-        dialog.transient(self.root)
-        dialog.grab_set()
-        dialog.geometry("1150x700")
-        dialog.minsize(900, 580)
-        dialog.configure(bg=UI["card"])
-        CARD = UI["card"]
-
-        # Header: title + Excel file
-        _head = tk.Frame(dialog, bg=CARD)
-        _head.pack(side="top", fill="x", padx=20, pady=(16, 4))
-        tk.Label(
-            _head,
-            text="Load Excel → SQL Parameter",
-            bg=CARD,
-            fg=UI["text"],
-            font=("Segoe UI Semibold", 14),
-        ).pack(anchor="w")
-        tk.Label(
-            _head,
-            text=f"📗  {os.path.basename(file_path)}",
-            bg=CARD,
-            fg=UI["muted"],
-            font=UI_FONT_SM,
-        ).pack(anchor="w")
-
-        # Footer: Cancel / Confirm (buttons added at the end)
-        _footer = tk.Frame(dialog, bg=UI["surface"])
-        _footer.pack(side="bottom", fill="x")
-        tk.Frame(_footer, bg=UI["border"], height=1).pack(side="top", fill="x")
-        _footer_bar = tk.Frame(_footer, bg=UI["surface"])
-        _footer_bar.pack(fill="x", padx=20, pady=12)
-
-        content = tk.Frame(dialog, bg=CARD)
-        content.pack(fill="both", expand=True, padx=20, pady=(8, 14))
-        content.columnconfigure(0, weight=1, uniform="panel")
-        content.columnconfigure(1, weight=1, uniform="panel")
-        content.columnconfigure(2, weight=1, uniform="panel")
-        content.rowconfigure(2, weight=1)
-
-        # ---- Top: Worksheet / SQL parameter ----
-        top_frame = tk.Frame(content, bg=CARD)
-        top_frame.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 14))
-
-        tk.Label(top_frame, text="Sheet", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).pack(
-            side="left", padx=(0, 6)
-        )
-        sheet_combo = ttk.Combobox(
-            top_frame, textvariable=sheet_var, values=sheet_names, state="readonly", width=30
-        )
-        sheet_combo.pack(side="left", padx=(0, 20))
-
-        tk.Label(
-            top_frame, text="ใส่แทน parameter ใน SQL", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL
-        ).pack(side="left", padx=(0, 6))
-        parameter_combo = ttk.Combobox(
-            top_frame,
-            textvariable=parameter_var,
-            values=parameter_choices,
-            state="readonly",
-            width=30,
-        )
-        parameter_combo.pack(side="left")
-
-        # ---- Panel titles ----
-        _step_font = UI_FONT_SEMI
-        tk.Label(content, text="①  เลือกคอลัมน์", bg=CARD, fg=UI["primary"], font=_step_font).grid(
-            row=1, column=0, sticky="w", padx=(0, 10), pady=(0, 6)
-        )
-        tk.Label(content, text="②  เลือกค่า", bg=CARD, fg=UI["primary"], font=_step_font).grid(
-            row=1, column=1, sticky="w", padx=10, pady=(0, 6)
-        )
-        selected_title = tk.Label(
-            content, text="③ Selected values", bg=CARD, fg=UI["primary"], font=_step_font
-        )
-        selected_title.grid(row=1, column=2, sticky="w", padx=(10, 0), pady=(0, 6))
-
-        # ---- Per-panel search box (filters only the panel it sits in) ----
-        search_jobs = {}
-
-        def debounce(key, fn, delay=150):
-            job = search_jobs.pop(key, None)
-            if job:
-                dialog.after_cancel(job)
-
-            def _run():
-                search_jobs.pop(key, None)
-                fn()
-
-            search_jobs[key] = dialog.after(delay, _run)
-
-        def cancel_debounce(key):
-            job = search_jobs.pop(key, None)
-            if job:
-                dialog.after_cancel(job)
-
-        def make_search(panel, key, on_change):
-            var = tk.StringVar()
-            row = tk.Frame(panel, bg="#ffffff")
-            row.pack(side="top", fill="x", padx=6, pady=(6, 0))
-            tk.Label(row, text="🔍", bg="#ffffff", fg=UI["muted"], font=UI_FONT_SM).pack(
-                side="left", padx=(0, 4)
-            )
-            entry = ttk.Entry(row, textvariable=var)
-            entry.pack(side="left", fill="x", expand=True)
-            tk.Button(
-                row,
-                text="✕",
-                relief="flat",
-                bd=0,
-                bg="#ffffff",
-                fg="#64748B",
-                activebackground="#ffffff",
-                cursor="hand2",
-                command=lambda: (var.set(""), entry.focus_set()),
-            ).pack(side="left", padx=(4, 0))
-            entry.bind("<Escape>", lambda _e: var.set(""))
-            entry.bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "search", dialog))
-            var.trace_add("write", lambda *_a: debounce(key, on_change))
-            return var
-
-        # ---- Panel 1: Column list ----
-        _column_panel_outer, column_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
-        )
-        _column_panel_outer.grid(row=2, column=0, sticky="nsew", padx=(0, 10))
-        column_search = make_search(column_panel, "columns", lambda: render_column_list())
-        column_scroll = ttk.Scrollbar(column_panel, orient="vertical")
-        column_list = tk.Listbox(
-            column_panel,
-            font=UI_FONT,
-            selectbackground="#DBEAFE",
-            selectforeground=UI["text"],
-            selectmode=tk.SINGLE,
-            exportselection=False,
-            bd=0,
-            highlightthickness=0,
-            yscrollcommand=column_scroll.set,
-        )
-        column_scroll.config(command=column_list.yview)
-        column_scroll.pack(side="right", fill="y")
-        column_list.pack(side="left", fill="both", expand=True, padx=6, pady=6)
-
-        # ---- Panel 2: Values of the column (checkboxes) ----
-        _values_panel_outer, values_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
-        )
-        _values_panel_outer.grid(row=2, column=1, sticky="nsew", padx=10)
-        values_search = make_search(values_panel, "values", lambda: render_values())
-
-        values_buttons = ttk.Frame(values_panel)
-        values_buttons.pack(side="bottom", pady=8)
-
-        values_area = tk.Frame(values_panel, bg="#ffffff")
-        values_area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
-        values_canvas = tk.Canvas(values_area, bg="#ffffff", highlightthickness=0)
-        values_scroll = ttk.Scrollbar(values_area, orient="vertical", command=values_canvas.yview)
-        values_inner = tk.Frame(values_canvas, bg="#ffffff")
-        values_window = values_canvas.create_window((0, 0), window=values_inner, anchor="nw")
-        value_list = ValueCheckList(values_canvas, values_inner, values_window, values_scroll)
-        values_scroll.pack(side="right", fill="y")
-        values_canvas.pack(side="left", fill="both", expand=True)
-
-        def _on_values_wheel(event):
-            values_canvas.yview_scroll(int(-event.delta / 120), "units")
-
-        values_canvas.bind(
-            "<Enter>", lambda _e: values_canvas.bind_all("<MouseWheel>", _on_values_wheel)
-        )
-        values_canvas.bind("<Leave>", lambda _e: values_canvas.unbind_all("<MouseWheel>"))
-
-        # ---- Panel 3: Selected values ----
-        _selected_panel_outer, selected_panel = ui_round_frame(
-            content, fill="#FFFFFF", border=UI["border"], radius=10, pad=3
-        )
-        _selected_panel_outer.grid(row=2, column=2, sticky="nsew", padx=(10, 0))
-        selected_search = make_search(selected_panel, "selected", lambda: refresh_selected_list())
-
-        selected_buttons = ttk.Frame(selected_panel)
-        selected_buttons.pack(side="bottom", pady=8)
-
-        selected_area = tk.Frame(selected_panel, bg="#ffffff")
-        selected_area.pack(side="top", fill="both", expand=True, padx=6, pady=6)
-        selected_scroll = ttk.Scrollbar(selected_area, orient="vertical")
-        selected_list = tk.Listbox(
-            selected_area,
-            font=UI_FONT,
-            selectbackground="#DBEAFE",
-            selectforeground=UI["text"],
-            bd=0,
-            highlightthickness=0,
-            activestyle="none",
-            yscrollcommand=selected_scroll.set,
-        )
-        selected_scroll.config(command=selected_list.yview)
-        selected_scroll.pack(side="right", fill="y")
-        selected_list.pack(side="left", fill="both", expand=True)
-
-        # ---- Bottom: SQL ----
-        tk.Label(content, text="SQL ที่จะได้", bg=CARD, fg=UI["muted"], font=UI_FONT_LABEL).grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(14, 4)
-        )
-        sql_preview = scrolledtext.ScrolledText(
-            content,
-            height=5,
-            font=UI_FONT_MONO,
-            wrap=tk.WORD,
-            bg=UI["primary_soft"],
-            fg=UI["text"],
-            bd=0,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground="#BFDBFE",
-            padx=10,
-            pady=8,
-        )
-        sql_preview.grid(row=4, column=0, columnspan=3, sticky="nsew")
-
-        # Ticked values are kept per column, so several columns can be chosen
-        column_values = {}  # column -> unique value strings, in Excel order
-        column_selected = {}  # column -> set of ticked value strings
-
-        def is_auto_where():
-            return parameter_var.get() == auto_where_choice
-
-        def selected_of(column_name):
-            chosen = column_selected.get(column_name, set())
-            return [value for value in column_values.get(column_name, []) if value in chosen]
-
-        def columns_with_selection():
-            return [column for column in column_lookup if selected_of(column)]
-
-        def build_pending_values():
-            """Parameter entries that Confirm would add, from the current ticks."""
-            pending = {}
-            if is_auto_where():
-                for column in columns_with_selection():
-                    sql_values = self._format_excel_sql_values(
-                        selected_of(column), self._sql_identifier_db_type()
-                    )
-                    if sql_values:
-                        sql_column = self._sql_column_identifier(
-                            column, self._sql_identifier_db_type()
-                        )
-                        pending[f"WHERE {sql_column}"] = (self.AUTO_WHERE_PARAMETER, sql_values)
-                return pending
-
-            sql_values = self._format_excel_sql_values(
-                selected_of(column_var.get()), self._sql_identifier_db_type()
-            )
-            if not sql_values:
-                return pending
-            parameter = parameter_var.get()
-            if parameter == "First IN (...) list":
-                pending["__FIRST_IN_LIST__"] = (parameter, sql_values)
-            elif parameter in in_list_choices:
-                in_column, in_negated = in_list_choices[parameter]
-                prefix = self.NOT_IN_KEY_PREFIX if in_negated else self.IN_KEY_PREFIX
-                pending[f"{prefix}{in_column}"] = (self.IN_COLUMN_PARAMETER, sql_values)
-            else:
-                pending[parameter.lstrip(":").strip("{}").strip().upper()] = (parameter, sql_values)
-            return pending
-
-        def refresh_sql_preview():
-            preview_values = dict(self._excel_parameter_values)
-            preview_values.update(build_pending_values())
-            try:
-                preview_sql = self._render_sql_template(preview_values)
-            except ValueError as error:
-                preview_sql = f"{sql_template}\n\n-- {error}"
-            sql_preview.config(state="normal")
-            sql_preview.delete("1.0", tk.END)
-            sql_preview.insert("1.0", preview_sql)
-            sql_preview.config(state="disabled")
-
-        def refresh_selected_list():
-            cancel_debounce("selected")
-            query = selected_search.get().strip().lower()
-            selected_list.delete(0, tk.END)
-            # Show only the values ticked in Panel 2 for the column picked in Panel 1
-            column_name = column_var.get()
-            values = selected_of(column_name)
-            matches = [value for value in values if query in value.lower()]
-            if matches:  # one call: thousands of single inserts are slow
-                selected_list.insert(tk.END, *matches)
-            total_values = len(column_values.get(column_name, []))
-            title = f"③ Selected values ({len(values)} / {total_values})"
-            if is_auto_where():
-                # Other columns' ticks still go into the WHERE; show the overall count
-                used = columns_with_selection()
-                if any(column != column_name for column in used):
-                    all_count = sum(len(selected_of(column)) for column in used)
-                    title += f"  ·  {len(used)} columns, {all_count} total"
-            selected_title.config(text=title)
-            if query and selected_list.size() == 0:
-                selected_list.insert(tk.END, "No matching values")
-                selected_list.itemconfig(tk.END, fg="#94A3B8")
-            refresh_sql_preview()
-
-        def on_value_toggled(value_str, var):
-            chosen = column_selected.setdefault(column_var.get(), set())
-            if var.get():
-                chosen.add(value_str)
-            else:
-                chosen.discard(value_str)
-            refresh_selected_list()
-
-        def load_column_values(column_name):
-            dataframe = sheet_data["dataframe"]
-            if dataframe is None or column_name not in column_lookup:
-                return
-            if column_name not in column_values:
-                # dict keeps Excel order and dedupes in O(n)
-                column_values[column_name] = list(
-                    dict.fromkeys(
-                        excel_value_text(value)
-                        for value in dataframe[column_lookup[column_name]].dropna().tolist()
-                    )
-                )
-
-        def render_values():
-            """Show the current column's values that match the Pick-values search."""
-            cancel_debounce("values")
-            column_name = column_var.get()
-            query = values_search.get().strip().lower()
-            loaded = sheet_data["dataframe"] is not None and column_name in column_lookup
-            shown = []
-            if loaded:
-                load_column_values(column_name)
-                shown = [
-                    value_str
-                    for value_str in column_values[column_name]
-                    if not query or query in value_str.lower()
-                ]
-            value_list.show(
-                shown,
-                str,
-                lambda value_str: value_str in column_selected.get(column_name, ()),
-                on_value_toggled,
-            )
-            if loaded and query and not shown:
-                tk.Label(
-                    values_inner, text="No matching values", bg="#ffffff", fg="#94A3B8"
-                ).pack(anchor="w", padx=4, pady=4)
-
-            values_canvas.yview_moveto(0)
-            refresh_selected_list()
-
-        def select_column(column_name):
-            changed = column_name != column_var.get()
-            column_var.set(column_name)
-            load_column_values(column_name)
-            if changed and values_search.get():
-                values_search.set("")  # new column → start with an empty value search
-            # Excel column with the same name as an IN (...) column → target that list
-            if parameter_var.get() in in_list_choices:
-                picked = pick_in_list_choice(in_list_choices, parameter_var.get(), column_name)
-                if picked != parameter_var.get():
-                    parameter_var.set(picked)
-            render_values()
-
-        def show_column_values(_event=None):
-            selection = column_list.curselection()
-            if selection:
-                select_column(column_list.get(selection[0]))
-
-        def render_column_list():
-            """Show column names that match the Select-column search; keep the current pick."""
-            cancel_debounce("columns")
-            query = column_search.get().strip().lower()
-            column_list.delete(0, tk.END)
-            for column_name in column_lookup:
-                if query and query not in column_name.lower():
-                    continue
-                column_list.insert(tk.END, column_name)
-                if column_name == column_var.get():
-                    column_list.selection_set(tk.END)
-                    column_list.see(tk.END)
-
-        def update_columns(_event=None):
-            column_values.clear()
-            column_selected.clear()
-            try:
-                dataframe = pd.read_excel(io.BytesIO(excel_bytes), sheet_name=sheet_var.get())
-                sheet_data["dataframe"] = dataframe
-                column_lookup.clear()
-                column_lookup.update({str(column): column for column in dataframe.columns})
-            except Exception as error:
-                sheet_data["dataframe"] = None
-                column_lookup.clear()
-                messagebox.showerror("Excel Import Error", str(error), parent=dialog)
-
-            column_var.set("")
-            select_column(next(iter(column_lookup), ""))
-            render_column_list()
-
-        def set_all_values(checked):
-            chosen = column_selected.setdefault(column_var.get(), set())
-            for value_str in value_list.set_all(checked):
-                if checked:
-                    chosen.add(value_str)
-                else:
-                    chosen.discard(value_str)
-            refresh_selected_list()
-
-        def apply_parameters():
-            dataframe = sheet_data["dataframe"]
-            column_name = column_var.get()
-            if dataframe is None or column_name not in column_lookup:
-                messagebox.showwarning("Excel Import", "Select a value column", parent=dialog)
-                return
-
-            if is_auto_where():
-                used_columns = columns_with_selection()
-                values = [value for column in used_columns for value in selected_of(column)]
-            else:
-                used_columns = [column_name]
-                values = selected_of(column_name)
-            self._excel_selected_values = values
-
-            if not values:
-                messagebox.showwarning("Excel Import", "Please select values first", parent=dialog)
-                return
-
-            pending = build_pending_values()
-            if not pending:
-                messagebox.showwarning(
-                    "Excel Import", "Selected column has no values", parent=dialog
-                )
-                return
-
-            parameter = parameter_var.get()
-            previous_values = dict(self._excel_parameter_values)
-            self._excel_parameter_values.update(pending)
-
-            try:
-                rendered_sql = self._render_sql_template()
-            except ValueError as error:
-                self._excel_parameter_values.clear()
-                self._excel_parameter_values.update(previous_values)
-                messagebox.showwarning("SQL Parameter Not Found", str(error), parent=dialog)
-                return
-
-            self.sql_context.delete("1.0", tk.END)
-            self.sql_context.insert("1.0", rendered_sql)
-            self._excel_parameterized_sql = rendered_sql
-            self.loaded_excel_data = dataframe
-            if self.debug_mode.get():
-                self._log_line(
-                    f"[Excel Parameter Debug] file={os.path.basename(file_path)!r}, "
-                    f"sheet={sheet_var.get()!r}, columns={used_columns!r}, "
-                    f"parameter={parameter!r}, values={len(values)}, "
-                    f"replaced_parameters={list(self._excel_parameter_values)}"
-                )
-            if is_auto_where():
-                target = "WHERE " + " AND ".join(used_columns)
-            else:
-                target = parameter
-            messagebox.showinfo(
-                "Excel Parameters Loaded",
-                f"Loaded {len(values)} values from {', '.join(used_columns)} into {target}.",
-                parent=dialog,
-            )
-            dialog.destroy()
-
-        _o, _ = ui_button(values_buttons, "ล้างที่เลือก", lambda: set_all_values(False), size="sm")
-        _o.pack(side="left", padx=4)
-        _o, _ = ui_button(values_buttons, "☑  Select All", lambda: set_all_values(True), size="sm")
-        _o.pack(side="left", padx=4)
-        tk.Label(
-            _footer_bar,
-            text="ติ๊กค่าที่ต้องการ แล้วตรวจ SQL ด้านบนก่อนยืนยัน",
-            bg=UI["surface"],
-            fg=UI["muted"],
-            font=UI_FONT_SM,
-        ).pack(side="left")
-        _o, _ = ui_button(
-            _footer_bar, "✓  Confirm · ใส่ค่าใน SQL", apply_parameters, kind="primary", size="md"
-        )
-        _o.pack(side="right")
-        _o, _ = ui_button(_footer_bar, "ยกเลิก", dialog.destroy, size="md")
-        _o.pack(side="right", padx=(0, 8))
-
-        sheet_combo.bind("<<ComboboxSelected>>", update_columns)
-        column_list.bind("<<ListboxSelect>>", show_column_values)
-        parameter_combo.bind("<<ComboboxSelected>>", lambda _e: refresh_selected_list())
-
-        def _on_dialog_destroy(e):
-            if e.widget is not dialog:
-                return
-            values_canvas.unbind_all("<MouseWheel>")
-            for key in list(search_jobs):
-                cancel_debounce(key)
-
-        dialog.bind("<Destroy>", _on_dialog_destroy)
-
-        update_columns()
-
+        window = _LoadExcelWindow(self, file_path, excel_bytes, sheet_names, sql_template)
         if wait:
-            dialog.wait_window()
+            window.dialog.wait_window()
 
     def on_closing(self):
         """Handle window close event - save current profile as last used"""

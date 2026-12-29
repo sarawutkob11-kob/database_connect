@@ -4,11 +4,8 @@ No Tk window, no database: threading.Thread, messagebox, filedialog and
 tk.Toplevel are patched.
 """
 
-import ast
-import inspect
 import os
 import sys
-import textwrap
 import threading
 import unittest
 from unittest import mock
@@ -16,6 +13,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+import test_d1_main_window_characterization as d1  # noqa: E402  (module only: no re-run)
+import test_d2_dialogs_characterization as d2  # noqa: E402
+from _live_window import LiveWindow  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -423,114 +423,116 @@ class ExportRecheckTests(unittest.TestCase):
         self.assertFalse(any(m.startswith("⏳ Export:") for m in stub.results_text.inserted))
 
     def test_recheck_is_right_before_start(self):
-        """Source order: the second guard sits after _reuse_last_run_results and
-        immediately before _start_stoppable_run."""
-        tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.export_jobs_to_excel)))
-        body = tree.body[0].body
-        idx_start = next(
-            i
-            for i, n in enumerate(body)
-            if isinstance(n, ast.Expr)
-            and isinstance(n.value, ast.Call)
-            and getattr(n.value.func, "attr", "") == "_start_stoppable_run"
+        """The second look comes after the save dialog and the reuse question, and
+        nothing that can let another run in happens between it and the start."""
+        stub = make_stub()
+        calls = []
+        stub._block_if_busy = mock.Mock(side_effect=lambda action: calls.append(action) and False)
+        stub._reuse_last_run_results = mock.Mock(
+            side_effect=lambda jobs: calls.append("reuse?") or list(jobs)
         )
-        guard = body[idx_start - 1]
-        self.assertIsInstance(guard, ast.If)
-        self.assertEqual(guard.test.func.attr, "_block_if_busy")
-        self.assertEqual(guard.test.args[0].value, "Export")
-        guards = [
-            n
-            for n in body
-            if isinstance(n, ast.If)
-            and isinstance(n.test, ast.Call)
-            and getattr(n.test.func, "attr", "") == "_block_if_busy"
-        ]
-        self.assertEqual(len(guards), 2)
-
-
-def _nested_function(outer, name: str) -> ast.FunctionDef:
-    tree = ast.parse(textwrap.dedent(inspect.getsource(outer)))
-    found = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name]
-    if len(found) != 1:
-        raise AssertionError(f"expected one nested {name}, found {len(found)}")
-    return found[0]
-
-
-def _build_wrapper(stub, orig):
-    """Compile the real _ui_run_selected_job from __init__ with a stub self."""
-    func = _nested_function(GUI.__init__, "_ui_run_selected_job")
-    factory = ast.parse(
-        "def _factory(self, _orig_run_selected_job):\n    return _ui_run_selected_job\n"
-    )
-    factory.body[0].body.insert(0, func)
-    ast.fix_missing_locations(factory)
-    namespace: dict = {}
-    exec(compile(factory, "<_ui_run_selected_job>", "exec"), vars(app).copy(), namespace)
-    return namespace["_factory"](stub, orig)
+        stub._start_stoppable_run.side_effect = lambda *a, **k: calls.append("start")
+        with _Patched() as p:
+            p.fd.asksaveasfilename.side_effect = lambda **_k: calls.append("save?") or "out.xlsx"
+            stub.export_jobs_to_excel(jobs_override=self.JOBS)
+        self.assertEqual(calls, ["Export", "save?", "reuse?", "Export", "start"])
 
 
 class RunSelectedWrapperTests(unittest.TestCase):
+    """What Run all does to the progress banner before the run itself."""
+
+    def _window(self, orig=None):
+        patcher = mock.patch.object(
+            GUI, "run_selected_job", orig or mock.Mock(name="orig_run_selected_job")
+        )
+        run = patcher.start()
+        self.addCleanup(patcher.stop)
+        gui = LiveWindow(self).gui
+        gui.get_jobs_to_run = mock.Mock(name="get_jobs_to_run", return_value=[])
+        return gui, run
+
     def test_busy_keeps_progress(self):
-        stub = make_stub(running=True)
+        gui, orig = self._window()
+        gui._running_job_ids = {1}
         progress = {"total": 5, "index": 2, "name": "Running one", "kind": "jobs"}
-        stub._ui_progress = progress
+        gui._ui_progress = progress
         snapshot = dict(progress)
-        orig = mock.Mock(name="orig_run_selected_job")
-        wrapper = _build_wrapper(stub, orig)
         for override in (None, [{"name": "A"}]):
             with self.subTest(override=override):
-                wrapper(override)
-                self.assertIs(stub._ui_progress, progress)
-                self.assertEqual(stub._ui_progress, snapshot)
+                gui.run_selected_job(override)
+                self.assertIs(gui._ui_progress, progress)
+                self.assertEqual(gui._ui_progress, snapshot)
                 orig.assert_called_with(override)
-        stub.get_jobs_to_run.assert_not_called()
+        gui.get_jobs_to_run.assert_not_called()
 
     def test_idle_resets_progress(self):
-        stub = make_stub()
-        stub._ui_progress = {"total": 9, "index": 9, "name": "old", "kind": "jobs"}
-        orig = mock.Mock(name="orig_run_selected_job")
-        wrapper = _build_wrapper(stub, orig)
-        wrapper([{"name": "A"}, {"name": "B"}])
-        self.assertEqual(stub._ui_progress, {"total": 2, "index": 0, "name": "", "kind": "jobs"})
+        gui, orig = self._window()
+        gui._ui_progress = {"total": 9, "index": 9, "name": "old", "kind": "jobs"}
+        gui.run_selected_job([{"name": "A"}, {"name": "B"}])
+        self.assertEqual(gui._ui_progress, {"total": 2, "index": 0, "name": "", "kind": "jobs"})
         orig.assert_called_once_with([{"name": "A"}, {"name": "B"}])
 
     def test_busy_wrapper_with_real_run_selected_job_logs(self):
-        stub = make_stub(batch=True)
+        real = GUI.run_selected_job
+        holder = []
+        gui, _run = self._window(mock.Mock(side_effect=lambda jo=None: real(holder[0], jo)))
+        holder.append(gui)
+        gui._batch_running = True
         progress = {"total": 3, "index": 1, "name": "x", "kind": "jobs"}
-        stub._ui_progress = progress
-        wrapper = _build_wrapper(stub, lambda jo=None: GUI.run_selected_job(stub, jo))
+        gui._ui_progress = progress
+        gui._confirm_data_change = mock.Mock()
+        gui._prepare_run_sql = mock.Mock()
+        gui._start_stoppable_run = mock.Mock()
+        before = gui.results_text.get("1.0", "end-1c")
         with _Patched() as p:
-            wrapper([{"name": "A", "query": "SELECT 1"}])
-        assert_refused(self, stub, p, "Run all")
-        self.assertEqual(stub._ui_progress, {"total": 3, "index": 1, "name": "x", "kind": "jobs"})
+            gui.run_selected_job([{"name": "A", "query": "SELECT 1"}])
+        p.thread.assert_not_called()
+        self.assertEqual(p.mb.mock_calls, [])
+        p.toplevel.assert_not_called()
+        for mocked in (gui._confirm_data_change, gui._prepare_run_sql, gui._start_stoppable_run):
+            mocked.assert_not_called()
+        added = gui.results_text.get("1.0", "end-1c")[len(before) :]
+        self.assertEqual(added.count("\n"), 1, added)
+        self.assertTrue(added.startswith("⏳ Run all: "), added)
+        self.assertEqual(gui._ui_progress, {"total": 3, "index": 1, "name": "x", "kind": "jobs"})
 
 
-class RunGroupSourceTests(unittest.TestCase):
-    def _run_group(self) -> ast.FunctionDef:
-        for name, member in inspect.getmembers(GUI, inspect.isfunction):
-            try:
-                src = inspect.getsource(member)
-            except (OSError, TypeError):
-                continue
-            if "def run_group(" in src:
-                return _nested_function(member, "run_group")
-        raise AssertionError("run_group not found")
+class RunGroupTests(unittest.TestCase):
+    """▶ Run Group of the Script Groups window."""
+
+    def setUp(self):
+        patcher = mock.patch.object(app.tk, "Toplevel", d2.HiddenToplevel)
+        live = LiveWindow(self, {"db_profiles.json": d1.PROFILES})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.gui = live.gui
+        self.gui.script_groups = [
+            {"name": "G", "profile": "P1", "scripts": [{"name": "a", "query": "SELECT 1"}]}
+        ]
+        self.gui.run_selected_job = mock.Mock()
+        self.gui.show_script_groups_dialog()
+        (self.button,) = [
+            w
+            for w in d1.walk(self.gui._script_groups_window)
+            if d1.option(w, "text") == "▶  Run Group"
+        ]
+
+    def test_needs_a_connection(self):
+        self.gui.engine = None
+        app.messagebox.reset_mock()
+        self.button.invoke()
+        app.messagebox.showerror.assert_called_once()
+        self.gui.run_selected_job.assert_not_called()
 
     def test_no_busy_popup_and_delegates(self):
-        func = self._run_group()
-        src = ast.unparse(func)
-        self.assertNotIn("showinfo", src)
-        self.assertNotIn("_batch_running", src)
-        calls = [
-            n
-            for n in ast.walk(func)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "run_selected_job"
-        ]
-        self.assertEqual(len(calls), 1)
-        # engine check kept
-        self.assertIn("self.engine", src)
+        self.gui.engine = mock.Mock(name="engine")
+        self.gui._batch_running = True  # run_selected_job itself refuses and logs
+        app.messagebox.reset_mock()
+        self.button.invoke()
+        self.gui.run_selected_job.assert_called_once_with(
+            jobs_override=[{"name": "a", "query": "SELECT 1", "profile": "P1"}]
+        )
+        self.assertEqual(app.messagebox.mock_calls, [])
 
 
 if __name__ == "__main__":

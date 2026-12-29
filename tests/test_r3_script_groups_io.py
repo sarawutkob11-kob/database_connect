@@ -14,9 +14,13 @@ from unittest import mock
 
 import pandas as pd
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+import test_d1_main_window_characterization as d1  # noqa: E402  (module only: no re-run)
+import test_d2_dialogs_characterization as d2  # noqa: E402
+from _live_window import LiveWindow  # noqa: E402
 
 NOW = "2026-01-01 00:00:00"
 STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
@@ -703,22 +707,50 @@ class TestEnsureLoaded(unittest.TestCase):
             self.assertEqual([g["name"] for g in groups], ["Old"])
 
 
+def open_groups_dialog(test, groups):
+    """The real Script Groups window of the real main window (both hidden)."""
+    live = LiveWindow(test, {"db_profiles.json": d1.PROFILES})
+    patcher = mock.patch.object(app.tk, "Toplevel", d2.HiddenToplevel)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    picker = mock.patch.object(app, "filedialog")
+    picker.start()
+    test.addCleanup(picker.stop)
+    live.gui.profile_combo.set("P1")
+    live.gui.script_groups = groups
+    live.gui.show_script_groups_dialog()
+    return live.gui, live.gui._script_groups_window
+
+
+def dialog_button(dialog, text):
+    (button,) = [w for w in d1.walk(dialog) if d1.option(w, "text") == text]
+    return button
+
+
 class TestDialogDelegates(unittest.TestCase):
-    """The dialog closure delegates instead of duplicating the export flow."""
+    """The dialog delegates instead of duplicating the export flow."""
 
     def test_source(self):
         import inspect
 
-        src = inspect.getsource(app.DatabaseConnectorGUI.show_script_groups_dialog)
-        self.assertIn(
-            'self.export_script_groups(dialog, state["groups"], state["profile"], current_group())',
-            src,
-        )
-        self.assertIn("self._ensure_script_groups_loaded()", src)
-        self.assertNotIn("Export ALL", src)
-        self.assertNotIn("Cannot write file", src)
-        module_src = inspect.getsource(app)
-        self.assertEqual(module_src.count("Export ALL"), 1)
+        stub_groups = [grp("X", "P1")]
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "export_script_groups", autospec=True
+        ) as export, mock.patch.object(
+            app.DatabaseConnectorGUI, "_ensure_script_groups_loaded", autospec=True
+        ) as ensure:
+            gui, dialog = open_groups_dialog(self, stub_groups)
+            ensure.assert_called_once_with(gui)
+            app.filedialog.asksaveasfilename.reset_mock()
+            dialog_button(dialog, "⇩  Export Groups").invoke()
+        export.assert_called_once()
+        _gui, parent, groups, profile, current = export.call_args.args
+        self.assertIs(parent, dialog)
+        self.assertEqual(groups, stub_groups)
+        self.assertEqual(profile, "P1")
+        self.assertEqual(current, stub_groups[0])
+        app.filedialog.asksaveasfilename.assert_not_called()  # no second export flow
+        self.assertEqual(inspect.getsource(app).count("Export ALL"), 1)
 
 
 # ----------------------------------------------------------------------
@@ -1166,37 +1198,39 @@ class TestRefreshWindow(unittest.TestCase):
 
 
 class TestDialogImportDelegates(unittest.TestCase):
-    """R3-AC-17 import part + refresh registration (source check, no Tk)."""
-
-    @classmethod
-    def setUpClass(cls):
-        import inspect
-
-        cls.src = inspect.getsource(app.DatabaseConnectorGUI.show_script_groups_dialog)
-        cls.module_src = inspect.getsource(app)
+    """R3-AC-17 import part + refresh registration."""
 
     def test_import_closure_delegates(self):
-        self.assertRegex(
-            self.src, r"def import_groups\(\):\n\s+self\.import_script_groups\(dialog\)\n"
-        )
-        self.assertNotIn("Not a valid Script Groups file", self.src)
-        self.assertNotIn("askopenfilename", self.src)
-        self.assertEqual(self.module_src.count("Not a valid Script Groups file"), 1)
-        self.assertEqual(self.module_src.count("No groups found in this file"), 1)
+        import inspect
+
+        with mock.patch.object(
+            app.DatabaseConnectorGUI, "import_script_groups", autospec=True
+        ) as imported:
+            gui, dialog = open_groups_dialog(self, [grp("X", "P1")])
+            app.filedialog.askopenfilename.reset_mock()
+            dialog_button(dialog, "⇧  Import Groups").invoke()
+        imported.assert_called_once_with(gui, dialog)
+        app.filedialog.askopenfilename.assert_not_called()  # no second import flow
+        module_src = inspect.getsource(app)
+        self.assertEqual(module_src.count("Not a valid Script Groups file"), 1)
+        self.assertEqual(module_src.count("No groups found in this file"), 1)
 
     def test_refresh_registered_and_destroy_guarded(self):
-        self.assertIn("self._script_groups_refresh = registered", self.src)
-        self.assertIn("refresh_groups(select_name=name)", self.src)
-        self.assertIn('dialog.bind("<Destroy>", _on_destroy, add="+")', self.src)
-        self.assertIn("event.widget is dialog", self.src)
-        self.assertIn("self._script_groups_refresh is registered", self.src)  # T23
-        # registration happens before the final refresh_groups()
-        reg = self.src.index("self._script_groups_refresh = registered")
-        self.assertLess(reg, self.src.rindex("refresh_groups()"))
-        self.assertIn("self._script_groups_window = dialog", self.src)
+        gui, dialog = open_groups_dialog(self, [grp("X", "P1")])
+        self.assertIs(gui._script_groups_window, dialog)
+        refresh = gui._script_groups_refresh
+        self.assertIsNotNone(refresh)
+        gui.script_groups.append(grp("Y", "P1"))
+        refresh("Y")
+        (groups, _scripts) = [w for w in d1.walk(dialog) if w.winfo_class() == "Listbox"]
+        self.assertEqual(groups.size(), 2)
+        self.assertEqual(groups.get(groups.curselection()[0]).split("  (")[0], "Y")
+        dialog.destroy()
+        self.assertIsNone(gui._script_groups_refresh)
 
     def test_import_button_wired(self):
-        self.assertIn('"⇧  Import Groups", import_groups', self.src)
+        _gui, dialog = open_groups_dialog(self, [grp("X", "P1")])
+        self.assertTrue(dialog_button(dialog, "⇧  Import Groups").cget("command"))
 
 
 # ----------------------------------------------------------------------
@@ -1723,60 +1757,8 @@ class TestSidebarRefresh(SidebarBase):
         cb.assert_not_called()
 
 
-class TestSidebarRowSource(unittest.TestCase):
-    """R3-AC-16 (code part): new row under Preset Save/Load wired to sidebar handlers."""
-
-    @classmethod
-    def setUpClass(cls):
-        import inspect
-
-        cls.src = inspect.getsource(app.DatabaseConnectorGUI.__init__)
-
-    def test_row_frame_in_presets(self):
-        self.assertRegex(self.src, r'groups_io = tk\.Frame\(presets, bg=UI\["surface"\]\)')
-        self.assertIn("groups_io.pack(", self.src)
-
-    def test_buttons_wired_to_sidebar_handlers(self):
-        self.assertRegex(
-            self.src,
-            r'_ghost\(\s*groups_io,\s*"⇧  Import Groups",\s*self\.sidebar_import_script_groups,'
-            r'\s*bg=UI\["surface"\]\s*\)\.pack\(side="left"\)',
-        )
-        self.assertRegex(
-            self.src,
-            r'_ghost\(\s*groups_io,\s*"⇩  Export Groups",\s*self\.sidebar_export_script_groups,'
-            r'\s*bg=UI\["surface"\]\s*\)\.pack\(side="left"\)',
-        )
-
-    def test_order_below_save_load_before_presets_pack(self):
-        s = self.src
-        inner_pack = s.index("presets_inner.pack(")
-        save = s.index('"💾  Save"')
-        load = s.index('"📂  Load"')
-        row = s.index("groups_io = tk.Frame(")
-        imp = s.index('"⇧  Import Groups"')
-        exp = s.index('"⇩  Export Groups"')
-        presets_pack = s.index("presets.pack(")
-        self.assertLess(inner_pack, save)
-        self.assertLess(save, load)
-        self.assertLess(load, row)
-        self.assertLess(row, imp)
-        self.assertLess(imp, exp)
-        self.assertLess(exp, presets_pack)
-
-    def test_save_load_row_untouched(self):
-        self.assertIn(
-            '_ghost(presets_inner, "💾  Save", self.save_preset_dialog, bg=UI["surface"])', self.src
-        )
-        self.assertIn(
-            '_ghost(presets_inner, "📂  Load", self.load_preset_dialog, bg=UI["surface"])', self.src
-        )
-        # the new buttons are not in the Save/Load row
-        self.assertNotRegex(self.src, r"_ghost\(\s*presets_inner,\s*\"[⇧⇩]")
-
-    def test_each_button_once_in_init(self):
-        self.assertEqual(self.src.count('"⇧  Import Groups"'), 1)
-        self.assertEqual(self.src.count('"⇩  Export Groups"'), 1)
+def row_slaves_of(button):
+    return button.master.pack_slaves()
 
 
 class TestSidebarRowBuild(unittest.TestCase):
@@ -1804,7 +1786,11 @@ class TestSidebarRowBuild(unittest.TestCase):
                 "sidebar_export_script_groups",
                 autospec=True,
                 return_value=None,
-            ) as exp:
+            ) as exp, mock.patch.object(
+                app.DatabaseConnectorGUI, "save_preset_dialog", autospec=True
+            ) as save_preset, mock.patch.object(
+                app.DatabaseConnectorGUI, "load_preset_dialog", autospec=True
+            ) as load_preset:
                 gui = app.DatabaseConnectorGUI(root)
                 root.update_idletasks()
                 found = {}
@@ -1853,6 +1839,14 @@ class TestSidebarRowBuild(unittest.TestCase):
                     str(imp_btn.cget("style")).split(".")[1:],
                     str(save_btn.cget("style")).split(".")[1:],
                 )
+                # the Save / Load row is untouched and wired to the preset windows
+                for text in ("⇧  Import Groups", "⇩  Export Groups"):
+                    self.assertNotIn(text, [str(w.cget("text")) for w in row_slaves_of(save_btn)])
+                load_btn = next(b for b in found["📂  Load"] if b.master is save_btn.master)
+                save_btn.invoke()
+                save_preset.assert_called_once_with(gui)
+                load_btn.invoke()
+                load_preset.assert_called_once_with(gui)
                 imp_btn.invoke()
                 imp.assert_called_once_with(gui)
                 exp.assert_not_called()

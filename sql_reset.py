@@ -134,7 +134,7 @@ def fit_sql_values(sql: str, position: int, sql_values: str, db_type: Optional[s
         flat = _one_line_list(sql_values)
         flat = re.sub(r"\r\n|\r|\n", " ", flat)
         return _SQL_COMMENT_GLUE_RE.sub(" ", flat)
-    return fit_list_breaks(sql, position, sql_values)
+    return fit_list_breaks(sql, position, sql_values, db_type)
 
 
 def _one_line_list(sql_values: str) -> str:
@@ -142,7 +142,9 @@ def _one_line_list(sql_values: str) -> str:
     return _SQL_VALUE_OR_BREAK_RE.sub(lambda match: match.group(1) or ", ", sql_values)
 
 
-def fit_list_breaks(sql: str, position: int, sql_values: str) -> str:
+def fit_list_breaks(
+    sql: str, position: int, sql_values: str, db_type: Optional[str] = None
+) -> str:
     """sql_values, on one line where a line break between values would change sql:
     after "--" or "#" on the same line (whatever the quotes before say: databases
     read them differently) and inside a comment, string or quoted identifier."""
@@ -152,7 +154,7 @@ def fit_list_breaks(sql: str, position: int, sql_values: str) -> str:
     if "#" not in line and "--" not in line:
         # Code put at `position` is a token of its own only outside comments / quotes
         last = None
-        for last in _scan_sql(sql[:position] + "{"):
+        for last in _scan_sql(sql[:position] + "{", db_type):
             pass
         if last is not None and last[3] == position:
             return sql_values
@@ -179,11 +181,19 @@ class SqlInListResetMixin:
         return key[len(cls.IN_KEY_PREFIX) :], False
 
     @classmethod
-    def _replace_column_in_list(cls, sql, column, sql_values, negated=False, place=fit_sql_values):
+    def _replace_column_in_list(
+        cls,
+        sql,
+        column,
+        sql_values,
+        negated=False,
+        place=fit_sql_values,
+        db_type: Optional[str] = None,
+    ):
         """Replace the values of the first `<column> IN (...)` list in sql
         (negated=True: the first `<column> NOT IN (...)` list)."""
         wanted = re.sub(r"\s+", "", column).lower()
-        for item in cls._detect_sql_in_lists_ex(sql):
+        for item in cls._detect_sql_in_lists_ex(sql, db_type):
             if item["column"].lower() == wanted and item["negated"] == negated:
                 start, end = item["vals_span"]
                 values = place(sql, start, sql_values)
@@ -203,7 +213,7 @@ class SqlInListResetMixin:
         return '"' + column_name.replace('"', '""') + '"'
 
     @staticmethod
-    def _append_where_conditions(sql, conditions):
+    def _append_where_conditions(sql, conditions, db_type: Optional[str] = None):
         """Add "<column> IN (...)" conditions to the main statement's WHERE.
 
         An existing top-level WHERE condition is wrapped in parentheses (so an
@@ -215,7 +225,7 @@ class SqlInListResetMixin:
         """
         if not conditions:
             return sql
-        layout = _sql_where_layout(sql)
+        layout = _sql_where_layout(sql, db_type)
         added = "\nAND ".join(
             f"{column} IN ({sql_values})" if str(sql_values).strip() else "1=0"
             for column, sql_values in conditions
@@ -227,7 +237,9 @@ class SqlInListResetMixin:
         return sql[:at] + "\nWHERE " + added + sql[at:]
 
     @classmethod
-    def _reset_parameter_value(cls, sql_template, parameter, remaining):
+    def _reset_parameter_value(
+        cls, sql_template, parameter, remaining, db_type: Optional[str] = None
+    ):
         """Parameter entry after a Reset left `remaining` SQL tokens, or None
         when the parameter goes back to its placeholder.
 
@@ -238,7 +250,7 @@ class SqlInListResetMixin:
         """
         if remaining:
             return (parameter, join_sql_values(remaining))
-        if parameter == cls.AUTO_WHERE_PARAMETER and _where_main_command(sql_template) != "SELECT":
+        if parameter == cls.AUTO_WHERE_PARAMETER and _where_main_command(sql_template, db_type) != "SELECT":
             return (parameter, "")
         return None
 
@@ -421,15 +433,15 @@ class SqlInListResetMixin:
         return None
 
     @classmethod
-    def _detect_sql_in_lists(cls, sql):
+    def _detect_sql_in_lists(cls, sql, db_type: Optional[str] = None):
         """_detect_sql_in_lists_ex without the "negated" key."""
         return [
             {key: value for key, value in item.items() if key != "negated"}
-            for item in cls._detect_sql_in_lists_ex(sql)
+            for item in cls._detect_sql_in_lists_ex(sql, db_type)
         ]
 
     @classmethod
-    def _detect_sql_in_lists_ex(cls, sql):
+    def _detect_sql_in_lists_ex(cls, sql, db_type: Optional[str] = None):
         """Find literal `<column> [NOT] IN (<values>)` lists in SQL that has
         no tracked Excel parameters.
 
@@ -437,7 +449,7 @@ class SqlInListResetMixin:
         never detected, and a comment between the column and IN is skipped.
         """
         sql = sql or ""
-        tokens = list(_scan_sql(sql))
+        tokens = list(_scan_sql(sql, db_type))
         found = []
         for index, token in enumerate(tokens):
             if token[:2] != ("punct", "(") or index == 0 or tokens[index - 1][:2] != ("word", "IN"):
@@ -889,7 +901,9 @@ class SqlInListResetMixin:
         return None
 
     @classmethod
-    def _is_pure_select(cls, sql: str, tokens: list) -> bool:
+    def _is_pure_select(
+        cls, sql: str, tokens: list, db_type: Optional[str] = None
+    ) -> bool:
         """True for one plain SELECT (optionally WITH ... SELECT) that writes
         nothing: not INSERT ... SELECT, MERGE, CREATE TABLE AS, SELECT INTO,
         several statements, or a statement whose type cannot be told."""
@@ -898,7 +912,7 @@ class SqlInListResetMixin:
             body.pop()
         if any(t[0] in ("semi", "sep") for t in body):
             return False
-        if _where_main_command(sql) != "SELECT":
+        if _where_main_command(sql, db_type) != "SELECT":
             return False
         return not any(cls._is_word(t, cls._RESET_WRITE_WORDS) for t in body)
 
@@ -1566,7 +1580,9 @@ class SqlInListResetMixin:
         return None
 
     @classmethod
-    def _in_list_reset_refusal(cls, sql: str, item: dict, emptied: bool) -> Optional[str]:
+    def _in_list_reset_refusal(
+        cls, sql: str, item: dict, emptied: bool, db_type: Optional[str] = None
+    ) -> Optional[str]:
         """Error text when resetting the detected IN list `item` of sql could
         make the statement match more rows, or None when the reset is safe.
 
@@ -1586,14 +1602,14 @@ class SqlInListResetMixin:
         inner-joined inline view / parenthesised join or a positively used
         WITH (CTE) body.
         """
-        tokens = list(_scan_sql(sql))
+        tokens = list(_scan_sql(sql, db_type))
         column = next(i for i, t in enumerate(tokens) if t[3] >= item["span"][0])
         open_index = next(i for i, t in enumerate(tokens) if t[4] >= item["vals_span"][0])
         name = item["column"]
         enclosing = cls._enclosing_parens(tokens, column)
         start, end = cls._statement_bounds(tokens, column)
         reason = None
-        if not cls._is_pure_select(sql, tokens):
+        if not cls._is_pure_select(sql, tokens, db_type):
             procedural = cls._is_procedural(tokens)
             scope_reason, start = cls._statement_scope_refusal(tokens, column, start, end)
             writes = cls._statement_command(tokens, start, end) in cls._RESET_WRITE_COMMANDS
@@ -1634,7 +1650,9 @@ class SqlInListResetMixin:
         )
 
     @classmethod
-    def _reset_sql_in_lists(cls, sql: str, in_lists: list, selected: dict) -> str:
+    def _reset_sql_in_lists(
+        cls, sql: str, in_lists: list, selected: dict, db_type: Optional[str] = None
+    ) -> str:
         """Drop selected[i] tokens from in_lists[i] directly in the SQL text.
 
         A list left empty becomes 1=0 (IN: matches no row, in place, so the
@@ -1649,12 +1667,14 @@ class SqlInListResetMixin:
                 continue
             item = in_lists[index]
             remaining = [token for token in item["tokens"] if token not in chosen]
-            error = cls._in_list_reset_refusal(sql, item, emptied=not remaining)
+            error = cls._in_list_reset_refusal(
+                sql, item, emptied=not remaining, db_type=db_type
+            )
             if error:
                 raise ValueError(error)
             if remaining:
                 start, end = item["vals_span"]
-                values = fit_list_breaks(sql, start, join_sql_values(remaining))
+                values = fit_list_breaks(sql, start, join_sql_values(remaining), db_type)
                 sql = sql[:start] + values + sql[end:]
                 continue
             span_start, span_end = item["span"]

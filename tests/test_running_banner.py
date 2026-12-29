@@ -1,15 +1,12 @@
 """T12: yellow banner / status bar / Stop follow every kind of run (H1).
 
 AC-20..AC-23 through the poll, AC-24 banner text, run_job progress lifecycle,
-stop_running_queries guard, _refresh_live_ui (compiled from __init__ with fakes).
-No Tk window. AC-25 is Manual/GUI.
+stop_running_queries guard, and the banner / status bar of the real hidden window.
+The rest needs no Tk window. AC-25 is Manual/GUI.
 """
 
-import ast
-import inspect
 import os
 import sys
-import textwrap
 import threading
 import unittest
 from unittest import mock
@@ -17,6 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+import test_d1_main_window_characterization as d1  # noqa: E402  (module only: no re-run)
+from _live_window import LiveWindow  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -372,116 +371,96 @@ class StopRunningQueriesTests(unittest.TestCase):
         self.assertEqual(stub.results_text.inserted, [])
 
 
-LIVE_UI_FREE_NAMES = (
-    "status_bar",
-    "_run_clock",
-    "rb_progress",
-    "rb_text",
-    "running_banner",
-    "excel_strip",
-    "excel_strip_text",
-    "_sb_activity",
-    "_sb_conn",
-    "_sb_excel",
-    "_sb_log",
-    "_sb_cursor",
-    "_excel_summary",
-)
-
-
-def _build_refresh_live_ui(stub, widgets):
-    tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.__init__)))
-    found = [
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_refresh_live_ui"
-    ]
-    assert len(found) == 1
-    args = ", ".join(("self",) + LIVE_UI_FREE_NAMES)
-    factory = ast.parse(f"def _factory({args}):\n    return _refresh_live_ui\n")
-    factory.body[0].body.insert(0, found[0])
-    ast.fix_missing_locations(factory)
-    import time as _time
-
-    namespace: dict = {}
-    module_globals = vars(app).copy()
-    # locals of __init__ the closure also uses: `import time` and `FL = UI`
-    module_globals.update(time=_time, FL=app.UI)
-    exec(compile(factory, "<_refresh_live_ui>", "exec"), module_globals, namespace)
-    return namespace["_factory"](stub, *(widgets[n] for n in LIVE_UI_FREE_NAMES))
-
-
 class RefreshLiveUiTests(unittest.TestCase):
-    def _widgets(self, mapped=False):
-        w = {n: mock.MagicMock(name=n) for n in LIVE_UI_FREE_NAMES}
-        w["_run_clock"] = {"start": None}
-        w["_excel_summary"] = lambda: []
-        w["status_bar"].winfo_exists.return_value = True
-        w["running_banner"].winfo_ismapped.return_value = mapped
-        w["excel_strip"].winfo_ismapped.return_value = False
-        w["rb_progress"].cget.return_value = "determinate"
-        w["rb_text"].cget.return_value = ""
-        w["_sb_activity"] = [mock.MagicMock(name="dot"), mock.MagicMock(name="label")]
-        w["_sb_conn"] = [mock.MagicMock(), mock.MagicMock()]
-        w["_sb_excel"] = [mock.MagicMock(), mock.MagicMock()]
-        return w
+    """The banner and status bar of the real window, driven by its own polls."""
 
-    def _stub(self, **kwargs):
-        stub = make_stub(**kwargs)
-        stub.status_label = FakeWidget("❌ Not Connected")
-        stub.sql_context = mock.Mock(index=mock.Mock(return_value="1.0"))
-        stub.results_notebook = mock.Mock()
-        stub._log_dir = "logs"
-        return stub
+    def setUp(self):
+        # on screen (but never seen): the banner is hidden only when it is mapped
+        self.live = LiveWindow(self, mapped=True)
+        self.gui = self.live.gui
+        self.banner = self.gui.stop_btn.master
+        (self.progress,) = [
+            w for w in d1.walk(self.banner) if w.winfo_class() == "TProgressbar"
+        ]
+
+    def busy(
+        self,
+        job=False,
+        connection=None,
+        inspect_text=None,
+        batch=False,
+        export_text=None,
+        execute_text=None,
+        progress=None,
+    ):
+        gui = self.gui
+        gui._running_job_ids = {12345} if job else set()
+        gui._active_db_connections = {object(): connection} if connection is not None else {}
+        gui._batch_running = batch
+        for button, text in (
+            (gui.inspect_btn, inspect_text),
+            (gui.export_excel_btn, export_text),
+            (gui.execute_btn, execute_text),
+        ):
+            if text is not None:
+                button.config(text=text)
+        if progress is not None:
+            gui._ui_progress = progress
+        self.live.tick()
+
+    def shown(self) -> bool:
+        return self.banner.winfo_manager() == "pack"
 
     def test_busy_single_job_shows_banner_and_running(self):
-        stub = self._stub(
-            job=True, progress={"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"}
+        self.assertFalse(self.shown())
+        self.busy(job=True, progress={"total": 0, "index": 0, "name": "Daily Balance", "kind": "job"})
+        self.assertTrue(self.shown())
+        self.assertTrue(
+            any(
+                t.startswith("กำลังรัน Job · Daily Balance · ")
+                for t in self.live.texts(self.banner)
+            )
         )
-        w = self._widgets(mapped=False)
-        refresh = _build_refresh_live_ui(stub, w)
-        refresh()
-        w["running_banner"].pack.assert_called_once()
-        texts = [c.kwargs.get("text") for c in w["rb_text"].config.call_args_list]
-        self.assertTrue(any(t and t.startswith("กำลังรัน Job · Daily Balance · ") for t in texts))
-        w["rb_progress"].config.assert_any_call(mode="indeterminate")
-        w["_sb_activity"][1].config.assert_called_with(text="Running…")
-        w["status_bar"].after.assert_called_once()
-        self.assertIsNotNone(w["_run_clock"]["start"])
+        self.assertEqual(str(self.progress.cget("mode")), "indeterminate")
+        self.assertIn("Running…", self.live.texts())
 
     def test_busy_from_each_source_shows_banner(self):
+        buttons = (self.gui.inspect_btn, self.gui.export_excel_btn, self.gui.execute_btn)
+        idle = [button.cget("text") for button in buttons]
         for case, kwargs in BUSY_CASES.items():
             with self.subTest(case=case):
-                stub = self._stub(**kwargs)
-                w = self._widgets(mapped=False)
-                _build_refresh_live_ui(stub, w)()
-                w["running_banner"].pack.assert_called_once()
-                w["_sb_activity"][1].config.assert_called_with(text="Running…")
+                self.busy(**kwargs)
+                self.assertTrue(self.shown())
+                self.assertIn("Running…", self.live.texts())
+                for button, text in zip(buttons, idle):
+                    button.config(text=text)
+                self.busy()
+                self.assertFalse(self.shown())
 
     def test_batch_sets_determinate_value(self):
-        stub = self._stub(
-            batch=True, progress={"total": 5, "index": 2, "name": "X", "kind": "jobs"}
-        )
-        w = self._widgets()
-        _build_refresh_live_ui(stub, w)()
-        w["rb_progress"].__setitem__.assert_called_with("value", 20.0)
+        self.busy(batch=True, progress={"total": 5, "index": 2, "name": "X", "kind": "jobs"})
+        self.assertEqual(str(self.progress.cget("mode")), "determinate")
+        self.assertEqual(float(str(self.progress.cget("value"))), 20.0)
 
     def test_idle_hides_banner_and_ready(self):
-        stub = self._stub()
-        w = self._widgets(mapped=True)
-        w["_run_clock"]["start"] = 123.0
-        _build_refresh_live_ui(stub, w)()
-        w["running_banner"].pack_forget.assert_called_once()
-        w["running_banner"].pack.assert_not_called()
-        w["_sb_activity"][1].config.assert_called_with(text="Ready")
-        self.assertIsNone(w["_run_clock"]["start"])
-        w["status_bar"].after.assert_called_once()
+        with mock.patch("time.time", return_value=1000.0):
+            self.busy(job=True)
+        with mock.patch("time.time", return_value=1065.0):
+            self.live.tick()
+        later = self.gui._running_banner_state(65)[0]
+        self.assertIn(later, self.live.texts(self.banner))
+        self.busy()
+        self.assertFalse(self.shown())
+        self.assertIn("Ready", self.live.texts())
+        with mock.patch("time.time", return_value=2000.0):
+            self.busy(job=True)  # a new run counts from zero
+        self.assertIn(self.gui._running_banner_state(0)[0], self.live.texts(self.banner))
 
     def test_uses_is_busy(self):
-        stub = self._stub()
-        w = self._widgets(mapped=False)
         with mock.patch.object(GUI, "_is_busy", return_value=True) as busy:
-            _build_refresh_live_ui(stub, w)()
+            self.live.tick()
         busy.assert_called()
-        w["running_banner"].pack.assert_called_once()
+        self.assertTrue(self.shown())
 
 
 if __name__ == "__main__":

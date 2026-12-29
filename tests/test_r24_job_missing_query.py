@@ -79,8 +79,8 @@ class ExportJobMissingQueryTests(r10._R10Case):
         try:
             good = workbook["Good"]
             self.assertEqual([c.value for c in good[1]], ["id", "name"])
-            self.assertEqual([c.value for c in good[2]][:2], [1, "alpha"])
-            self.assertEqual([c.value for c in good[3]][:2], [2, "=1+1"])
+            self.assertEqual([c.value for c in good[2]][:2], ["1", "alpha"])
+            self.assertEqual([c.value for c in good[3]][:2], ["2", "=1+1"])
             skipped = workbook["NoQuery"]
             self.assertEqual(skipped["A2"].value, "Skipped")
         finally:

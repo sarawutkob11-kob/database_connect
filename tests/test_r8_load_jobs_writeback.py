@@ -63,7 +63,7 @@ class _LogPane:
         try:
             sys.stdout.write(text)
         except Exception:
-            pass
+            pass  # a console that cannot print the text (cp874) must not break the test
 
     def see(self, _index: Any) -> None:
         pass

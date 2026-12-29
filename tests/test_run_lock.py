@@ -10,9 +10,13 @@ import threading
 import unittest
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+import test_d1_main_window_characterization as d1  # noqa: E402  (module only: no re-run)
+import test_d2_dialogs_characterization as d2  # noqa: E402
+from _live_window import LiveWindow  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -444,40 +448,76 @@ class LockPollRobustnessTests(unittest.TestCase):
 
 
 class WiringSourceTests(unittest.TestCase):
-    """The lock is wired to the widgets named in design section 4."""
+    """The lock is wired to the widgets named in design section 4 (real window)."""
 
-    @classmethod
-    def setUpClass(cls):
-        path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database_connect_gui.py"
+    def setUp(self):
+        jobs = [{"name": "j1", "query": "SELECT 1", "profile": "P1"}] * 1
+        self.live = LiveWindow(
+            self,
+            {"db_profiles.json": {"P1": {"db_type": "Oracle"}}, "saved_jobs.json": jobs},
         )
-        with open(path, encoding="utf-8") as fh:
-            cls.source = fh.read()
+        self.gui = self.live.gui
+
+    def widgets(self, text):
+        return [w for w in d1.walk(self.live.root) if d1.option(w, "text") == text]
+
+    def states(self, *texts):
+        return {text: str(self.widgets(text)[0].cget("state")) for text in texts}
 
     def test_profile_menu_delete_is_entry_zero(self):
-        self.assertIn("self._profile_menu = more_menu", self.source)
-        self.assertRegex(self.source, r"more_menu = tk\.Menu\([^)]*tearoff=0")
-        idx = self.source.index("more_menu = tk.Menu(")
-        first_add = self.source.index("more_menu.add", idx)
-        self.assertTrue(
-            self.source.startswith('more_menu.add_command(label="Delete profile"', first_add)
-        )
+        menu = self.gui._profile_menu
+        self.assertEqual(menu.entrycget(0, "label"), "Delete profile")
+        self.assertEqual(int(str(menu.cget("tearoff"))), 0)
+        for busy, state in ((True, "disabled"), (False, "normal")):
+            self.gui._apply_run_lock(busy)
+            self.assertEqual(str(menu.entrycget(0, "state")), state)
 
     def test_profile_action_buttons_exclude_export(self):
-        self.assertIn(
-            'if _text != "Export":\n                self._profile_action_buttons.append(_b)',
-            self.source,
+        self.gui._apply_run_lock(True)
+        self.assertEqual(
+            self.states("Export", "Import", "Save", "＋ New"),
+            {"Export": "normal", "Import": "disabled", "Save": "disabled", "＋ New": "disabled"},
         )
+        self.gui._apply_run_lock(False)
+        self.assertEqual(set(self.states("Import", "Save", "＋ New").values()), {"normal"})
 
     def test_job_run_buttons_collected(self):
-        self.assertIn("self._job_run_buttons = []", self.source)
-        self.assertIn(
-            'if kind == "run":\n                    self._job_run_buttons.append(b)', self.source
-        )
+        for _redraw in range(2):
+            run = [w for w in d1.walk(self.gui.jobs_container) if d1.option(w, "text") == "▶"]
+            self.assertEqual(len(run), 1)
+            for busy, state in ((True, "disabled"), (False, "normal")):
+                self.gui._apply_run_lock(busy)
+                self.assertEqual(str(run[0].cget("state")), state)
+            self.gui.update_jobs_list()
 
     def test_script_group_buttons_registered(self):
-        self.assertIn("self._register_run_lock_button(btn, group_run_idle_state)", self.source)
-        self.assertIn("set_enabled(btn, has_scripts and not self._is_busy())", self.source)
+        patcher = mock.patch.object(app.tk, "Toplevel", d2.HiddenToplevel)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.gui.profile_combo.set("P1")
+        script = {"name": "a", "query": "SELECT 1"}
+        self.gui.script_groups = [{"name": "G", "profile": "P1", "scripts": [script]}]
+        self.gui.show_script_groups_dialog()
+        dialog = self.gui._script_groups_window
+        buttons = [
+            w
+            for w in d1.walk(dialog)
+            if d1.option(w, "text")
+            in ("▶  Run Script", "▶  Run Group", "⇩  Export Group to Excel")
+        ]
+        self.assertEqual(len(buttons), 3)
+
+        def states():
+            return {str(button.cget("state")) for button in buttons}
+
+        self.assertEqual(states(), {"normal"})
+        self.gui._apply_run_lock(True)
+        self.assertEqual(states(), {"disabled"})
+        self.gui._apply_run_lock(False)
+        self.assertEqual(states(), {"normal"})
+        with mock.patch.object(app.DatabaseConnectorGUI, "_is_busy", return_value=True):
+            self.gui._script_groups_refresh()  # redrawn while busy stays locked
+        self.assertEqual(states(), {"disabled"})
 
 
 if __name__ == "__main__":

@@ -99,7 +99,6 @@ class ContractTests(unittest.TestCase):
         gui = d1.MainWindow(self).gui
         self.assertEqual([name for name in sorted(HOST) if not hasattr(gui, name)], [])
 
-    @unittest.expectedFailure  # รอ D4: remove this line when D4 is tested
     def test_ac38_protocol_lists_the_same_names(self):
         protocols = [
             value
@@ -135,7 +134,6 @@ class BeforeStartTests(unittest.TestCase):
     def test_ac39_apply_is_allowed_without_a_waiting_worker(self):
         self.assertIs(BareHost()._handoff_may_apply(), True)
 
-    @unittest.expectedFailure  # รอ D4: _handoff_dispatcher has no default today
     def test_ac39_drain_without_a_dispatcher(self):
         BareHost()._drain_handoff()
 

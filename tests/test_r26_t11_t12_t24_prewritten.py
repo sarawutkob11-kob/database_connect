@@ -1,4 +1,4 @@
-"""Round 26 pre-written tests for T11 (A4), T12 (A5), T24 (U4).
+"""Round 26 pre-written tests for T11 (A4), T12 (A5).
 
 Lock tests pass now; tests marked expectedFailure start passing once the
 developer applies the fix (remove the decorator then).
@@ -23,10 +23,6 @@ def _sqlserver_literals():
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and "sys.databases" in n.value:
             out.append(n)
     return out
-
-
-def _funcs(name):
-    return [n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == name]
 
 
 class T11SqlServerLiteral(unittest.TestCase):
@@ -117,45 +113,6 @@ def _load_module_names():
     expr = ast.Expression(node)
     ast.fix_missing_locations(expr)
     return {"SEPARATOR_LINE": eval(compile(expr, "<sep>", "eval"), {"__builtins__": {}})}
-
-
-def _names_in(node):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-
-
-class T24UpdatePreview(unittest.TestCase):
-    def _previews(self):
-        fs = _funcs("update_preview")
-        self.assertTrue(fs, "update_preview not found")
-        return fs
-
-    def test_update_preview_still_uses_other_state(self):
-        # preview still driven by selections / column data
-        for f in self._previews():
-            names = _names_in(f)
-            self.assertIn("column_data_dict", names)
-            self.assertIn("preview_text", names)
-
-    def test_selection_events_still_bound_to_update_preview(self):
-        self.assertIn('column_listbox.bind("<<ListboxSelect>>", update_preview)', SRC)
-        self.assertIn("update_preview()", SRC)
-
-    def test_insert_and_save_mapping_still_reads_insert_mode_var(self):
-        fs = _funcs("insert_and_save_mapping")
-        self.assertTrue(fs)
-        src = ast.get_source_segment(SRC, fs[0])
-        self.assertIn("insert_mode_var.get()", src)
-
-    def test_insert_mode_var_still_defined_for_radiobuttons(self):
-        self.assertIn('insert_mode_var = tk.StringVar(value="raw")', SRC)
-        self.assertIn("variable=insert_mode_var", SRC)
-
-    def test_update_preview_does_not_reference_insert_mode(self):
-        for f in self._previews():
-            self.assertFalse({"insert_mode", "insert_mode_var"} & _names_in(f))
-
-    def test_no_insert_mode_var_trace(self):
-        self.assertNotIn("insert_mode_var.trace_add", SRC)
 
 
 if __name__ == "__main__":

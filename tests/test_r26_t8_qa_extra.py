@@ -29,12 +29,12 @@ class RowLimitWithSplitLinesTests(x2._X2Case):
 
     def test_five_lines_fit_exactly(self):
         cells = self.export_split("a\x0cb\x0cc\x0cd\x0ce")
-        self.assertEqual(cells, ["value", *range(self.R), None, "a", "b", "c", "d", "e"])
+        self.assertEqual(cells, ["value", *map(str, range(self.R)), None, "a", "b", "c", "d", "e"])
         self.assert_output_lacks(FULL)
 
     def test_six_lines_via_formfeed_skipped_with_warning(self):
         cells = self.export_split("a\x0cb\x0cc\x0cd\x0ce\x0cf")
-        self.assertEqual(cells, ["value", *range(self.R)])
+        self.assertEqual(cells, ["value", *map(str, range(self.R))])
         self.assert_output_has(FULL)
 
 

@@ -51,7 +51,7 @@ class ExportControlCharTests(_ExportCase):
         wb = self.run_export(jobs)
         self.assertEqual(wb["Bad"]["B2"].value, "boom")
         self.assertEqual(wb["Bad"]["C2"].value, "SELECT c FROM t")
-        self.assertEqual(wb["Good"]["A2"].value, 1)
+        self.assertEqual(wb["Good"]["A2"].value, "1")
         self.assert_counts(ok=1, failed=1)
 
     def test_annotation_and_no_data_sql_lines(self):

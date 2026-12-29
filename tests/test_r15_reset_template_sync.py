@@ -169,11 +169,23 @@ class SanityTests(unittest.TestCase):
         self.assertEqual(stub._render_sql_template(), R)
 
     def test_sync_is_first_statement_of_show_reset_parameter_dialog(self):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
-        func = tree.body[0]
-        first = func.body[0]
-        self.assertIsInstance(first, ast.Expr)
-        self.assertEqual(ast.unparse(first.value), "self._sync_parameter_state_with_editor()")
+        """The dialog decides between tracked / detected mode on the synced state:
+        state that the sync drops is not shown."""
+        stub = loaded_main("SELECT 1")
+
+        def drop_state(gui):
+            gui._excel_parameter_values.clear()
+
+        h = DialogHarness()
+        h.stub = stub
+        with h.patched(), mock.patch.object(
+            GUI, "_sync_parameter_state_with_editor", autospec=True, side_effect=drop_state
+        ) as sync:
+            stub.show_reset_parameter_dialog()
+        sync.assert_called_once_with(stub)
+        self.assertFalse(h.dialog_opened)
+        h.mb.showwarning.assert_called_once()
+        self.assertEqual(h.mb.showwarning.call_args.args[1], NO_LIST_WARNING)
 
 
 # ======================================================================

@@ -232,7 +232,7 @@ class ExportCleanupSiteTests(te._ExportCase):
         frame = te._frame(["A", "B"], [["x", "y"], ["z", "w"]])
         lines = []
         with mock.patch.object(app, "_suppressed_log_sink", lines.append), mock.patch.object(
-            app, "excel_db_value", side_effect=RuntimeError("SECRETPW")
+            app, "_export_text_column", side_effect=RuntimeError("SECRETPW")
         ):
             sheet = self.export_preloaded(frame)  # asserts no EXPORT EXCEL FAILED
         cleanup = [l for l in lines if l == "⚠ Export cell cleanup skipped: RuntimeError"]

@@ -38,6 +38,8 @@ class SqlAssessment:
 
 
 _SQL_WORD_RE = re.compile(r"[^\W\d][\w$#@]*|[#@][\w$#@]*")
+# MySQL: "#" starts a comment, also right after a name, so it is not part of a word
+_MYSQL_WORD_RE = re.compile(r"[^\W\d][\w$@]*|@[\w$@]*")
 _SQL_NUMBER_RE = re.compile(r"[\w.]+")
 _SQL_DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_]\w*)?\$")
 # An Oracle "/" terminator: a line holding only "/" (LF or CRLF line endings;
@@ -106,14 +108,23 @@ def _oracle_q_quote_end(sql: str, i: int) -> Optional[int]:
     return None if j < 0 else j + 2
 
 
-def _scan_sql(sql):
+def _is_mysql(db_type: Optional[str]) -> bool:
+    """True when SQL for `db_type` is read the MySQL / MariaDB way."""
+    return str(db_type or "").strip().lower() in ("mysql", "mariadb")
+
+
+def _scan_sql(sql, db_type: Optional[str] = None):
     """Yield (kind, value, depth, start, end) for SQL text outside comments.
 
     kind: word (upper-cased), string, ident (quoted identifier), number,
     punct, semi, sep (an Oracle "/" line marked with _SQL_SLASH_MARK).
     Strings, quoted identifiers and comments are never split or searched.
+    db_type MySQL / MariaDB: "#" also starts a comment and a backslash escapes
+    the next character inside '...' and "...".
     """
     i, n, depth = 0, len(sql), 0
+    mysql = _is_mysql(db_type)
+    word_re = _MYSQL_WORD_RE if mysql else _SQL_WORD_RE
     while i < n:
         c = sql[i]
         # Before isspace(): the marker itself is a whitespace character
@@ -124,7 +135,7 @@ def _scan_sql(sql):
         if c.isspace():
             i += 1
             continue
-        if sql.startswith("--", i):
+        if sql.startswith("--", i) or (mysql and c == "#"):
             j = sql.find("\n", i)
             i = n if j < 0 else j + 1
             continue
@@ -135,6 +146,9 @@ def _scan_sql(sql):
         if c in "'\"`":
             j = i + 1
             while j < n:
+                if mysql and c != "`" and sql[j] == "\\":
+                    j += 2
+                    continue
                 if sql[j] == c:
                     if j + 1 < n and sql[j + 1] == c:  # doubled quote = escaped
                         j += 2
@@ -166,7 +180,7 @@ def _scan_sql(sql):
                 yield ("string", sql[i:end], depth, i, end)
                 i = end
                 continue
-        m = _SQL_WORD_RE.match(sql, i)
+        m = word_re.match(sql, i)
         if m:
             yield ("word", m.group(0).upper(), depth, i, m.end())
             i = m.end()
@@ -193,9 +207,9 @@ _SQL_BRACED_PLACEHOLDER_RE = re.compile(r"\{\{?\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}?
 _SQL_COLON_PLACEHOLDER_RE = re.compile(r":[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _detect_sql_placeholders(sql):
+def _detect_sql_placeholders(sql, db_type: Optional[str] = None):
     """Return placeholders found in SQL tokens, excluding comments and literals."""
-    tokens = list(_scan_sql(sql))
+    tokens = list(_scan_sql(sql, db_type))
     token_ends = {token[4] for token in tokens}
     placeholders = []
     covered_until = -1
@@ -271,11 +285,13 @@ def _is_pg_create_type(head: Sequence[Tuple[str, str]]) -> bool:
     return False
 
 
-def _sql_statement_head(sql: str) -> Tuple[List[str], List[Tuple[str, str]]]:
+def _sql_statement_head(
+    sql: str, db_type: Optional[str] = None
+) -> Tuple[List[str], List[Tuple[str, str]]]:
     """(first 8 words, first _SQL_HEAD_TOKENS (kind, value) tokens) of a statement."""
     words: List[str] = []
     head: List[Tuple[str, str]] = []
-    for kind, value, _depth, _s, _e in _scan_sql(sql):
+    for kind, value, _depth, _s, _e in _scan_sql(sql, db_type):
         if len(head) < _SQL_HEAD_TOKENS:
             head.append((kind, value))
         if kind == "word" and len(words) < 8:
@@ -328,12 +344,12 @@ def _note_body_marker(marks: set, kind: str, value: str, depth: int, prev_value:
         marks.add(value)
 
 
-def _sql_body_marks(sql: str) -> set:
+def _sql_body_marks(sql: str, db_type: Optional[str] = None) -> set:
     """Body markers of a whole statement (see _note_body_marker)."""
     marks: set = set()
     prev_value = ""
     after_semi = False
-    for kind, value, depth, _s, _e in _scan_sql(sql):
+    for kind, value, depth, _s, _e in _scan_sql(sql, db_type):
         if after_semi:
             marks.add("SEMI")  # more text follows a ';' inside the statement
         after_semi = kind == "semi"
@@ -399,7 +415,7 @@ def _is_plsql_block(
     return False
 
 
-def _iter_sql_statements(sql):
+def _iter_sql_statements(sql, db_type: Optional[str] = None):
     """Lazily yield the statements of split_sql_statements, in order."""
     sql = sql or ""
     marked = _mark_oracle_slash_lines(sql)
@@ -408,7 +424,7 @@ def _iter_sql_statements(sql):
     prev: Tuple[str, str] = ("", "")
     body_closed = False  # PG "AS $$ ... $$" body ended: next ';' ends the statement
 
-    for kind, value, depth, s, e in _scan_sql(marked):
+    for kind, value, depth, s, e in _scan_sql(marked, db_type):
         if kind == "sep" or (
             kind == "semi" and (body_closed or not _is_plsql_block(words, head, marks))
         ):
@@ -439,11 +455,11 @@ def _iter_sql_statements(sql):
         yield sql[start:].strip()
 
 
-def split_sql_statements(sql):
+def split_sql_statements(sql, db_type: Optional[str] = None):
     """Split SQL into statements on ';' (or an Oracle '/' line) outside
     strings and comments. PL/SQL blocks stay whole. Returns the original
     text of each non-empty statement, without its terminator."""
-    return list(_iter_sql_statements(sql))
+    return list(_iter_sql_statements(sql, db_type))
 
 
 _SQL_CTE_WRITE_COMMANDS = {"INSERT", "UPDATE", "DELETE", "MERGE"}
@@ -474,9 +490,9 @@ def _is_cte_body_open(tokens, paren_index: int) -> bool:
     return at >= 0 and tokens[at][0] == "word" and tokens[at][1] == "AS"
 
 
-def _classify_sql_statement(statement):
+def _classify_sql_statement(statement, db_type: Optional[str] = None):
     """(command, risk, reason) for one statement."""
-    tokens = list(_scan_sql(statement))
+    tokens = list(_scan_sql(statement, db_type))
     words = [(v, d) for k, v, d, _s, _e in tokens if k == "word"]
     if not words:
         return "", SqlRisk.UNKNOWN, "no SQL keyword found"
@@ -529,7 +545,7 @@ def _classify_sql_statement(statement):
     return first, SqlRisk.UNKNOWN, "effect cannot be determined from the text"
 
 
-def strip_sql_terminator(sql):
+def strip_sql_terminator(sql, db_type: Optional[str] = None):
     """Statement text as the driver wants it: no trailing Oracle '/' line and
     no trailing ';' — except for PL/SQL blocks, whose final 'END;' needs it.
     Comments after the terminator are dropped too (single statement only)."""
@@ -541,13 +557,13 @@ def strip_sql_terminator(sql):
     if ";" not in sql and "/" not in sql and "--" not in sql and _SQL_SLASH_MARK not in sql:
         return sql
     # At most 2 statements are needed: more than one leaves the text alone
-    pieces = list(itertools.islice(_iter_sql_statements(sql), 2))
+    pieces = list(itertools.islice(_iter_sql_statements(sql, db_type), 2))
     if len(pieces) == 1 and sql.startswith(pieces[0]):
         sql = pieces[0]  # drops trailing terminator(s) and trailing comments
     while sql.endswith("/") and not sql.endswith("*/"):
         sql = sql[:-1].rstrip()
-    words, head = _sql_statement_head(sql)
-    marks = _sql_body_marks(sql) if words[:1] == ["CREATE"] else None
+    words, head = _sql_statement_head(sql, db_type)
+    marks = _sql_body_marks(sql, db_type) if words[:1] == ["CREATE"] else None
     if _is_plsql_block(words, head, marks):
         return sql
     while sql.endswith(";") or (sql.endswith("/") and not sql.endswith("*/")):
@@ -555,11 +571,11 @@ def strip_sql_terminator(sql):
     return sql
 
 
-def changes_session_state(sql: str) -> bool:
+def changes_session_state(sql: str, db_type: Optional[str] = None) -> bool:
     """True when the statement changes the connection's session (ALTER SESSION,
     USE <db>, SET ...). Only the first word counts, so 'UPDATE t SET x = 1'
     is not a session change; leading comments are skipped."""
-    words, _head = _sql_statement_head(sql or "")
+    words, _head = _sql_statement_head(sql or "", db_type)
     if not words:
         return False
     first = words[0].upper()
@@ -568,14 +584,14 @@ def changes_session_state(sql: str) -> bool:
     return first in ("USE", "SET")
 
 
-def assess_sql(sql):
+def assess_sql(sql, db_type: Optional[str] = None):
     """Classify SQL text. Multi-statement text gets the riskiest category."""
-    statements = split_sql_statements(sql)
+    statements = split_sql_statements(sql, db_type)
     if not statements:
         return SqlAssessment("", SqlRisk.UNKNOWN, 0, "empty SQL")
-    command, risk, reason = _classify_sql_statement(statements[0])
+    command, risk, reason = _classify_sql_statement(statements[0], db_type)
     for statement in statements[1:]:
-        _cmd, other, other_reason = _classify_sql_statement(statement)
+        _cmd, other, other_reason = _classify_sql_statement(statement, db_type)
         if _SQL_RISK_ORDER[other] > _SQL_RISK_ORDER[risk]:
             risk, reason = other, other_reason
     return SqlAssessment(command, risk, len(statements), reason)
@@ -641,14 +657,14 @@ def _where_tail_clause(body: list, top: list, search_from: int) -> Optional[int]
     return None
 
 
-def _sql_where_layout(sql: str) -> _WhereLayout:
+def _sql_where_layout(sql: str, db_type: Optional[str] = None) -> _WhereLayout:
     """Where Auto WHERE may add conditions to `sql` (pure).
 
     Only tokens at depth 0 of the main statement count, so WHERE inside a
     subquery / CTE / string / comment is ignored. Raises ValueError (the
     message says why) whenever the place is not certain.
     """
-    tokens = list(_scan_sql(_mark_oracle_slash_lines(sql or "")))
+    tokens = list(_scan_sql(_mark_oracle_slash_lines(sql or ""), db_type))
     opened = sum(1 for t in tokens if t[0] == "punct" and t[1] == "(")
     closed = sum(1 for t in tokens if t[0] == "punct" and t[1] == ")")
     if opened != closed:
@@ -698,15 +714,125 @@ def _sql_where_layout(sql: str) -> _WhereLayout:
     return _WhereLayout(insert_at, (body[where_index + 1][3], insert_at))
 
 
-def _where_main_command(sql: str) -> Optional[str]:
+def _where_main_command(sql: str, db_type: Optional[str] = None) -> Optional[str]:
     """SELECT / UPDATE / DELETE of the statement Auto WHERE works on, or None
     when it cannot be told (same rules as _sql_where_layout)."""
-    body = [
-        t for t in _scan_sql(_mark_oracle_slash_lines(sql or "")) if t[0] not in ("semi", "sep")
-    ]
+    marked = _mark_oracle_slash_lines(sql or "")
+    body = [t for t in _scan_sql(marked, db_type) if t[0] not in ("semi", "sep")]
     if not body:
         return None
     try:
         return body[_where_main_index(body)][1]
     except ValueError:
         return None
+
+
+# ----------------------------------------------------------------------
+# Oracle: an IN list holds at most 1,000 values (ORA-01795)
+# ----------------------------------------------------------------------
+ORACLE_IN_LIST_LIMIT = 1000
+# Only after one of these (or "(") is the text left of IN the whole operand,
+# so that "a || b IN (...)" or PIVOT's "FOR x IN (...)" are left alone
+_SQL_BEFORE_CONDITION = {"WHERE", "AND", "OR", "NOT", "ON", "WHEN", "HAVING", "IF", "ELSIF", "WITH"}
+_SQL_NUMBER_OR_NULL_RE = re.compile(
+    r"(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|NULL", re.IGNORECASE
+)
+
+
+def _is_literal(sql: str, item: list) -> bool:
+    """True when the tokens of one list item are a constant value."""
+    if not item:
+        return False
+    if item[-1][0] == "string":
+        return len(item) == 1 or (
+            len(item) == 2 and item[0][0] == "word" and item[0][1] in ("N", "DATE", "TIMESTAMP")
+        )
+    return _SQL_NUMBER_OR_NULL_RE.fullmatch(sql[item[0][3] : item[-1][4]]) is not None
+
+
+def _literal_list(sql: str, tokens: list, opening: int) -> Optional[Tuple[list, int]]:
+    """([(start, end) of each value], index of the ")") for the list opened at
+    tokens[opening]; None unless every item is a constant."""
+    values: list = []
+    item: list = []
+    for at in range(opening + 1, len(tokens)):
+        token = tokens[at]
+        if token[0] == "punct" and token[1] in ",()":
+            if token[1] == "(" or not _is_literal(sql, item):
+                return None
+            values.append((item[0][3], item[-1][4]))
+            if token[1] == ")":
+                return values, at
+            item = []
+        else:
+            item.append(token)
+    return None
+
+
+def _condition_operand_start(tokens: list, last: int) -> Optional[int]:
+    """Index of the first token of the operand ending at tokens[last] (a column,
+    function call or parenthesised expression); None when it is not certain."""
+
+    def is_name(at: int) -> bool:
+        if at < 0:
+            return False
+        kind, value = tokens[at][0], tokens[at][1]
+        return kind == "ident" or (
+            kind == "word" and value not in _SQL_BEFORE_CONDITION and value != "END"
+        )
+
+    start = last
+    if last >= 0 and tokens[last][1] == ")":
+        depth = tokens[last][2]
+        while start >= 0 and not (tokens[start][1] == "(" and tokens[start][2] == depth):
+            start -= 1
+        if start < 0:
+            return None
+        if is_name(start - 1):  # function call
+            start -= 1
+    elif not is_name(last):
+        return None
+    while is_name(start) and start >= 2 and tokens[start - 1][1] == "." and is_name(start - 2):
+        start -= 2
+    if start < 1:
+        return None
+    kind, value = tokens[start - 1][0], tokens[start - 1][1]
+    if (kind == "punct" and value == "(") or (kind == "word" and value in _SQL_BEFORE_CONDITION):
+        return start
+    return None
+
+
+def split_long_in_lists(sql: str, limit: int = ORACLE_IN_LIST_LIMIT) -> str:
+    """"x IN (...)" with more than `limit` constants -> "(x IN (...) OR x IN (...))"
+    and NOT IN -> the same joined with AND. Anything else, and any list whose
+    meaning is not certain, stays as written."""
+    if sql.count(",") < limit:
+        return sql
+    tokens = list(_scan_sql(sql))
+    edits: list = []  # (start, end, replacement), in text order
+    for at in range(1, len(tokens) - 1):
+        if tokens[at][:2] != ("word", "IN") or tokens[at + 1][1] != "(":
+            continue
+        found = _literal_list(sql, tokens, at + 1)
+        if found is None or len(found[0]) <= limit:
+            continue
+        values, closing = found
+        negated = tokens[at - 1][:2] == ("word", "NOT")
+        last = at - 2 if negated else at - 1
+        first = _condition_operand_start(tokens, last)
+        if first is None:
+            continue
+        start, end = tokens[first][3], tokens[closing][4]
+        # The operand may hold a long list of its own
+        operand = split_long_in_lists(sql[start : tokens[last][4]], limit)
+        word, joiner = ("NOT IN", " AND ") if negated else ("IN", " OR ")
+        parts = []
+        for low in range(0, len(values), limit):
+            chunk = values[low : low + limit]
+            parts.append(f"{operand} {word} ({sql[chunk[0][0] : chunk[-1][1]]})")
+        while edits and edits[-1][0] >= start:
+            edits.pop()
+        edits.append((start, end, "(" + joiner.join(parts) + ")"))
+    for start, end, replacement in reversed(edits):
+        sql = sql[:start] + replacement + sql[end:]
+    return sql

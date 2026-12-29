@@ -1,11 +1,9 @@
 """QA extra tests for R1-R4 (Round 25 review fixes). Temp files + stubs only."""
 
 import itertools
-import json
 import os
 import re
 import sys
-import tempfile
 import threading
 import tkinter as tk
 import unittest
@@ -211,46 +209,6 @@ class R3Tests(unittest.TestCase):
                 arg = m.group(1)
                 if "_active_profile" in arg:
                     self.assertIn("or", arg, f"{name}: {arg}")
-
-
-# ---------------------------------------------------------------- R4
-class R4Tests(unittest.TestCase):
-    def _gui(self, tmp):
-        g = mock.MagicMock()
-        g.config_file = os.path.join(tmp, "db_profiles.json")
-        g.query_templates = {}
-        return g
-
-    def test_rejected_save_returns_false_and_dialog_stays_open(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            g = self._gui(tmp)
-            with mock.patch.object(app.messagebox, "showerror") as err, mock.patch.object(
-                app.messagebox, "showinfo"
-            ) as info:
-                ok = GUI._store_query_template(g, "x" * 5000, "SELECT 1", None)
-            self.assertFalse(ok)
-            err.assert_called_once()
-            info.assert_not_called()
-            self.assertFalse(os.path.exists(os.path.join(tmp, "query_templates.json")))
-
-    def test_save_closure_keeps_dialog_when_store_false(self):
-        src = open(os.path.join(ROOT, "database_connect_gui.py"), encoding="utf-8").read()
-        self.assertIn(
-            "if self._store_query_template(template_name, sql_query, dialog):\n"
-            "                dialog.destroy()",
-            src,
-        )
-
-    def test_existing_file_unchanged_after_rejection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            g = self._gui(tmp)
-            path = os.path.join(tmp, "query_templates.json")
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({"a": {"query": "SELECT 1", "created": "t"}}, f)
-            before = open(path, "rb").read()
-            with mock.patch.object(app.messagebox, "showerror"):
-                self.assertFalse(GUI._store_query_template(g, "n" * 5000, "SELECT 2", None))
-            self.assertEqual(open(path, "rb").read(), before)
 
 
 if __name__ == "__main__":

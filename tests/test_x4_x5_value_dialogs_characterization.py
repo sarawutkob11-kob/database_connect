@@ -412,6 +412,9 @@ class ValuesInCommentTests(ListAssertions):
                 self.assertEqual(sql, template.replace("{ACC}", text))
 
     def test_b1_in_list_paths(self):
+        """B3: on MySQL a list inside a "#" comment is not a list, so no value
+        goes into the comment; a real list after it takes the values as they are."""
+        commented = "SELECT 1 # WHERE a IN (1)"
         for parameter, key in (
             (GUI.IN_COLUMN_PARAMETER, "IN a"),
             ("First IN (...) list", "__FIRST_IN_LIST__"),
@@ -419,10 +422,14 @@ class ValuesInCommentTests(ListAssertions):
             with self.subTest(parameter=parameter):
                 gui = bare_gui()
                 gui._sql_identifier_db_type = lambda: "MySQL"
-                gui.sql_template = "SELECT 1 # WHERE a IN (1)"
                 text = gui._format_excel_sql_values(self.BAD, "MySQL")
+                gui.sql_template = commented
+                with self.assertRaises(ValueError):
+                    gui._render_sql_template({key: (parameter, text)})
+                gui.sql_template = commented + "\nWHERE a IN (2)"
                 sql = gui._render_sql_template({key: (parameter, text)})
-                self.assert_harmless(sql)
+                self.assertEqual(sql, f"{commented}\nWHERE a IN ({text})")
+                self.assertEqual(len(app.split_sql_statements(sql, "MySQL")), 1)
 
     def test_b1_mysql_hint_and_dash_without_space(self):
         """MySQL reads these as code, the app's statement splitter as comments:

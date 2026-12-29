@@ -1377,6 +1377,16 @@ class DBConnectorLibrary:
         if value_type == "number" and not isinstance(value, (int, float)):
             raise AssertionError(f"{sheet}!{cell} is {type(value).__name__}, expected a number")
 
+    @keyword("ทุกเซลล์ของตารางใน Sheet ต้องเป็น Text")
+    def sheet_cells_are_text(self, sheet, cell_range):
+        for row in self._workbook()[sheet][cell_range]:
+            for cell in row:
+                if cell.number_format != "@" or cell.data_type not in ("s", "inlineStr"):
+                    raise AssertionError(
+                        f"{sheet}!{cell.coordinate}: type {cell.data_type}, "
+                        f"format {cell.number_format}"
+                    )
+
     # ------------------------------------------------------------ stop
     @keyword("ปุ่ม Stop ต้องกดได้")
     def stop_enabled(self):
@@ -1579,6 +1589,8 @@ class DBConnectorLibrary:
         if actual != expected:
             raise AssertionError(f"Selection in '{target}' is {actual!r}, expected {expected!r}")
 
+    _added_layouts: list = []  # HKLs that were not loaded before this library asked
+
     @staticmethod
     def _activate_layout(lang_id):
         """Make `lang_id` (e.g. 0x041E Thai) the calling thread's keyboard layout; return the
@@ -1593,9 +1605,13 @@ class DBConnectorLibrary:
         previous = user32.GetKeyboardLayout(0) or 0
         if previous & 0xFFFF == lang_id:
             return 0
+        loaded = (ctypes.c_void_p * 64)()
+        count = user32.GetKeyboardLayoutList(len(loaded), loaded)
         target = user32.LoadKeyboardLayoutW(f"{lang_id:08X}", 1)
         if not target:
             return 0
+        if target not in loaded[:count]:
+            DBConnectorLibrary._added_layouts.append(target)
         user32.ActivateKeyboardLayout(target, 0)
         return previous
 
@@ -1608,6 +1624,9 @@ class DBConnectorLibrary:
         user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         user32.ActivateKeyboardLayout.restype = ctypes.c_void_p
         user32.ActivateKeyboardLayout(hkl, 0)
+        user32.UnloadKeyboardLayout.argtypes = [ctypes.c_void_p]
+        while DBConnectorLibrary._added_layouts:
+            user32.UnloadKeyboardLayout(DBConnectorLibrary._added_layouts.pop())
 
     @keyword("กดคีย์ลัด Ctrl ที่ช่อง")
     def press_ctrl_key(self, target, key, alt=False):
@@ -1718,91 +1737,6 @@ class DBConnectorLibrary:
     def log_lacks(self, text_value):
         if text_value in self._log_text():
             raise AssertionError(f"'{text_value}' unexpectedly in log:\n{self._log_text()[-800:]}")
-
-    # ---------------------------------------------------- Table Data (T27 / T30)
-    @keyword("ทำให้ไฟล์ table_mappings อ่านไม่ได้แล้วโหลดใหม่")
-    def break_table_mappings(self):
-        path = os.path.join(os.path.dirname(self.app.config_file), "table_mappings.json")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("{broken")
-        self.app.load_table_mappings()  # same path the program takes on start-up
-        return path
-
-    @keyword("ไฟล์ table_mappings ต้องมีเนื้อหาเป็น")
-    def table_mappings_content_should_be(self, expected):
-        path = os.path.join(os.path.dirname(self.app.config_file), "table_mappings.json")
-        if not os.path.exists(path):
-            raise AssertionError("table_mappings.json does not exist")
-        with open(path, encoding="utf-8") as f:
-            actual = f.read()
-        if actual != expected:
-            raise AssertionError(f"table_mappings.json is {actual!r}, expected {expected!r}")
-
-    @keyword("ไฟล์ table_mappings ต้องมีคอลัมน์ของตาราง")
-    def table_mappings_should_hold(self, table, *columns):
-        path = os.path.join(os.path.dirname(self.app.config_file), "table_mappings.json")
-        if not os.path.exists(path):
-            raise AssertionError("table_mappings.json was not written")
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        if data.get(table) != list(columns):
-            raise AssertionError(
-                f"table_mappings.json holds {data}, expected {table}: {list(columns)}"
-            )
-
-    @keyword("กด Insert & Save Mapping ใน Table Data")
-    def insert_and_save_mapping(self, table, column, mode, *values):
-        """Open the real Smart Table Data Manager on a temp table and press
-        'Insert & Save Mapping' for one column. mode = raw | variable."""
-        data = {
-            "phase": "robot",
-            "timestamp": "2026-12-22 00:00:00",
-            "tables": {table: {"columns": 1, "column_data": {column: list(values)}}},
-        }
-        with open(self.app.table_data_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        self.messages = [m for m in self.messages if m[1] != "Success"]
-        self.app.load_table_data_dialog()
-        dialog = self._wait_for_toplevel(self._has_title("Smart Table Data Manager"))
-        self._pump(300)
-        boxes = [w for w in _walk(dialog) if isinstance(w, tk.Listbox)]
-        table_box, column_box = boxes[0], boxes[1]
-        table_box.selection_clear(0, "end")
-        table_box.selection_set(0)
-        table_box.event_generate("<<ListboxSelect>>")
-        self._pump(200)
-        column_box.selection_clear(0, "end")
-        column_box.selection_set(0)
-        want = "Variable" if mode == "variable" else "Raw"
-        radio = next(
-            w for w in _walk(dialog) if w.winfo_class() == "Radiobutton" and want in _text_of(w)
-        )
-        radio.invoke()
-        self._pump(100)
-        self._find_button(dialog, "Insert & Save Mapping").invoke()
-        self._pump(300)
-
-    @keyword("ข้อความ Success ล่าสุดต้องมี")
-    def success_message_contains(self, *texts):
-        shown = [m for m in self.messages if m[1] == "Success"]
-        if not shown:
-            raise AssertionError(
-                f"No 'Success' message box was shown; messages: {self.messages[-5:]}"
-            )
-        message = str(shown[-1][2])
-        for t in texts:
-            if t not in message:
-                raise AssertionError(f"'{t}' not in Success message:\n{message}")
-
-    @keyword("ข้อความ Success ล่าสุดต้องไม่มี")
-    def success_message_lacks(self, text_value):
-        shown = [m for m in self.messages if m[1] == "Success"]
-        if not shown:
-            raise AssertionError(
-                f"No 'Success' message box was shown; messages: {self.messages[-5:]}"
-            )
-        if text_value in str(shown[-1][2]):
-            raise AssertionError(f"'{text_value}' unexpectedly in Success message:\n{shown[-1][2]}")
 
     # ---------------------------------------------------- Edit Script path (T26)
     @keyword("เพิ่ม Script เก่าที่ผูก Excel ไว้ในกลุ่มในหน่วยความจำ")

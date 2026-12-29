@@ -1,6 +1,6 @@
 """X1: Export CSV writes on a worker thread.
 
-The file must be byte-identical to the old one-shot ``to_csv``; an error or a
+The file must be byte-identical to a one-shot ``to_csv`` of the database texts; an error or a
 closed window leaves the old file as it was; only the main thread touches Tk.
 
 Temporary directories only; no database, no real Tk.
@@ -12,6 +12,7 @@ import datetime as dt
 import decimal
 import gzip
 import lzma
+import gc
 import os
 import stat
 import subprocess
@@ -75,9 +76,16 @@ def _mixed(rows: int) -> "pd.DataFrame":
     return pd.DataFrame(data, columns=["ID", "F", "ID", "TS", "S", "MIX", "B", "FLAG"])
 
 
+def _db_text(value) -> str:
+    """B10: NULL is empty, a Decimal NaN stays "NaN"; else as the result grid."""
+    if isinstance(value, decimal.Decimal) and value.is_nan():
+        return "NaN"
+    return app.format_db_value(value, null_text="")
+
+
 def _reference(df: "pd.DataFrame", path: str) -> bytes:
-    """The export as it was before X1."""
-    df.apply(lambda col: col.map(app.format_db_value)).to_csv(
+    """The same frame written by one to_csv call."""
+    df.apply(lambda col: col.map(_db_text)).to_csv(
         path, index=False, encoding="utf-8-sig"
     )
     with open(path, "rb") as handle:
@@ -87,6 +95,9 @@ def _reference(df: "pd.DataFrame", path: str) -> bytes:
 class _Case(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
+        # Tk objects left by earlier GUI tests must die here, not on the export
+        # worker: there each __del__ waits 1s and the export "never finishes".
+        gc.collect()
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
         self.path = os.path.join(self.folder, "out.csv")
@@ -136,14 +147,14 @@ class _Case(unittest.TestCase):
     def block_writer(self):
         """(started, release): the worker waits inside its first cell."""
         started, release = threading.Event(), threading.Event()
-        original = app.format_db_value
+        original = app.export_db_text
 
         def slow(value):
             started.set()
             self.assertTrue(release.wait(10))
             return original(value)
 
-        patcher = mock.patch.object(app, "format_db_value", slow)
+        patcher = mock.patch.object(app, "export_db_text", slow)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(release.set)
@@ -222,13 +233,13 @@ class SameBytesTests(_Case):
 class ThreadTests(_Case):
     def test_worker_never_touches_tk_and_writes_off_the_main_thread(self):
         writers = set()
-        original = app.format_db_value
+        original = app.export_db_text
 
         def recording(value):
             writers.add(threading.current_thread())
             return original(value)
 
-        with mock.patch.object(app, "format_db_value", recording):
+        with mock.patch.object(app, "export_db_text", recording):
             self.export(_mixed(5))
         self.assertNotIn(threading.main_thread(), writers)
         self.assertEqual(self.tk_threads, {threading.main_thread()})
@@ -238,7 +249,7 @@ class ThreadTests(_Case):
         before = sys.getswitchinterval()
         self.export(_mixed(3))
         self.assertEqual(sys.getswitchinterval(), before)
-        with mock.patch.object(app, "format_db_value", side_effect=ValueError("boom")):
+        with mock.patch.object(app, "export_db_text", side_effect=ValueError("boom")):
             self.export(_mixed(3))
         self.assertEqual(sys.getswitchinterval(), before)
 
@@ -307,7 +318,7 @@ class FailureTests(_Case):
             return str(value)
 
         with mock.patch.object(app, "CSV_EXPORT_CHUNK_ROWS", 3), mock.patch.object(
-            app, "format_db_value", broken
+            app, "export_db_text", broken
         ):
             self.export(pd.DataFrame({"A": range(9)}))
         self.assert_failed()
@@ -457,7 +468,7 @@ class CompressedNameTests(_Case):
                 os.mkdir(old_dir)
                 os.mkdir(new_dir)
                 _reference_path = os.path.join(old_dir, name)
-                df.apply(lambda col: col.map(app.format_db_value)).to_csv(
+                df.apply(lambda col: col.map(_db_text)).to_csv(
                     _reference_path, index=False, encoding="utf-8-sig"
                 )
                 self.path = os.path.join(new_dir, name)
@@ -472,7 +483,7 @@ class CompressedNameTests(_Case):
         self.path = os.path.join(self.folder, "out.csv.gz")
         self.dialog.return_value = self.path
         self.write_old_file()
-        with mock.patch.object(app, "format_db_value", side_effect=ValueError("boom")):
+        with mock.patch.object(app, "export_db_text", side_effect=ValueError("boom")):
             self.export(_mixed(3))
         self.assert_failed()
         self.assertEqual(self.read(), OLD)
@@ -498,7 +509,7 @@ class MessageTests(_Case):
         )
 
     def test_temp_that_cannot_be_deleted_is_reported_in_the_window(self):
-        with mock.patch.object(app, "format_db_value", side_effect=ValueError("boom")):
+        with mock.patch.object(app, "export_db_text", side_effect=ValueError("boom")):
             with mock.patch.object(app.os, "remove", side_effect=OSError(5, "denied")):
                 self.export(_mixed(3))
         line = self.gui.results_text.insert.call_args[0][1]
@@ -622,7 +633,7 @@ class CompressedCancelAndPathTests(_Case):
                     return str(value)
 
                 with mock.patch.object(app, "CSV_EXPORT_CHUNK_ROWS", 2), mock.patch.object(
-                    app, "format_db_value", cancel_after_first_chunk
+                    app, "export_db_text", cancel_after_first_chunk
                 ):
                     app._write_csv_export(pd.DataFrame({"A": range(10)}), path, cancel, [])
                 self.assertEqual(len(calls), 2)  # one chunk, then it stopped
@@ -674,7 +685,7 @@ class NoDeleteRightTests(_Case):
 
     def test_refused_before_writing_with_the_real_reason_and_no_temp(self):
         folder = self.restrict(folder_allows_delete_child=False)
-        with mock.patch.object(app, "format_db_value", side_effect=AssertionError("wrote")):
+        with mock.patch.object(app, "export_db_text", side_effect=AssertionError("wrote")):
             self.export(_mixed(3))
         self.assert_failed()
         message = self.messagebox.showerror.call_args[0][1]
@@ -719,7 +730,7 @@ class PermissionWarningAndLinkTests(_Case):
         self.write_old_file()
         self.gui.results_text = mock.Mock()
         with mock.patch.object(app, "_copy_file_permissions", return_value=False):
-            with mock.patch.object(app, "format_db_value", side_effect=ValueError("boom")):
+            with mock.patch.object(app, "export_db_text", side_effect=ValueError("boom")):
                 self.export(_mixed(3))
         line = self.gui.results_text.insert.call_args[0][1]
         self.assertIn("temporary file the old file's permissions", line)

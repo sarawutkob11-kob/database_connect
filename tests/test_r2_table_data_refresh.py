@@ -120,7 +120,7 @@ class CurrentTableDataTablesTests(_TableDataCase):
         self.assertEqual(third, first)
 
     def test_cache_with_matching_mtime_is_used_without_reading(self):
-        """Data loaded elsewhere (dialog / Auto-sync) with the same mtime is reused."""
+        """Data loaded elsewhere (an earlier load) with the same mtime is reused."""
         self.write(_payload("T1", ["from-file"]), MTIME_1)
         stub = self.make_stub()
         stub.loaded_table_data = _payload("T0", ["in-memory"])
@@ -210,27 +210,6 @@ class CurrentTableDataTablesTests(_TableDataCase):
         with mock.patch.object(builtins, "open", side_effect=PermissionError("locked")):
             self.assertIsNone(stub._current_table_data_tables())
         self.assertEqual(stub.last_table_data_mtime, MTIME_1)
-
-
-class AutoSyncSharesMtimeTests(_TableDataCase):
-    """R2-AC-27: Auto-sync must not reload a file Run has already loaded."""
-
-    def test_auto_sync_does_not_reload_after_run_loaded_file(self):
-        self.write(_payload("T1", ["111"]), MTIME_1)
-        stub = self.make_stub()
-        stub._current_table_data_tables()
-        self.write(_payload("T2", ["222"]), MTIME_2)
-        stub._current_table_data_tables()  # Run picks up the new file
-
-        sync = mock.MagicMock()
-        sync.table_data_file = self.path
-        sync.last_table_data_mtime = stub.last_table_data_mtime
-        sync.loaded_table_data = stub.loaded_table_data
-        with mock.patch.object(builtins, "open", side_effect=AssertionError("reloaded")):
-            GUI.check_and_sync_table_data(sync)
-        sync.auto_replace_table_variables.assert_not_called()
-        self.assertIs(sync.loaded_table_data, stub.loaded_table_data)
-        sync.schedule_next_sync_check.assert_called_once()
 
 
 class PrepareRunSqlTableDataTests(_TableDataCase):
@@ -329,16 +308,21 @@ class ExportTimestampLineTests(_TableDataCase):
     """R2-AC-33 (unit part): Export writes the timestamp line and uses fresh data."""
 
     def make_export_stub(self, jobs):
-        stub = mock.MagicMock()
-        stub._block_if_busy.return_value = False
+        stub = GUI.__new__(GUI)  # real methods, so helpers split out of Export still run
+        stub._block_if_busy = mock.Mock(return_value=False)
+        stub._block_if_profile_mismatch = mock.Mock(return_value=False)
+        stub._capture_run_target = mock.Mock()
+        stub._start_stoppable_run = mock.Mock()
+        stub._stop_event = mock.Mock()
         stub.engine = object()
-        stub.get_jobs_to_run.return_value = jobs
-        stub._reuse_last_run_results.side_effect = lambda j: j
+        stub.root = mock.Mock()
+        stub.export_excel_btn = mock.Mock()
+        stub.get_jobs_to_run = mock.Mock(return_value=jobs)
+        stub._reuse_last_run_results = mock.Mock(side_effect=lambda j: j)
         stub.results_text = _FakeText()
         stub.table_data_file = self.path
         stub.loaded_table_data = None
         stub.last_table_data_mtime = None
-        stub._current_table_data_tables = lambda: GUI._current_table_data_tables(stub)
         return stub
 
     def run_export(self, stub):

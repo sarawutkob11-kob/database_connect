@@ -46,7 +46,7 @@ class ExportExtra(_ExportCase):
         wb = self.run_export(jobs)
         for n in ("Good", "Skip", "Fail", "Empty"):
             self.assertIn(n, wb.sheetnames)
-        self.assertEqual(wb["Good"]["A3"].value, 2)
+        self.assertEqual(wb["Good"]["A3"].value, "2")
         self.assertEqual(wb["Fail"]["B2"].value, "err")
         self.assert_counts(ok=2, failed=1, skipped=1)
 

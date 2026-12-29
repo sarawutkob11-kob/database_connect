@@ -26,6 +26,12 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
+from test_x4_x5_value_dialogs_characterization import (  # noqa: E402
+    LOAD_CONFIRM,
+    RESET_ALL,
+    RESET_CONFIRM,
+)
 
 GUI = app.DatabaseConnectorGUI
 AUTO = GUI.AUTO_WHERE_PARAMETER
@@ -359,52 +365,22 @@ class _TrackedBase(unittest.TestCase):
         stub._excel_parameterized_sql = rendered
         return stub
 
-    def dialog_functions(self, stub, close_after_selected: bool = False) -> dict:
-        self.column_selected: dict = {}
-        self.column_tokens: dict = {}
-        self.column_var = _Var("")
-        self.dialog = mock.Mock(name="dialog")
-        env = {
-            "self": stub,
-            "detected_mode": False,
-            "detected": [],
-            "source_sql": "",
-            "column_selected": self.column_selected,
-            "column_tokens": self.column_tokens,
-            "column_var": self.column_var,
-            "dialog": self.dialog,
-            "close_after_selected": close_after_selected,
-            "render_column_list": mock.Mock(name="render_column_list"),
-            "render_values": mock.Mock(name="render_values"),
-            "sql_preview": _Text(),
-        }
-        self.env = env
-        funcs = compile_nested(
-            GUI.show_reset_parameter_dialog,
-            (
-                "load_tokens",
-                "selected_of",
-                "build_reset_values",
-                "render_sql",
-                "build_detected_sql",
-                "refresh_sql_preview",
-                "write_sql",
-                "reset_selected",
-                "reset_all",
-            ),
-            env,
-        )
-        funcs["load_tokens"]()
-        return funcs
-
-    def tick_all(self, key: str) -> None:
-        self.column_selected[key] = set(self.column_tokens[key])
+    def open_reset(self, stub, close_after_selected: bool = False):
+        """The real Reset Parameter window (hidden)."""
+        screen = ValueDialogs.of(self)
+        with mock.patch.object(app, "messagebox"):
+            dialog = screen.open_reset(stub, close_after_selected=close_after_selected)
+        self.assertIsNotNone(dialog)
+        return dialog
 
     def reset_column(self, stub, key: str) -> None:
         """Reset every value of one column via the Reset dialog's Confirm path."""
-        f = self.dialog_functions(stub)
-        self.tick_all(key)
-        f["reset_selected"]()
+        dialog = self.open_reset(stub)
+        dialog.pick(key[len("WHERE ") :])
+        dialog.tick_all()
+        dialog.press(RESET_CONFIRM)
+        if dialog.is_open:
+            dialog.window.destroy()
 
 
 class FixBTwoColumnsTests(_TrackedBase):
@@ -438,21 +414,21 @@ class FixBTwoColumnsTests(_TrackedBase):
 
     def test_dialog_reset_one_column_then_the_other(self):
         stub = self.make_stub()
-        f = self.dialog_functions(stub)
+        dialog = self.open_reset(stub)
         with mock.patch.object(app, "messagebox") as mb:
-            self.column_var.set("WHERE acc_no")
-            self.tick_all("WHERE acc_no")
-            f["refresh_sql_preview"]()
-            preview = self.env["sql_preview"].content
-            f["reset_selected"]()
+            dialog.pick("acc_no")
+            dialog.tick_all()
+            preview = dialog.preview()
+            dialog.press(RESET_CONFIRM)
             first = stub.sql_context.content
             self.assertEqual(norm(preview), norm(first))
-            self.dialog.destroy.assert_not_called()  # status still has values
-            self.assertEqual(self.column_tokens["WHERE acc_no"], [])
-            self.assertEqual(self.column_selected, {})
+            self.assertTrue(dialog.is_open)  # status still has values
+            self.assertEqual(dialog.column_rows(), ["acc_no   (0)", "status   (2)"])
+            self.assertEqual(dialog.selected(), [])
 
-            self.tick_all("WHERE status")
-            f["reset_selected"]()
+            dialog.pick("status")
+            dialog.tick_all()
+            dialog.press(RESET_CONFIRM)
             second = stub.sql_context.content
         mb.showerror.assert_not_called()
         mb.showwarning.assert_not_called()
@@ -462,50 +438,52 @@ class FixBTwoColumnsTests(_TrackedBase):
         self.assertEqual(norm(second), "DELETE FROM acct WHERE (flag='N') AND 1=0 AND 1=0")
         self.assertEqual(affected(self, first), 0)
         self.assertEqual(affected(self, second), 0)
-        self.dialog.destroy.assert_called_once_with()  # nothing left -> dialog closes
+        self.assertFalse(dialog.is_open)  # nothing left -> dialog closes
         self.assertEqual(stub._excel_parameterized_sql, second)
 
     def test_dialog_partial_reset_keeps_dialog_open(self):
         stub = self.make_stub()
-        f = self.dialog_functions(stub)
-        self.column_selected["WHERE acc_no"] = {"'1002'"}
+        dialog = self.open_reset(stub)
         with mock.patch.object(app, "messagebox"):
-            f["reset_selected"]()
+            dialog.tick("1002")
+            dialog.press(RESET_CONFIRM)
         out = stub.sql_context.content
         self.assertEqual(
             norm(out),
             "DELETE FROM acct WHERE (flag='N') AND acc_no IN ('1001') " "AND status IN ('A', 'B')",
         )
         self.assertEqual(affected(self, out), 1)
-        self.dialog.destroy.assert_not_called()
-        self.assertEqual(self.column_tokens["WHERE acc_no"], ["'1001'"])
+        self.assertTrue(dialog.is_open)
+        self.assertEqual(dialog.values(), ["1001"])
 
     def test_dialog_close_after_selected_still_closes(self):
         stub = self.make_stub()
-        f = self.dialog_functions(stub, close_after_selected=True)
-        self.column_selected["WHERE acc_no"] = {"'1002'"}
+        dialog = self.open_reset(stub, close_after_selected=True)
         with mock.patch.object(app, "messagebox"):
-            f["reset_selected"]()
-        self.dialog.destroy.assert_called_once_with()
+            dialog.tick("1002")
+            dialog.press(RESET_CONFIRM)
+        self.assertFalse(dialog.is_open)
 
     def test_dialog_select_template_all_reset_closes_and_restores_template(self):
         stub = self.make_stub(template="SELECT * FROM acct WHERE flag='N'")
-        f = self.dialog_functions(stub)
-        self.tick_all("WHERE acc_no")
-        self.tick_all("WHERE status")
+        dialog = self.open_reset(stub)
         with mock.patch.object(app, "messagebox"):
-            f["reset_selected"]()
+            for column in ("acc_no", "status"):
+                dialog.pick(column)
+                dialog.tick_all()
+            dialog.press(RESET_CONFIRM)
         self.assertEqual(stub._excel_parameter_values, {})
         self.assertEqual(stub.sql_context.content, "SELECT * FROM acct WHERE flag='N'")
         self.assertIsNone(stub._excel_parameterized_sql)
-        self.dialog.destroy.assert_called_once_with()
+        self.assertFalse(dialog.is_open)
 
     def test_dialog_reopened_after_full_reset_has_nothing_to_tick(self):
         stub = self.make_stub(values={"WHERE acc_no": (AUTO, "")})
-        f = self.dialog_functions(stub)
-        self.assertEqual(self.column_tokens, {"WHERE acc_no": []})
+        dialog = self.open_reset(stub)
+        self.assertEqual(dialog.column_rows(), ["acc_no   (0)"])
+        self.assertEqual(dialog.values(), [])
         with mock.patch.object(app, "messagebox") as mb:
-            f["reset_selected"]()
+            dialog.press(RESET_CONFIRM)
         mb.showwarning.assert_called_once()
         self.assertEqual(
             norm(stub.sql_context.content), "DELETE FROM acct WHERE (flag='N') AND 1=0"
@@ -519,11 +497,12 @@ class FixBTwoColumnsTests(_TrackedBase):
         stub._excel_parameterized_sql = "rendered"
         stub.sql_context = _Text("rendered")
         stub.debug_mode = _Var(False)
-        f = self.dialog_functions(stub)
-        self.tick_all("WHERE acc_no")
+        dialog = self.open_reset(stub)
         with mock.patch.object(app, "messagebox") as mb:
-            f["reset_selected"]()
+            dialog.tick_all()
+            dialog.press(RESET_CONFIRM)
         mb.showerror.assert_called_once()
+        self.assertTrue(dialog.is_open)
         self.assertEqual(stub._excel_parameter_values, {"WHERE acc_no": (AUTO, "'1001'")})
         self.assertEqual(stub.sql_context.content, "rendered")
 
@@ -540,12 +519,12 @@ class FixBTwoColumnsTests(_TrackedBase):
 
     def test_dialog_reset_all_button_clears_state(self):
         stub = self.make_stub(values={"WHERE acc_no": (AUTO, ""), "WHERE status": (AUTO, "'A'")})
-        f = self.dialog_functions(stub)
+        dialog = self.open_reset(stub)
         with mock.patch.object(app, "messagebox"):
-            f["reset_all"]()
+            dialog.press(RESET_ALL)
         self.assertEqual(stub._excel_parameter_values, {})
         self.assertEqual(stub.sql_context.content, self.TEMPLATE)
-        self.dialog.destroy.assert_called_once_with()
+        self.assertFalse(dialog.is_open)
 
     def test_capture_template_keeps_emptied_state(self):
         stub = self.make_stub()
@@ -559,34 +538,13 @@ class FixBTwoColumnsTests(_TrackedBase):
 class FixBReimportTests(_TrackedBase):
     """Excel Import (apply_parameters, real code) after a full Reset."""
 
-    def import_values(self, stub, column: str, values: list) -> mock.Mock:
-        dialog = mock.Mock(name="excel_dialog")
-        env = {
-            "self": stub,
-            "parameter_var": _Var("AUTO"),
-            "auto_where_choice": "AUTO",
-            "column_selected": {column: set(values)},
-            "column_values": {column: list(values)},
-            "column_lookup": {column: column},
-            "sheet_data": {"dataframe": object()},
-            "column_var": _Var(column),
-            "sheet_var": _Var("Sheet1"),
-            "dialog": dialog,
-            "file_path": "book.xlsx",
-        }
-        funcs = compile_nested(
-            GUI.load_excel_template_dialog,
-            (
-                "is_auto_where",
-                "selected_of",
-                "columns_with_selection",
-                "build_pending_values",
-                "apply_parameters",
-            ),
-            env,
-        )
+    def import_values(self, stub, column: str, values: list):
+        """Load Excel: tick every value of the workbook column, then Confirm."""
+        screen = ValueDialogs.of(self)
         with mock.patch.object(app, "messagebox") as mb:
-            funcs["apply_parameters"]()
+            dialog = screen.open_load_excel(stub, {column: values})
+            dialog.tick_all()
+            dialog.press(LOAD_CONFIRM)
         mb.showwarning.assert_not_called()
         return dialog
 
@@ -605,7 +563,7 @@ class FixBReimportTests(_TrackedBase):
         self.assertEqual(stub._excel_parameter_values["WHERE acc_no"], (AUTO, "'1003'"))
         self.assertEqual(stub._excel_parameterized_sql, out)
         self.assertEqual(affected(self, out), 0)  # 1003 has flag 'Z'
-        dialog.destroy.assert_called_once_with()
+        self.assertFalse(dialog.is_open)
 
     def test_reimport_after_both_emptied(self):
         stub = self.make_stub()

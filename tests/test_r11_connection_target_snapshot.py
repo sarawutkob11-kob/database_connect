@@ -6,13 +6,10 @@ Thread is captured and run by hand, create_engine / inspect / messagebox /
 ui_dialog / print are patched. Nothing outside cp874 is printed to stdout.
 """
 
-import ast
 import dataclasses
-import inspect as pyinspect
 import logging
 import os
 import sys
-import textwrap
 import threading
 import unittest
 from typing import Any, Dict, List, Optional
@@ -22,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
 from _connect import connect_and_wait  # noqa: E402
+from _live_window import LiveWindow, TargetPoll  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 ConnectionInfo = app.ConnectionInfo
@@ -325,18 +323,27 @@ class HeaderTests(unittest.TestCase):
             self.assertNotIn("PROD", label.text)
         self.assert_warning(main, sub)
 
+    def _window(self, screen, snapshot=True):
+        """The real main window: header labels and the poll that __init__ started."""
+        poll = TargetPoll(self)
+        live = LiveWindow(self)
+        for name in FIELDS:
+            live.set_field(name, screen[name])
+        if snapshot:
+            set_snapshot(live.gui, password=UAT_PW)
+        return live, poll
+
     def test_ac3_through_the_real_init_closure(self):
-        stub = make_stub(PROD_SCREEN)
-        set_snapshot(stub, password=UAT_PW)
-        main, sub = _Label(), _Label()
-        refresh = _build_refresh_target_summary(stub, main, sub)
-        refresh()
-        self.assertEqual(main.text, "PostgreSQL · app@uat-db:5432")
-        self.assertNotIn("prod-db", main.text)
-        self.assertNotIn("PROD", sub.text)
-        self.assertIn("UAT", sub.text)
-        self.assert_warning(main, sub)
-        stub.root.after.assert_called_once_with(500, refresh)
+        live, poll = self._window(PROD_SCREEN)
+        started = poll.fire(live.clock)
+        main, sub = poll.labels()
+        self.assertEqual(main.cget("text"), "PostgreSQL · app@uat-db:5432")
+        self.assertNotIn("PROD", sub.cget("text"))
+        self.assertIn("UAT", sub.cget("text"))
+        self.assertIn("⚠", sub.cget("text"))
+        self.assertEqual(str(sub.cget("fg")), WARN)
+        self.assertIn(main.cget("text"), live.texts())  # the labels are on the window
+        self.assertEqual(started, [(live.root, 500)])
 
     # R11-AC-4
     def test_ac4_each_target_field_counts(self):
@@ -481,22 +488,24 @@ class HeaderTests(unittest.TestCase):
                 set_snapshot(stub, password=UAT_PW)
                 self.assertIs(stub._update_target_summary(label_cls(), label_cls()), False)
 
+    def _assert_closed_window_stops_the_poll(self, connected):
+        live, poll = self._window(PROD_SCREEN, snapshot=connected)
+        self.assertIsNotNone(poll.fire(live.clock))
+        for label in poll.labels():
+            label.destroy()
+        self.assertEqual(poll.fire(live.clock), [])  # must not raise
+        self.assertIsNone(poll.fire(live.clock))
+
     def test_ac9_closure_stops_polling_when_window_closed(self):
-        for connected in (False, True):
-            with self.subTest(connected=connected):
-                stub = make_stub(PROD_SCREEN)
-                if connected:
-                    set_snapshot(stub, password=UAT_PW)
-                refresh = _build_refresh_target_summary(stub, _ClosedLabel(), _ClosedLabel())
-                refresh()  # must not raise
-                stub.root.after.assert_not_called()
+        self._assert_closed_window_stops_the_poll(connected=False)
+
+    def test_ac9_closure_stops_polling_when_window_closed_while_connected(self):
+        self._assert_closed_window_stops_the_poll(connected=True)
 
     def test_ac9_closure_reschedules_every_500ms(self):
-        stub = make_stub(UAT_SCREEN)
-        set_snapshot(stub, password=UAT_PW)
-        refresh = _build_refresh_target_summary(stub, _Label(), _Label())
-        refresh()
-        stub.root.after.assert_called_once_with(500, refresh)
+        live, poll = self._window(UAT_SCREEN)
+        for _ in range(3):
+            self.assertEqual(poll.fire(live.clock), [(live.root, 500)])
 
     def test_ac9_no_config_when_nothing_changed(self):
         for screen in (UAT_SCREEN, PROD_SCREEN):
@@ -521,25 +530,6 @@ class HeaderTests(unittest.TestCase):
         self._header(stub, main, sub)
         fg_calls = [c for c in sub.config_calls if "fg" in c]
         self.assertEqual(fg_calls, [{"fg": WARN}, {"fg": MUTED}])
-
-
-def _build_refresh_target_summary(stub, target_main, target_sub):
-    """The real closure from GUI.__init__ (same approach as test_running_banner)."""
-    tree = ast.parse(textwrap.dedent(pyinspect.getsource(GUI.__init__)))
-    found = [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef) and n.name == "_refresh_target_summary"
-    ]
-    assert len(found) == 1
-    factory = ast.parse(
-        "def _factory(self, target_main, target_sub):\n    return _refresh_target_summary\n"
-    )
-    factory.body[0].body.insert(0, found[0])
-    ast.fix_missing_locations(factory)
-    namespace: dict = {}
-    exec(compile(factory, "<_refresh_target_summary>", "exec"), vars(app).copy(), namespace)
-    return namespace["_factory"](stub, target_main, target_sub)
 
 
 # ---------------------------------------------------------------- Run (AC-10)

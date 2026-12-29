@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
+from test_x4_x5_value_dialogs_characterization import LOAD_CONFIRM  # noqa: E402
 from test_r2_reset_parameter_qa import _Text, compile_nested  # noqa: E402
 from test_r15_reset_template_sync import CONFIRM, DialogHarness, make_main  # noqa: E402
 
@@ -72,46 +74,16 @@ def make_stub(
     return stub
 
 
-def confirm_auto_where(
-    stub, column_values: dict, ticked: dict, dataframe=None, load_from_dataframe=False
-):
-    """Run the real nested build_pending_values / apply_parameters of the
-    Load Excel dialog in auto WHERE mode; returns the messagebox mock."""
-    if dataframe is None:
-        dataframe = pd.DataFrame({c: [] for c in column_values})
-    column_lookup = {str(c): c for c in dataframe.columns}
-    values_store = {} if load_from_dataframe else dict(column_values)
-    env = {
-        "self": stub,
-        "parameter_var": _Var(AUTO),
-        "auto_where_choice": AUTO,
-        "column_selected": {c: set(v) for c, v in ticked.items()},
-        "column_values": values_store,
-        "column_lookup": column_lookup,
-        "sheet_data": {"dataframe": dataframe},
-        "column_var": _Var(next(iter(column_lookup))),
-        "sheet_var": _Var("Sheet1"),
-        "dialog": mock.MagicMock(name="excel_dialog"),
-        "file_path": "book.xlsx",
-    }
-    funcs = compile_nested(
-        GUI.load_excel_template_dialog,
-        (
-            "is_auto_where",
-            "selected_of",
-            "columns_with_selection",
-            "load_column_values",
-            "build_pending_values",
-            "apply_parameters",
-        ),
-        env,
-    )
-    if load_from_dataframe:
-        for column in column_lookup:
-            funcs["load_column_values"](column)
+def confirm_auto_where(test, stub, column_values: dict, ticked: dict):
+    """Tick `ticked` in the real Load Excel dialog (auto WHERE mode), press Confirm;
+    returns the messagebox mock."""
     with mock.patch.object(app, "messagebox") as mb:
-        funcs["apply_parameters"]()
-    return mb, values_store
+        dialog = ValueDialogs.of(test).open_load_excel(stub, column_values)
+        for column, values in ticked.items():
+            dialog.pick(column)
+            dialog.tick(*values)
+        dialog.press(LOAD_CONFIRM)
+    return mb
 
 
 # ======================================================================
@@ -178,7 +150,7 @@ class AC31DbTypeSourceTests(unittest.TestCase):
 
 class AC31ConfirmTests(unittest.TestCase):
     def confirm(self, stub):
-        mb, _ = confirm_auto_where(stub, {"Order Date": ["x", "y"]}, {"Order Date": ["x"]})
+        mb = confirm_auto_where(self, stub, {"Order Date": ["x", "y"]}, {"Order Date": ["x"]})
         mb.showwarning.assert_not_called()
         mb.showinfo.assert_called_once()
         return norm(stub.sql_context.content)
@@ -217,7 +189,7 @@ class AC31ConfirmTests(unittest.TestCase):
 
     def test_plain_column_not_quoted_mysql(self):
         stub = make_stub(field="MySQL")
-        confirm_auto_where(stub, {"CUST_ID": ["1"]}, {"CUST_ID": ["1"]})
+        confirm_auto_where(self, stub, {"CUST_ID": ["1"]}, {"CUST_ID": ["1"]})
         self.assertEqual(
             norm(stub.sql_context.content), "SELECT * FROM orders WHERE CUST_ID IN ('1')"
         )
@@ -339,31 +311,37 @@ class AC33EndToEndExcelTests(unittest.TestCase):
             self.write_book(path)
             with open(path, "rb") as f:
                 df = pd.read_excel(f, sheet_name="Sheet1")
-        # precondition: the number column really arrives as float
-        self.assertEqual(df["Big"].dtype, np.float64)
-        self.assertEqual(df["Order No"].dtype, np.float64)
-        self.assertTrue(pd.api.types.is_datetime64_any_dtype(df["Order Date"]))
+            # precondition: the number column really arrives as float
+            self.assertEqual(df["Big"].dtype, np.float64)
+            self.assertEqual(df["Order No"].dtype, np.float64)
+            self.assertTrue(pd.api.types.is_datetime64_any_dtype(df["Order Date"]))
 
-        stub = make_stub(field="Oracle")
-        mb, values = confirm_auto_where(stub, {}, {}, dataframe=df, load_from_dataframe=True)
-        # values shown in the dialog
-        self.assertEqual(values["Order Date"], ["2024-01-15", "2024-01-16", "2024-01-17 10:30:00"])
-        big_text = values["Big"][0]
-        self.assertTrue(big_text.isdigit(), big_text)
-        self.assertEqual(len(big_text), 17)
-        # float cannot hold 12345678901234567 exactly (> 2**53): it becomes ...568
-        self.assertEqual(big_text, str(int(float(self.BIG))))
-        self.assertEqual(big_text, "12345678901234568")
-        self.assertEqual(values["Order No"], ["1001", "1002"])
+            stub = make_stub(field="Oracle")
+            with mock.patch.object(app, "messagebox") as mb:
+                dialog = ValueDialogs.of(self).open_load_excel(stub, path)
+                # values shown in the dialog
+                values = {}
+                for column in dialog.columns():
+                    dialog.pick(column)
+                    values[column] = dialog.values()
+                self.assertEqual(
+                    values["Order Date"], ["2024-01-15", "2024-01-16", "2024-01-17 10:30:00"]
+                )
+                big_text = values["Big"][0]
+                self.assertTrue(big_text.isdigit(), big_text)
+                self.assertEqual(len(big_text), 17)
+                # float cannot hold 12345678901234567 exactly (> 2**53): it becomes ...568
+                self.assertEqual(big_text, str(int(float(self.BIG))))
+                self.assertEqual(big_text, "12345678901234568")
+                self.assertEqual(values["Order No"], ["1001", "1002"])
 
-        # tick everything and Confirm
-        mb.reset_mock()
-        stub2 = make_stub(field="Oracle")
-        mb, _ = confirm_auto_where(
-            stub2, values, {c: list(v) for c, v in values.items()}, dataframe=df
-        )
+                # tick everything and Confirm
+                for column in dialog.columns():
+                    dialog.pick(column)
+                    dialog.tick_all()
+                dialog.press(LOAD_CONFIRM)
         mb.showwarning.assert_not_called()
-        sql = stub2.sql_context.content
+        sql = stub.sql_context.content
         self.assertIn("'2024-01-15'", sql)
         self.assertIn("'2024-01-17 10:30:00'", sql)
         self.assertNotIn("e+", sql)

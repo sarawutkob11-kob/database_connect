@@ -216,9 +216,7 @@ class ConnectThreadTests(t41._AppCase):
 
     def test_connecting_badge_is_not_the_error_colour(self) -> None:
         self.start_connect()
-        self.assertTrue(
-            self.pump_until(lambda: "Connecting" in t41.text_of(self.badge()), 2)
-        )
+        self.assertTrue(self.pump_until(lambda: "Connecting" in t41.text_of(self.badge()), 2))
         self.assertTrue(str(self.badge().cget("style")).startswith("warn."))
         self.finish()
 

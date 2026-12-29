@@ -25,6 +25,11 @@ def job(name, rows, query=SQL):
     return {"name": name, "query": query, "_export_dataframe": pd.DataFrame({"value": range(rows)})}
 
 
+def texts(rows):
+    """B10: data cells are exported as text."""
+    return [str(i) for i in range(rows)]
+
+
 def column_a(ws):
     return [row[0] for row in ws.iter_rows(values_only=True)]
 
@@ -46,7 +51,10 @@ class ExcelRowLimitExportTests(x2._X2Case):
         ws = wb["TooMany"]
         self.assert_plain_sheet(
             ws,
-            [FAILED, ["Failed", "Excel worksheet limit is 1,048,575 data rows; got 1,048,576.", SQL]],
+            [
+                FAILED,
+                ["Failed", "Excel worksheet limit is 1,048,575 data rows; got 1,048,576.", SQL],
+            ],
         )
         self.assert_counts(failed=1)
 
@@ -54,7 +62,7 @@ class ExcelRowLimitExportTests(x2._X2Case):
         self.lower_limit(50)
         wb = self.export([job("AtLimit", 50)])
 
-        self.assertEqual(column_a(wb["AtLimit"]), ["value", *range(50)])
+        self.assertEqual(column_a(wb["AtLimit"]), ["value", *texts(50)])
         self.assert_output_has(FULL)
         self.assert_counts(ok=1)
 
@@ -68,21 +76,21 @@ class ExcelRowLimitExportTests(x2._X2Case):
     def test_sql_annotation_is_written_when_it_fits(self):
         wb = self.export([job("Small", 2)])
 
-        self.assertEqual(column_a(wb["Small"]), ["value", 0, 1, None, SQL])
+        self.assertEqual(column_a(wb["Small"]), ["value", "0", "1", None, SQL])
 
     def test_sql_annotation_ending_on_the_last_row_is_written(self):
         # header + 7 data + blank + 2 SQL lines = 11 rows = limit (10) + header
         self.lower_limit(10)
         wb = self.export([job("Fits", 7, "SELECT 1\nFROM t")])
 
-        self.assertEqual(column_a(wb["Fits"]), ["value", *range(7), None, "SELECT 1", "FROM t"])
+        self.assertEqual(column_a(wb["Fits"]), ["value", *texts(7), None, "SELECT 1", "FROM t"])
         self.assert_output_lacks(FULL)
 
     def test_sql_annotation_one_row_too_long_is_left_out_whole(self):
         self.lower_limit(10)
         wb = self.export([job("NoRoom", 8, "SELECT 1\nFROM t")])
 
-        self.assertEqual(column_a(wb["NoRoom"]), ["value", *range(8)])
+        self.assertEqual(column_a(wb["NoRoom"]), ["value", *texts(8)])
         self.assert_output_has(FULL)
         self.assert_counts(ok=1)
 
@@ -91,7 +99,7 @@ class ExcelRowLimitExportTests(x2._X2Case):
 
         self.assertEqual(wb.sheetnames, ["TooMany", "Following"])
         self.assertEqual(wb["TooMany"]["A2"].value, "Failed")
-        self.assertEqual(column_a(wb["Following"]), ["value", *range(23), None, SQL])
+        self.assertEqual(column_a(wb["Following"]), ["value", *texts(23), None, SQL])
         self.assert_counts(ok=1, failed=1)
 
 

@@ -80,7 +80,6 @@ class ClassDefaultTests(unittest.TestCase):
         self.assertIsNone(gui._active_profile)
         self.assertIsNone(gui.current_widget)
         self.assertIsNone(gui._rg_info)
-        self.assertIsNone(gui.sync_status_label)
 
 
 class InitRuntimeStateTests(unittest.TestCase):

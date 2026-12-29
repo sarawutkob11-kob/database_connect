@@ -6,10 +6,14 @@ import random
 import re
 import sys
 import unittest
+from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as m  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
+from test_x4_x5_value_dialogs_characterization import LOAD_CONFIRM  # noqa: E402
 from database_connect_gui import DatabaseConnectorGUI as G  # noqa: E402
 
 SRC_PATH = os.path.join(
@@ -232,84 +236,70 @@ class _V:
 
 
 class SelectColumnRealCodeTests(unittest.TestCase):
-    """Runs the real nested select_column of load_excel_template_dialog (stubbed widgets)."""
+    """Click a column in the real Load Excel dialog: which IN list gets the values."""
 
     SQL = "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN (1,2,3)"
+    COLUMNS = {"first": ["0"], "acc": ["7"], "other": ["8"]}
+
+    def _open(self):
+        stub = G.__new__(G)
+        stub.sql_context = _Editor(self.SQL)
+        stub.sql_template = None
+        stub._excel_parameter_values = {}
+        stub._excel_parameterized_sql = None
+        stub.debug_mode = _V(False)
+        dialog = ValueDialogs.of(self).open_load_excel(stub, self.COLUMNS)
+        return stub, dialog
 
     def _select(self, start_choice, clicked):
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(G.load_excel_template_dialog)))
-        fn = next(
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "select_column"
-        )
-        choices = {}
-        for item in G._detect_sql_in_lists_ex(self.SQL):
-            kind = "NOT IN" if item["negated"] else "IN"
-            choices.setdefault(f"{item['column']} {kind} (...)", (item["column"], item["negated"]))
-        param, col = _V(start_choice), _V("")
-        calls = []
-        search = _V("")
-        factory = ast.parse(
-            "def _f(column_var, load_column_values, values_search, "
-            "parameter_var, in_list_choices, render_values, re):\n"
-            "    return select_column\n"
-        )
-        factory.body[0].body.insert(0, fn)
-        ast.fix_missing_locations(factory)
-        ns = {}
-        exec(compile(factory, "<sc>", "exec"), vars(m).copy(), ns)
-        sc = ns["_f"](
-            col,
-            lambda c: calls.append(c),
-            search,
-            param,
-            choices,
-            lambda: calls.append("render"),
-            re,
-        )
-        sc(clicked)
-        return param.get(), choices, calls
+        _stub, dialog = self._open()
+        dialog.set_parameter(start_choice)
+        dialog.pick(clicked)
+        return dialog.parameter(), dialog
 
     def test_in_stays_in(self):
-        got, _, calls = self._select("acc IN (...)", "acc")
+        got, dialog = self._select("acc IN (...)", "acc")
         self.assertEqual(got, "acc IN (...)")
-        self.assertIn("render", calls)
+        self.assertEqual(dialog.values(), ["7"])
 
     def test_not_in_stays_not_in(self):
-        got, _, _ = self._select("acc NOT IN (...)", "acc")
+        got, _ = self._select("acc NOT IN (...)", "acc")
         self.assertEqual(got, "acc NOT IN (...)")
 
     def test_nonmatching_current_prefers_in(self):
         self.SQL = "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN (1,2,3) AND z IN (1)"
-        got, _, _ = self._select("z IN (...)", "acc")
+        got, _ = self._select("z IN (...)", "acc")
         self.assertEqual(got, "acc IN (...)")
 
     def test_no_match_keeps_current_no_tuple_error(self):
-        got, _, _ = self._select("acc IN (...)", "other")
+        got, _ = self._select("acc IN (...)", "other")
         self.assertEqual(got, "acc IN (...)")
 
     def test_value_lands_in_chosen_list(self):
-        sql = "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN (1,2,3)"
-        _, choices, _ = self._select("acc NOT IN (...)", "acc")
-        col, neg = choices["acc NOT IN (...)"]
+        stub, dialog = self._open()
+        dialog.set_parameter("acc NOT IN (...)")
+        dialog.pick("acc")
+        dialog.tick("7")
+        with mock.patch.object(m, "messagebox") as mb:
+            dialog.press(LOAD_CONFIRM)
+        mb.showwarning.assert_not_called()
         self.assertEqual(
-            G._replace_column_in_list(sql, col, "'A'", neg),
-            "SELECT * FROM t WHERE acc NOT IN ('A') AND acc IN (1,2,3)",
-        )
-        col, neg = choices["acc IN (...)"]
-        self.assertEqual(
-            G._replace_column_in_list(sql, col, "'A'", neg),
-            "SELECT * FROM t WHERE acc NOT IN (999) AND acc IN ('A')",
+            stub.sql_context.content, "SELECT * FROM t WHERE acc NOT IN ('7') AND acc IN (1,2,3)"
         )
 
-    def test_quoted_and_dotted_columns(self):
-        for col in ("t.acc", '"Acc"'):
-            ch = {f"{col} IN (...)": (col, False)}
-            self.assertEqual(m.pick_in_list_choice(ch, "x", "acc"), f"{col} IN (...)")
+
+class _Editor:
+    def __init__(self, content):
+        self.content = content
+
+    def get(self, *_args):
+        return self.content
+
+    def delete(self, *_args):
+        self.content = ""
+
+    def insert(self, _index, value):
+        self.content += value
 
 
 if __name__ == "__main__":

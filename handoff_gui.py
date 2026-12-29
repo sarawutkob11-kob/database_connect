@@ -6,17 +6,80 @@ app runs as __main__, so an import would load a second copy of the module.
 
 import logging
 import tkinter as tk
-from typing import Optional
+from typing import Any, Callable, Optional, Protocol
 
 import handoff_windows
 from handoff_protocol import HandoffError, HandoffRequest, HandoffStatus, resolve_handoff_target
 
 
+class HandoffHost(Protocol):
+    """What HandoffGlueMixin takes from the class it is mixed into.
+
+    Contract only: the mixin does not inherit it, so nothing here can shadow a
+    host member or act as a default. All use is on the Tk main thread. The
+    _handoff_* state is not listed; the mixin owns it.
+    """
+
+    # Windows and widgets
+    root: Any  # may be swapped to a dialog for a while
+    profile_combo: Any
+    db_type: Any
+    db_user: Any
+    db_password: Any
+    db_host: Any
+    db_port: Any
+    db_name: Any
+    sql_context: Any
+    results_text: Any
+
+    # Profile and connection
+    saved_profiles: dict
+    _active_profile: Optional[str]
+    _profile_load_ok: bool  # True only after a complete load_profile_data
+    _reset_after_id: Optional[str]  # deferred connection reset still queued
+    engine: Any
+
+    # Excel session, saved and put back around a failed Profile switch
+    loaded_excel_data: Any
+    sql_template: Optional[str]
+    _excel_parameterized_sql: Optional[str]
+    _excel_parameter_values: dict
+    _excel_selected_values: list
+
+    # Set while the Script Groups window is open: (group, script_index) -> bool
+    _script_groups_select: Optional[Callable[..., Any]]
+
+    def _poll_root(self) -> Any:
+        """The real main window."""
+
+    def _is_busy(self) -> bool:
+        """A run is in progress."""
+
+    def _native_dialog_open(self) -> bool:
+        """A messagebox or file dialog is up (they take no grab)."""
+
+    def on_profile_selected(self, event: Any = None) -> None:
+        """Load the Profile shown in profile_combo, as a user pick does."""
+
+    def _cancel_deferred_connection_reset(self) -> None:
+        """Drop the queued reset so the open connection stays."""
+
+    def _ensure_script_groups_loaded(self) -> list:
+        """Script Groups, loaded on first use."""
+
+    def _handoff_usable_groups(self, groups: list, profile: str) -> list:
+        """The groups the Script Groups window would show for this Profile."""
+
+    def show_script_groups_dialog(self) -> None:
+        """Open or raise the Script Groups window."""
+
+
 class HandoffGlueMixin:
     """Handoff poll/apply/log, all on the Tk main thread.
 
-    The host class must provide _native_dialog_open() and
-    _handoff_usable_groups(); there is deliberately no default here.
+    The host class must provide everything listed in HandoffHost, including
+    _native_dialog_open() and _handoff_usable_groups(); there is deliberately
+    no default here.
     """
 
     # ==================================================================
@@ -27,6 +90,16 @@ class HandoffGlueMixin:
     # Nothing here runs SQL or connects. Logs: request_id + status.
     # ==================================================================
     HANDOFF_POLL_MS = 100
+
+    # State kept on the host. These class defaults are what every method sees
+    # before start_handoff_listener ran (other platform, start failed, tests).
+    _handoff_server: Optional[Any] = None
+    _handoff_dispatcher: Optional[Any] = None
+    _handoff_commit: Optional[Callable[[], Any]] = None
+    _handoff_note: Optional[str] = None
+    _handoff_switching: bool = False
+    _handoff_connection_closed: bool = False
+    _handoff_close_pending: bool = False
 
     _HANDOFF_MESSAGES = {
         HandoffStatus.OK: "เลือก Script ไว้ให้แล้ว — ตรวจ SQL แล้วกด ▶ Run Script เอง",
@@ -82,13 +155,13 @@ class HandoffGlueMixin:
 
     def stop_handoff_listener(self) -> None:
         """Stop and join the listener thread; safe to call more than once."""
-        server = getattr(self, "_handoff_server", None)
+        server = self._handoff_server
         self._handoff_server = None
         if server is not None:
             server.stop()
 
     def _poll_handoff(self) -> None:
-        server = getattr(self, "_handoff_server", None)
+        server = self._handoff_server
         if server is None:
             return
         try:
@@ -106,6 +179,8 @@ class HandoffGlueMixin:
 
     def _drain_handoff(self) -> None:
         dispatcher = self._handoff_dispatcher
+        if dispatcher is None:  # listener never started: nothing to take
+            return
         for request_id, status in dispatcher.drain_notices():
             self._report_handoff(request_id, status)
         while True:
@@ -123,14 +198,14 @@ class HandoffGlueMixin:
                 self._handoff_commit = None
                 pending.finish(status)
             # note: OK text, or the switch-failed text sent with BUSY
-            note = getattr(self, "_handoff_note", None)
+            note = self._handoff_note
             self._handoff_note = None
             self._report_handoff(pending.request.request_id, status, note)
 
     def _handoff_may_apply(self) -> bool:
         """Last check before the first UI change: the worker is still waiting
         with enough time left, so the ACK will report what really happens."""
-        commit = getattr(self, "_handoff_commit", None)
+        commit = self._handoff_commit
         return True if commit is None else bool(commit())
 
     def _handoff_ui_blocked(self) -> bool:
@@ -169,9 +244,9 @@ class HandoffGlueMixin:
         if target.switch_profile and not self._handoff_switch_profile(target.profile_name):
             # no protocol change: 'busy' = nothing selected (the old connection
             # may have been closed, see note), try again (D23)
-            if getattr(self, "_handoff_connection_closed", False) is True:
+            if self._handoff_connection_closed is True:
                 failed = self._HANDOFF_SWITCH_FAILED_CLOSED
-            elif getattr(self, "_handoff_close_pending", False) is True:
+            elif self._handoff_close_pending is True:
                 failed = self._HANDOFF_SWITCH_FAILED_CLOSE_PENDING
             else:
                 failed = self._HANDOFF_SWITCH_FAILED

@@ -174,7 +174,7 @@ class DuplicateColumnBasicTests(_ExportCase):
 
                 self.assert_success_sheet(ws)
                 self.assertEqual(self.header(ws, 3), ["ID", "NAME", "ID"])
-                self.assertEqual(self.row(ws, 2, 3), [1, "ab", 2])
+                self.assertEqual(self.row(ws, 2, 3), ["1", "ab", "2"])
                 self.assertIsNone(ws.cell(row=1, column=4).value)
                 self.assertIn("Columns: 3\n", self.output)
 
@@ -187,9 +187,9 @@ class DuplicateColumnBasicTests(_ExportCase):
 
         self.assert_success_sheet(ws)
         self.assertEqual(self.header(ws, 3), ["X", "X", "X"])
-        self.assertEqual(self.row(ws, 2, 3), [1, "p", 3.5])
-        self.assertEqual(self.row(ws, 3, 3), [app.DB_NULL_TEXT, "q", 4])
-        self.assertEqual(self.row(ws, 4, 3), [7, "r s", app.DB_NULL_TEXT])
+        self.assertEqual(self.row(ws, 2, 3), ["1", "p", "3.5"])
+        self.assertEqual(self.row(ws, 3, 3), [None, "q", "4"])
+        self.assertEqual(self.row(ws, 4, 3), ["7", "r s", None])
 
     def test_preloaded_frame_is_not_modified(self):
         frame = _frame(["ID", "NAME", "ID"], [(1, "a\x01b", 2)])
@@ -202,7 +202,7 @@ class DuplicateColumnBasicTests(_ExportCase):
 
 # ------------------------------------------------------------------ R15-AC-6
 class DuplicateColumnTypeTests(_ExportCase):
-    def test_duplicate_tz_columns_are_made_naive_local_time(self):
+    def test_b10_duplicate_tz_columns_are_text_with_timezone(self):
         for label, export in self.export_both():
             with self.subTest(path=label):
                 frame = pd.concat(
@@ -218,15 +218,13 @@ class DuplicateColumnTypeTests(_ExportCase):
                 self.assert_success_sheet(ws)
                 self.assertEqual(self.header(ws, 2), ["TS", "TS"])
                 expected = [
-                    [dt.datetime(2026, 1, 2, 3, 4, 5), dt.datetime(2025, 6, 15, 12, 0, 0)],
-                    [dt.datetime(2026, 12, 31, 23, 59, 58), dt.datetime(2024, 2, 29, 0, 0, 1)],
+                    ["2026-01-02 03:04:05.000+07:00", "2025-06-15 12:00:00.000+07:00"],
+                    ["2026-12-31 23:59:58.000+07:00", "2024-02-29 00:00:01.000+07:00"],
                 ]
                 for r, values in enumerate(expected, start=2):
                     for c, value in enumerate(values, start=1):
                         cell = ws.cell(row=r, column=c)
-                        self.assertIsInstance(cell.value, dt.datetime, cell.coordinate)
-                        self.assertIsNone(cell.value.tzinfo, cell.coordinate)
-                        self.assertEqual(cell.value, value, cell.coordinate)
+                        self.assertEqual((cell.value, cell.data_type), (value, "s"), cell.coordinate)
 
     def test_duplicate_columns_of_different_types(self):
         for label, export in self.export_both():
@@ -248,9 +246,9 @@ class DuplicateColumnTypeTests(_ExportCase):
                 self.assertEqual(
                     [ws.cell(row=r, column=1).value for r in (2, 3, 4)], ["ab", "cd", "plain"]
                 )
-                self.assertEqual([ws.cell(row=r, column=2).value for r in (2, 3, 4)], [10, 20, 30])
+                self.assertEqual([ws.cell(row=r, column=2).value for r in (2, 3, 4)], ["10", "20", "30"])
                 for r in (2, 3, 4):
-                    self.assertIsInstance(ws.cell(row=r, column=2).value, int)
+                    self.assertEqual(ws.cell(row=r, column=2).number_format, "@")
 
     def test_duplicate_mixed_tz_text_number(self):
         frame = pd.concat(
@@ -266,7 +264,7 @@ class DuplicateColumnTypeTests(_ExportCase):
 
         self.assert_success_sheet(ws)
         self.assertEqual(self.header(ws, 3), ["C", "C", "C"])
-        self.assertEqual(self.row(ws, 2, 3), [dt.datetime(2026, 3, 4, 5, 6, 7), "xy", 42])
+        self.assertEqual(self.row(ws, 2, 3), ["2026-03-04 05:06:07.000+07:00", "xy", "42"])
 
 
 # --------------------------------------------------------------- regressions
@@ -287,11 +285,11 @@ class UniqueColumnRegressionTests(_ExportCase):
                 self.assert_success_sheet(ws)
                 self.assertEqual(self.header(ws, 4), ["ID", "NAME", "TS", "AMT"])
                 self.assertEqual(
-                    self.row(ws, 2, 4), [1, "ab", dt.datetime(2026, 1, 2, 3, 4, 5), 1.5]
+                    self.row(ws, 2, 4), ["1", "ab", "2026-01-02 03:04:05.000+07:00", "1.5"]
                 )
                 self.assertEqual(
                     self.row(ws, 3, 4),
-                    [2, "  keep spaces  ", dt.datetime(2026, 1, 3), app.DB_NULL_TEXT],
+                    ["2", "  keep spaces  ", "2026-01-03 00:00:00.000+07:00", None],
                 )
 
     def test_column_names_are_cleaned_by_illegal_characters_re(self):
@@ -302,7 +300,7 @@ class UniqueColumnRegressionTests(_ExportCase):
 
                 self.assert_success_sheet(ws)
                 self.assertEqual(self.header(ws, 3), ["AB", "N", "AB"])
-                self.assertEqual(self.row(ws, 2, 3), [1, "v", 2])
+                self.assertEqual(self.row(ws, 2, 3), ["1", "v", "2"])
 
     def test_non_string_column_names_still_written(self):
         frame = _frame([1, 1, "x"], [("a", "b", "c")])
@@ -322,7 +320,7 @@ class UniqueColumnRegressionTests(_ExportCase):
                 ws = export(frame)
 
                 self.assertEqual(self.header(ws, 3), ["ID", "TXT", "TXT"])
-                self.assertEqual(ws["A2"].value, 1)
+                self.assertEqual(ws["A2"].value, "1")
                 self.assertEqual(ws["B2"].value, "short")
                 self.assertIn(ws["C2"].value, (None, ""))
                 self.assertTrue(ws["B3"].value == "b" * LIMIT, "B3 changed")

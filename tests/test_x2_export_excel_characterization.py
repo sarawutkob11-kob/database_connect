@@ -4,6 +4,9 @@ Written before X2 changes how the workbook is written. Expected values are typed
 out by hand, never computed by the app, so any change of a value, a cell type or
 a format fails here.
 
+B10 (user decision 2026-12-29): every exported cell is Text (string + "@") and
+holds the database value; NULL is an empty cell.
+
 The real export runs on a fake driver (DB-API cursor), so a switch from
 fetchall() to fetchmany() needs no change in this file. The result is read back
 with openpyxl. Temporary folders only; no database, no real Tk.
@@ -37,17 +40,13 @@ app = r10.app
 pd = app.pd
 D = decimal.Decimal
 
-NULL = "[NULL]"
 TEXT = "@"
-INT = "0"
 GENERAL = "General"
-DATE = "yyyy-mm-dd"
-STAMP = "yyyy-mm-dd hh:mm:ss.000"
 HEADER_COLOR = "00BC9BFF"
 BLACK = "00000000"
 BANGKOK = dt.timezone(dt.timedelta(hours=7))
 MOMENT = dt.datetime(2026, 1, 2, 3, 4, 5, 678901)
-MOMENT_READ = dt.datetime(2026, 1, 2, 3, 4, 5, 679000)  # openpyxl reads milliseconds
+MOMENT_TEXT = "2026-01-02 03:04:05.678901"
 TZ_ERROR = "Excel does not support datetimes with timezones"
 
 
@@ -249,7 +248,7 @@ class _X2Case(r10._R10Case):
         ]
         self.assertEqual(grid(ws)[last:], below)
         for r in range(last + 2, ws.max_row + 1):
-            self.assertEqual((kind(ws.cell(r, 1)), ws.cell(r, 1).number_format), ("s", GENERAL))
+            self.assertEqual((kind(ws.cell(r, 1)), ws.cell(r, 1).number_format), ("s", TEXT))
         self.assert_data_view(ws)
 
     def assert_data_view(self, ws):
@@ -271,8 +270,8 @@ class _X2Case(r10._R10Case):
         for row in ws.iter_rows():
             for cell in row:
                 self.assertEqual(look(cell), PLAIN, cell.coordinate)
-                self.assertEqual(cell.number_format, GENERAL, cell.coordinate)
                 if cell.value is not None:
+                    self.assertEqual(cell.number_format, TEXT, cell.coordinate)
                     self.assertEqual(kind(cell), "s", cell.coordinate)
         self.assertEqual(widths(ws), {})
         self.assertIsNone(ws.freeze_panes)
@@ -289,164 +288,158 @@ def t(value):
     return value, "s", TEXT
 
 
-def whole(value):
-    return value, "n", INT
-
-
-def number(value):
-    return value, "n", GENERAL
-
-
-def day(*args):
-    return dt.datetime(*args), "d", DATE
-
-
-def stamp(value):
-    return value, "d", STAMP
-
-
 BLANK = (None, "s", TEXT)  # a text cell holding "", not a missing cell
+
+
+def texts(*values):
+    """One Text cell per value; None = the empty cell of a NULL."""
+    return [BLANK if v is None else t(v) for v in values]
+
 
 # group -> {column: (database values, expected cells, column width)}
 VALUES = {
     "null": {
-        "all_null": ([None, None, None], [t(NULL)] * 3, 10),
-        "int_null": ([1, None, 3], [whole(1), t(NULL), whole(3)], 10),
-        "nan": ([float("nan"), pd.NaT, D("NaN")], [t(NULL)] * 3, 8),
+        "all_null": ([None, None, None], [BLANK] * 3, 10),
+        "int_null": ([1, None, 3], texts("1", None, "3"), 10),
+        "nan": ([float("nan"), pd.NaT, D("NaN")], texts("NaN", None, "NaN"), 5),
         "infinite": (
             [float("inf"), float("-inf"), D("Infinity")],
-            [t("inf"), t("-inf"), t(NULL)],
-            10,
+            texts("Infinity", "-Infinity", "Infinity"),
+            11,
         ),
     },
     "numbers": {
-        "ints": ([1, -2, 0], [whole(1), whole(-2), whole(0)], 6),
+        "ints": ([1, -2, 0], texts("1", "-2", "0"), 6),
         "digits": (
             [123456789012345, 1234567890123456, -1234567890123456789012],
-            [whole(123456789012345), t("1234567890123456"), t("-1234567890123456789012")],
+            texts("123456789012345", "1234567890123456", "-1234567890123456789012"),
             25,
         ),
-        "float_null": ([1.5, 2.0, None], [number(1.5), whole(2), t(NULL)], 12),
-        "whole_floats": ([1.0, 2.0, -0.0], [whole(1), whole(2), whole(0)], 14),
-        "dec_null": ([D("10.250"), D("7.00"), None], [number(10.25), whole(7), t(NULL)], 10),
-        "whole_decs": ([D("5"), D("6.0"), D("1E+3")], [whole(5), whole(6), whole(1000)], 12),
+        "thirty_digits": (
+            [123456789012345678901234567890, D("0.000000000000000000000000000001"), 0],
+            texts("123456789012345678901234567890", "0.000000000000000000000000000001", "0"),
+            34,
+        ),
+        "float_null": ([1.5, 2.0, None], texts("1.5", "2", None), 12),
+        "whole_floats": ([1.0, 2.0, -0.0], texts("1", "2", "0"), 14),
+        "dec_null": ([D("10.250"), D("7.00"), None], texts("10.250", "7.00", None), 10),
+        "whole_decs": ([D("5"), D("6.0"), D("1E+3")], texts("5", "6.0", "1000"), 12),
         "dec_long": (
-            [D("1234567890.1234567"), D("0.123456789012345"), D("1234567890123456")],
-            [t("1234567890.1234567"), number(0.123456789012345), t("1234567890123456")],
+            [D("1234567890.1234567"), D("0.123456789012345"), D("1.50")],
+            texts("1234567890.1234567", "0.123456789012345", "1.50"),
             20,
         ),
     },
     "bool": {
-        "flags": ([True, False, True], [t("true"), t("false"), t("true")], 7),
-        "flags_null": ([True, None, False], [t("true"), t(NULL), t("false")], 12),
-        "flag_int": ([True, 1, 0], [t("true"), whole(1), whole(0)], 10),
+        "flags": ([True, False, True], texts("true", "false", "true"), 7),
+        "flags_null": ([True, None, False], texts("true", None, "false"), 12),
+        "flag_int": ([True, 1, 0], texts("true", "1", "0"), 10),
     },
     "dates": {
         "days": (
             [dt.date(2026, 1, 2), dt.date(1900, 1, 1), dt.date(9999, 12, 31)],
-            [day(2026, 1, 2), day(1900, 1, 1), day(9999, 12, 31)],
+            texts("2026-01-02", "1900-01-01", "9999-12-31"),
             12,
         ),
         "old_days": (
             [dt.date(1899, 12, 31), None, dt.date(2026, 1, 2)],
-            [t("1899-12-31"), t(NULL), day(2026, 1, 2)],
+            texts("1899-12-31", None, "2026-01-02"),
             12,
         ),
         "stamps": (
             [MOMENT, MOMENT.replace(microsecond=0), dt.datetime(2026, 1, 2)],
-            [
-                stamp(MOMENT_READ),
-                stamp(dt.datetime(2026, 1, 2, 3, 4, 5)),
-                stamp(dt.datetime(2026, 1, 2)),
-            ],
+            texts(MOMENT_TEXT, "2026-01-02 03:04:05.000", "2026-01-02 00:00:00.000"),
             28,
         ),
         "midnights": (
             [dt.datetime(2026, 1, 2)] * 3,
-            [stamp(dt.datetime(2026, 1, 2))] * 3,
-            12,
+            [t("2026-01-02 00:00:00.000")] * 3,
+            25,
         ),
         "old_stamps": (
             [MOMENT, dt.datetime(1800, 1, 1, 1, 2, 3), None],
-            [stamp(MOMENT_READ), t("1800-01-01 01:02:03.000"), t(NULL)],
+            texts(MOMENT_TEXT, "1800-01-01 01:02:03.000", None),
             28,
         ),
         "day_and_stamp": (
             [dt.date(2026, 1, 1), MOMENT, None],
-            [day(2026, 1, 1), stamp(MOMENT_READ), t(NULL)],
+            texts("2026-01-01", MOMENT_TEXT, None),
             28,
         ),
         "zoned": (
             [MOMENT.replace(tzinfo=BANGKOK)] * 3,
-            [stamp(MOMENT_READ)] * 3,
-            28,
+            [t(MOMENT_TEXT + "+07:00")] * 3,
+            34,
         ),
         "two_zones": (
             [MOMENT.replace(tzinfo=BANGKOK), None, MOMENT.replace(tzinfo=dt.timezone.utc)],
-            [stamp(MOMENT_READ), t(NULL), stamp(MOMENT_READ)],
-            28,
+            texts(MOMENT_TEXT + "+07:00", None, MOMENT_TEXT + "+00:00"),
+            34,
         ),
     },
-    # pandas writes a time as text; a write-only sheet given the time object would
-    # write a number instead
     "times": {
         "times": (
             [dt.time(1, 2, 3), dt.time(1, 2, 3, 500000), None],
-            [t("01:02:03"), t("01:02:03.500000"), t(NULL)],
+            texts("01:02:03", "01:02:03.500", None),
+            14,
+        ),
+        "micro_times": (
+            [dt.time(1, 2, 3, 1), dt.time(23, 59, 59, 999999), dt.time(0, 0)],
+            texts("01:02:03.000001", "23:59:59.999999", "00:00:00"),
             17,
         ),
         "midnight_time": ([dt.time(0, 0)] * 3, [t("00:00:00")] * 3, 15),
         "spans": (
             [dt.timedelta(days=1, hours=2), dt.timedelta(seconds=1.5), dt.timedelta(days=-1)],
-            [t("1 day, 2:00:00"), t("0:00:01.500000"), t("-1 day, 0:00:00")],
+            texts("1 day, 2:00:00", "0:00:01.500000", "-1 day, 0:00:00"),
             17,
         ),
     },
     "binary": {
-        "raw": ([b"\x00\xff", b"", None], [t("00FF"), BLANK, t(NULL)], 8),
+        "raw": ([b"\x00\xff", b"", None], [t("00FF"), BLANK, BLANK], 6),
         "raw_views": (
             [bytearray(b"ab"), memoryview(b"cd"), b"=1"],
-            [t("6162"), t("6364"), t("3D31")],
+            texts("6162", "6364", "3D31"),
             11,
         ),
     },
     "text": {
-        "formula_like": (
-            ["=1+1", "=", "=SUM(A1)"],
-            [t("=1+1"), t("="), t("=SUM(A1)")],
-            14,
-        ),
-        "signs": (["-5", "+5", "@x"], [t("-5"), t("+5"), t("@x")], 7),
-        "digits_text": (["007", "1e5", "2026-01-02"], [t("007"), t("1e5"), t("2026-01-02")], 13),
+        "formula_like": (["=1+1", "=", "=SUM(A1)"], texts("=1+1", "=", "=SUM(A1)"), 14),
+        "signs": (["-5", "+5", "@x"], texts("-5", "+5", "@x"), 7),
+        "digits_text": (["007", "1e5", "2026-01-02"], texts("007", "1e5", "2026-01-02"), 13),
+        "words": (["[NULL]", "NULL", "#N/A"], texts("[NULL]", "NULL", "#N/A"), 8),
         "spaces": (["  pad  ", "", " "], [t("  pad  "), BLANK, t(" ")], 9),
-        "lines": (["a\nb\tc", "a\r\nb", "\n"], [t("a\nb\tc"), t("a\r\nb"), t("\n")], 7),
+        "lines": (["a\nb\tc", "a\r\nb", "\n"], texts("a\nb\tc", "a\r\nb", "\n"), 7),
         "controls": (
             ["a\x00b\x07c\x0bd", "\x1f", "\x7f\x85"],
             [t("abcd"), BLANK, t("\x7f\x85")],
             10,
         ),
-        "unicode": (["ไทย", "😀", "é"], [t("ไทย"), t("😀"), t("é")], 9),
-        "markup": (["_x0041_", "<&>", "'q"], [t("_x0041_"), t("<&>"), t("'q")], 9),
+        "unicode": (["ไทย", "😀", "é"], texts("ไทย", "😀", "é"), 9),
+        # openpyxl does not undo Excel's "_x005F_" escape: Excel shows "_x0041_"
+        "markup": (["_x0041_", "<&>", "'q"], texts("_x005F_x0041_", "<&>", "'q"), 9),
         "too_long": (
             ["x" * 32768, "x" * 32767, "😀" * 16384],
             [BLANK, t("x" * 32767), BLANK],
             80,
         ),
         "only_too_long": (["x" * 32768] * 3, [BLANK] * 3, 15),
-        "too_long_mix": ([1.5, "x" * 32768, 2.0], [number(1.5), BLANK, whole(2)], 14),
+        "too_long_mix": ([1.5, "x" * 32768, 2.0], [t("1.5"), BLANK, t("2")], 14),
     },
     "other": {
         "ids": ([uuid.UUID(int=5)] * 3, [t("00000000-0000-0000-0000-000000000005")] * 3, 38),
-        "json": ([[1, 2], {"a": 1}, (1,)], [t("[1, 2]"), t("{'a': 1}"), t("(1,)")], 10),
-        "mixed": ([1, "a", dt.date(2026, 1, 1)], [whole(1), t("a"), day(2026, 1, 1)], 12),
+        "json": ([[1, 2], {"a": 1}, (1,)], texts("[1, 2]", "{'a': 1}", "(1,)"), 10),
+        "mixed": ([1, "a", dt.date(2026, 1, 1)], texts("1", "a", "2026-01-01"), 12),
     },
-    # One fractional value turns the whole column into floats (no NULL / text in it),
-    # so whole numbers in it get "General", not "0": the format depends on later rows.
     "float columns": {
-        "floats": ([2.0, 3.25, 4.0], [number(2), number(3.25), number(4)], 8),
-        "decimals": ([D("7.00"), D("10.25"), D("0")], [number(7), number(10.25), number(0)], 10),
-        "int_float": ([1, 2, 2.5], [number(1), number(2), number(2.5)], 11),
-        "huge": ([1e14, 1e15, 1.23e20], [number(10**14), number(10**15), number(1.23e20)], 20),
+        "floats": ([2.0, 3.25, 4.0], texts("2", "3.25", "4"), 8),
+        "decimals": ([D("7.00"), D("10.25"), D("0")], texts("7.00", "10.25", "0"), 10),
+        "int_float": ([1, 2, 2.5], texts("1", "2", "2.5"), 11),
+        "huge": (
+            [1e14, 1e15, 1.23e20],
+            texts("100000000000000", "1000000000000000", "123000000000000000000"),
+            23,
+        ),
     },
 }
 
@@ -492,14 +485,14 @@ class CellValueTests(_X2Case):
     def test_other_objects(self):
         self.check("other")
 
-    def test_datetime_is_stored_as_a_number_with_microseconds(self):
-        self.export_table(["d", "ts"], [(dt.date(2026, 1, 2), MOMENT)])
+    def test_b10_date_and_datetime_are_stored_as_text_with_microseconds(self):
+        ws = self.export_table(["d", "ts"], [(dt.date(2026, 1, 2), MOMENT)])
+        self.assert_content(ws["A2"], t("2026-01-02"))
+        self.assert_content(ws["B2"], t(MOMENT_TEXT))
         with zipfile.ZipFile(self.export_path) as archive:
             xml = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
-        cells = dict(re.findall(r'<c r="([AB]2)"[^>]*?><v>([^<]*)</v>', xml))
-        self.assertEqual(cells["A2"], "46024")
-        seconds = 3 * 3600 + 4 * 60 + 5.678901
-        self.assertAlmostEqual(float(cells["B2"]), 46024 + seconds / 86400, places=9)
+        types = dict(re.findall(r'<c r="([AB]2)"[^>]*?t="([^"]*)"', xml))
+        self.assertEqual(types, {"A2": "inlineStr", "B2": "inlineStr"})
 
     def test_reused_run_result_gives_the_same_sheet(self):
         """Export of the last run's result (no query) equals export by query."""
@@ -535,7 +528,7 @@ class DataSheetTests(_X2Case):
         self.assert_data_sheet(
             ws,
             ["ID", "ชื่อ", "=1+1"],
-            [[whole(1), t("ก"), t(NULL)], [whole(2), t("=x"), stamp(MOMENT_READ)]],
+            [[t("1"), t("ก"), BLANK], [t("2"), t("=x"), t(MOMENT_TEXT)]],
             ["SELECT *", "=note", "", "  FROM t -- xy"],
         )
         self.assertEqual(widths(ws), {"A": 4, "B": 6, "C": 28})
@@ -543,13 +536,13 @@ class DataSheetTests(_X2Case):
 
     def test_one_cell_sheet(self):
         ws = self.export_table(["n"], [(None,)])
-        self.assert_data_sheet(ws, ["n"], [[t(NULL)]], [self.SQL])
+        self.assert_data_sheet(ws, ["n"], [[BLANK]], [self.SQL])
 
     def test_duplicate_blank_and_odd_column_names(self):
         ws = self.export_table(["a", "a", "  ", "x\ny", "b\x07c", ""], [(1, "z", 3, 4, 5, 6)])
         self.assertEqual([c.value for c in ws[1]], ["a", "a", "  ", "x\ny", "bc", None])
         self.assertEqual([kind(c) for c in ws[1]], ["s"] * 6)
-        self.assertEqual([c.value for c in ws[2]], [1, "z", 3, 4, 5, 6])
+        self.assertEqual([c.value for c in ws[2]], ["1", "z", "3", "4", "5", "6"])
         for cell in ws[1]:
             self.assertEqual(look(cell), HEADER)
         self.assertEqual(widths(ws), {"A": 3, "B": 3, "C": 4, "D": 5, "E": 4, "F": 3})
@@ -557,7 +550,7 @@ class DataSheetTests(_X2Case):
     def test_wide_sheet_past_column_z(self):
         names = [f"c{n}" for n in range(60)]
         ws = self.export_table(names, [tuple(range(60))])
-        self.assert_data_sheet(ws, names, [[whole(n) for n in range(60)]], [self.SQL])
+        self.assert_data_sheet(ws, names, [[t(str(n)) for n in range(60)]], [self.SQL])
         self.assertEqual(widths(ws)["BH"], 5)
         self.assertEqual(len(widths(ws)), 60)
 
@@ -572,35 +565,33 @@ class ManyRowsTests(_X2Case):
         body = list(ws.iter_rows(min_row=2, max_row=self.ROWS + 1))
         self.assertEqual(
             [tuple(c.value for c in row) for row in body],
-            [(n, f"r{n}") for n in range(self.ROWS)],
+            [(str(n), f"r{n}") for n in range(self.ROWS)],
         )
         formats = {(c.column, kind(c), c.number_format) for row in body for c in row}
-        self.assertEqual(formats, {(1, "n", INT), (2, "s", TEXT)})
+        self.assertEqual(formats, {(1, "s", TEXT), (2, "s", TEXT)})
         self.assertEqual(look(body[-1][0]), DATA)
         self.assertEqual(ws.cell(self.ROWS + 2, 1).value, None)
         self.assertEqual(ws.cell(self.ROWS + 3, 1).value, self.SQL)
         self.assertEqual(ws.max_row, self.ROWS + 3)
 
-    def test_a_late_value_decides_the_format_of_earlier_rows(self):
+    def test_b10_a_late_value_does_not_change_earlier_rows(self):
         last = self.ROWS - 1
         rows = [
-            (2.5 if n == last else 1, None if n == last else 1.0, D("0.5") if n == last else D(3))
+            (2.5 if n == last else 1, None if n == last else 1.0, D("0.50") if n == last else D(3))
             for n in range(self.ROWS)
         ]
         ws = self.export_table(["late_fraction", "late_null", "late_decimal"], rows)
-        self.assertEqual([content(c) for c in ws[2]], [number(1), whole(1), number(3)])
-        self.assertEqual(
-            [content(c) for c in ws[self.ROWS + 1]], [number(2.5), t(NULL), number(0.5)]
-        )
+        self.assertEqual([content(c) for c in ws[2]], texts("1", "1", "3"))
+        self.assertEqual([content(c) for c in ws[self.ROWS + 1]], texts("2.5", None, "0.50"))
         formats = [
             {ws.cell(r, c).number_format for r in range(2, self.ROWS + 1)} for c in (1, 2, 3)
         ]
-        self.assertEqual(formats, [{GENERAL}, {INT}, {GENERAL}])
+        self.assertEqual(formats, [{TEXT}] * 3)
 
-    def test_late_fraction_changes_the_width(self):
-        """Whole numbers in a float column are measured as "123456.0"."""
+    def test_late_fraction_does_not_widen_the_column(self):
+        """Whole numbers keep their own text, so "123456" is measured, not "123456.0"."""
         rows = [(123456,)] * (self.ROWS - 1) + [(0.5,)]
-        self.assertEqual(widths(self.export_table(["n"], rows)), {"A": 10})
+        self.assertEqual(widths(self.export_table(["n"], rows)), {"A": 8})
         self.assertEqual(widths(self.export_table(["n"], [(123456,)])), {"A": 8})
 
     def test_width_uses_the_first_1000_rows_only(self):
@@ -683,7 +674,7 @@ class PartWayErrorTests(_X2Case):
     def test_full_sheet_has_no_sql_below(self):
         with mock.patch.object(app, "EXCEL_MAX_DATA_ROWS", 5):
             ws = self.export_table(["a"], [(n,) for n in range(5)])
-        self.assertEqual(grid(ws), [["a"], [0], [1], [2], [3], [4]])
+        self.assertEqual(grid(ws), [["a"], ["0"], ["1"], ["2"], ["3"], ["4"]])
         self.assertEqual(look(ws["A6"]), DATA)
         self.assert_data_view(ws)
         self.assert_output_has("SQL annotation not added because the worksheet is full")
@@ -701,7 +692,7 @@ class PartWayErrorTests(_X2Case):
         )
         self.assertEqual(wb.sheetnames, ["Before", "Bad", "After"])
         for name, sql in (("Before", "SELECT 1 FROM good_t"), ("After", "SELECT 3 FROM good_t")):
-            self.assert_data_sheet(wb[name], ["a"], [[whole(1)]], [sql])
+            self.assert_data_sheet(wb[name], ["a"], [[t("1")]], [sql])
         ws = wb["Bad"]
         self.assertEqual(
             grid(ws)[:2],
@@ -709,7 +700,9 @@ class PartWayErrorTests(_X2Case):
         )
         for row in ws.iter_rows():
             for cell in row:
-                self.assertEqual((look(cell), cell.number_format), (PLAIN, GENERAL))
+                self.assertEqual(look(cell), PLAIN, cell.coordinate)
+                if cell.value is not None:
+                    self.assertEqual(cell.number_format, TEXT, cell.coordinate)
         self.assertIsNone(ws.freeze_panes)
         self.assertEqual(widths(ws), {})
         self.assert_counts(ok=2, failed=1)
@@ -717,9 +710,7 @@ class PartWayErrorTests(_X2Case):
     def test_x2_failed_sheet_keeps_only_the_error_row_after_a_later_column_fails(self):
         """User decision 2026-12-25: nothing written before the error stays."""
         ws = self.export_table(["a", "b"], [(1, "x"), (2, _Unprintable()), (3, "z")])
-        self.assert_plain_sheet(
-            ws, [self.FAILED, ["Failed", "value cannot be shown", self.SQL]]
-        )
+        self.assert_plain_sheet(ws, [self.FAILED, ["Failed", "value cannot be shown", self.SQL]])
         self.assert_counts(failed=1)
 
 
@@ -800,6 +791,7 @@ class SeveralJobsTests(_X2Case):
         workbook = load_workbook(self.export_path, read_only=True)
         self.addCleanup(workbook.close)
         self.assertEqual(len(workbook.sheetnames), 600)
+
     def test_every_sheet_kind_in_one_file(self):
         self.results = {
             "one_t": table(["a", "b"], [(1, "=x"), (None, "y")]),
@@ -820,7 +812,7 @@ class SeveralJobsTests(_X2Case):
         self.assert_data_sheet(
             wb["First"],
             ["a", "b"],
-            [[whole(1), t("=x")], [t(NULL), t("y")]],
+            [[t("1"), t("=x")], [BLANK, t("y")]],
             [queries["First"]],
         )
         self.assert_plain_sheet(wb["Empty"], [["a"], [None], [queries["Empty"]]])
@@ -829,7 +821,7 @@ class SeveralJobsTests(_X2Case):
             wb["Broken"],
             [["Status", "Error", "Query"], ["Failed", "table is broken", queries["Broken"]]],
         )
-        self.assert_data_sheet(wb["Last"], ["d"], [[day(2026, 1, 2)]], [queries["Last"]])
+        self.assert_data_sheet(wb["Last"], ["d"], [[t("2026-01-02")]], [queries["Last"]])
         self.assertEqual(widths(wb["Last"]), {"A": 12})
         self.assert_counts(ok=3, failed=1, skipped=1)
 
@@ -875,7 +867,7 @@ class SeveralJobsTests(_X2Case):
         self.assertEqual(workbook.sheetnames, [job["name"] for job in jobs])
         second_rows = [workbook[f"J{n}"] for n in range(1095, 1100)]
         firsts = [list(ws.iter_rows(values_only=True))[1][0] for ws in second_rows]
-        self.assertEqual(firsts, [1, None, "Skipped", "Failed", "Failed"])
+        self.assertEqual(firsts, ["1", None, "Skipped", "Failed", "Failed"])
 
 
 class StopTests(_X2Case):
@@ -893,9 +885,9 @@ class StopTests(_X2Case):
             ]
         )
         self.assertEqual(wb.sheetnames, ["One", "Two"])
-        self.assert_data_sheet(wb["One"], ["a"], [[whole(1)]], ["SELECT 1 FROM one_t"])
+        self.assert_data_sheet(wb["One"], ["a"], [[t("1")]], ["SELECT 1 FROM one_t"])
         ws = wb["Two"]
-        self.assertEqual([ws.cell(r, 1).value for r in range(2, 1502)], list(range(1500)))
+        self.assertEqual([ws.cell(r, 1).value for r in range(2, 1502)], [str(n) for n in range(1500)])
         self.assertEqual(ws["A1503"].value, "SELECT 2 FROM two_t")
         self.assert_data_view(ws)
         self.assert_counts(ok=2)
@@ -913,7 +905,7 @@ class StopTests(_X2Case):
             ]
         )
         self.assertEqual(wb.sheetnames, ["One", "Two"])
-        self.assert_data_sheet(wb["One"], ["a"], [[whole(1)]], ["SELECT 1 FROM one_t"])
+        self.assert_data_sheet(wb["One"], ["a"], [[t("1")]], ["SELECT 1 FROM one_t"])
         self.assert_plain_sheet(
             wb["Two"],
             [
@@ -928,32 +920,34 @@ class StopTests(_X2Case):
 class QuirkTests(_X2Case):
     """Odd, probably unintended, but in users' files today (see the module docstring)."""
 
-    def test_quirk_time_with_timezone_fails_the_job(self):
+    # changed on purpose by B5 (was: the job failed)
+    def test_b5_time_with_timezone_is_text(self):
         ws = self.export_table(["t"], [(dt.time(1, 2, 3, tzinfo=BANGKOK),)])
-        self.assertEqual(ws["A2"].value, "Failed")
-        self.assertIn(TZ_ERROR, ws["B2"].value)
-        self.assert_counts(failed=1)
+        self.assert_content(ws["A2"], t("01:02:03+07:00"))
+        self.assert_counts(ok=1)
 
-    def test_quirk_error_code_text_becomes_an_excel_error(self):
+    # changed on purpose by B5 (was: Excel error cells)
+    def test_b5_error_code_text_stays_text(self):
         ws = self.export_table(["a"], [("#N/A",), ("#DIV/0!",), ("#other",)])
         self.assertEqual(
             [content(ws.cell(r, 1)) for r in (2, 3, 4)],
-            [("#N/A", "e", TEXT), ("#DIV/0!", "e", TEXT), t("#other")],
+            [t("#N/A"), t("#DIV/0!"), t("#other")],
         )
 
-    def test_quirk_column_name_with_equals_is_a_formula_when_there_are_no_rows(self):
+    # changed on purpose by B5 (was: a formula)
+    def test_b5_column_name_with_equals_is_text_when_there_are_no_rows(self):
         ws = self.export_table(["=1+1"], [])
-        self.assertEqual((ws["A1"].value, ws["A1"].data_type), ("=1+1", "f"))
+        self.assertEqual((ws["A1"].value, kind(ws["A1"])), ("=1+1", "s"))
 
     def test_quirk_duplicate_columns_get_the_header_width(self):
         ws = self.export_table(["dup", "dup", "one"], [("y" * 30, "z" * 60, "w" * 30)])
         self.assertEqual(widths(ws), {"A": 5, "B": 5, "C": 32})
 
-    def test_quirk_half_an_emoji_fails_the_whole_export(self):
-        self.results = {"t": table(["a"], [("\ud800",)])}
-        self.run_export([{"name": "J", "query": self.SQL}])
-        self.assertIn("UnicodeEncodeError", self.messagebox.showerror.call_args[0][1])
-        self.assertEqual(os.listdir(self.folder), [])
+    # changed on purpose by B5 (was: UnicodeEncodeError, no file at all)
+    def test_b5_half_an_emoji_is_replaced(self):
+        ws = self.export_table(["a"], [("\ud800",)])
+        self.assert_content(ws["A2"], t("\ufffd"))
+        self.assert_counts(ok=1)
 
 
 if __name__ == "__main__":

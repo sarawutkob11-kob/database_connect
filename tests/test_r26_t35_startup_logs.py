@@ -1,14 +1,11 @@
 """Round 26 T35: messages logged during __init__ before results_text exists
 must reach Execution Logs once the pane is built (no Tk window, temp dirs only)."""
 
-import ast
-import inspect
 import json
 import logging
 import os
 import sys
 import tempfile
-import textwrap
 import unittest
 from typing import Any, List
 from unittest import mock
@@ -16,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _live_window import LiveWindow  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -117,12 +115,24 @@ class StartupLogTests(unittest.TestCase):
             self.assertIn("saved_jobs.json", pane.text())
 
     def test_init_flushes_right_after_results_text_is_created(self) -> None:
-        src = textwrap.dedent(inspect.getsource(GUI.__init__))
-        lines = src.splitlines()
-        create = next(i for i, ln in enumerate(lines) if "self.results_text = " in ln)
-        flush = next(i for i, ln in enumerate(lines) if "self._flush_startup_logs()" in ln)
-        self.assertGreater(flush, create)
-        ast.parse(src)
+        """A message logged during __init__ is in the finished window and its run log."""
+        real_write = app.write_json_atomic
+
+        def write(path, *args, **kwargs):
+            if path.endswith("saved_jobs.json"):
+                raise OSError(13, "locked")
+            return real_write(path, *args, **kwargs)
+
+        files = {
+            "db_profiles.json": {"P1": {"db_type": "Oracle"}},
+            "saved_jobs.json": [{"name": "j", "query": "SELECT 1"}],
+        }
+        with mock.patch.object(app, "write_json_atomic", side_effect=write):
+            live = LiveWindow(self, files)
+        text = "Cannot write migrated jobs back to saved_jobs.json"
+        self.assertEqual(live.window.log().count(text), 1)
+        with open(live.gui._run_log_path(), encoding="utf-8") as fh:
+            self.assertEqual(fh.read().count(text), 1)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import os
 import sys
 import tkinter as tk
 import unittest
+from unittest import mock
 from tkinter import ttk
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -17,6 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database_connect_gui as app  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _fake_clipboard  # noqa: E402
+from _live_window import LiveWindow  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
 
 KC_A, KC_C, KC_V, KC_X, KC_Y, KC_Z = 65, 67, 86, 88, 89, 90
 EN = "c"
@@ -277,30 +280,59 @@ class BindingShapeTests(unittest.TestCase):
 class LateBindingTests(unittest.TestCase):
     """Bindings must read self.root / raw insert / results_text at event time."""
 
-    def _src(self):
-        with open(SRC, encoding="utf-8") as fh:
-            return fh.read()
+    def _ctrl_key(self, widget):
+        """Send Ctrl+key to the widget; the arguments handle_ctrl_key received."""
+        with mock.patch.object(app, "handle_ctrl_key", return_value="break") as handler:
+            widget.focus_force()
+            widget.update()
+            widget.event_generate("<Control-KeyPress>", keycode=KC_A, when="now")
+        handler.assert_called_once()
+        return handler.call_args.args[1:]
+
+    def _window(self):
+        live = LiveWindow(self, mapped=True)
+        live.gui.creds_toggle_btn.invoke()  # the connection entries are in the drawer
+        swapped = tk.Toplevel(live.root)  # as Edit Job does with self.root
+        swapped.withdraw()
+        return live, swapped
 
     def test_entry_binding_reads_self_root_inside_lambda(self):
-        self.assertIn(
-            'bind("<Control-KeyPress>", lambda e: handle_ctrl_key(e, "entry", self.root))',
-            self._src(),
-        )
+        live, swapped = self._window()
+        live.gui.root = swapped
+        for name in ("db_user", "db_password", "db_host", "db_port", "db_name"):
+            with self.subTest(entry=name):
+                self.assertEqual(self._ctrl_key(getattr(live.gui, name)), ("entry", swapped))
 
     def test_text_binding_resolves_attributes_inside_closure(self):
-        tree = ast.parse(self._src())
-        fn = next(
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "_on_text_ctrl_key"
-        )
-        dumped = ast.dump(fn)
-        for attr in ("root", "_results_text_raw_insert", "results_text"):
-            self.assertIn(attr, dumped)
-        self.assertIn("getattr", dumped)
+        live, swapped = self._window()
+        gui = live.gui
+        gui.root = swapped
+        raw, pane = mock.Mock(name="raw_insert"), mock.Mock(name="results_text")
+        with mock.patch.object(gui, "_results_text_raw_insert", raw), mock.patch.object(
+            gui, "results_text", pane
+        ):
+            self.assertEqual(self._ctrl_key(gui.sql_context), ("text", swapped, raw, pane))
 
     def test_search_binding_uses_dialog_in_lambda(self):
-        self.assertIn('lambda e: handle_ctrl_key(e, "search", dialog)', self._src())
+        stub = app.DatabaseConnectorGUI.__new__(app.DatabaseConnectorGUI)
+        stub.sql_context = mock.Mock()
+        stub.sql_context.get.return_value = "SELECT * FROM t"
+        stub.sql_template = None
+        stub._excel_parameter_values = {}
+        stub._excel_parameterized_sql = None
+        stub.debug_mode = mock.Mock(get=lambda: False)
+        dialog = ValueDialogs.of(self).open_load_excel(stub, {"a": ["1"]})
+        entries = [w for w in _walk(dialog.window) if isinstance(w, ttk.Entry)]
+        entries = [w for w in entries if not isinstance(w, ttk.Combobox)]
+        self.assertEqual(len(entries), 3)
+        for entry in entries:
+            self.assertEqual(self._ctrl_key(entry), ("search", dialog.window))
+
+
+def _walk(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _walk(child)
 
 
 class CtrlAltTests(_TkCase):

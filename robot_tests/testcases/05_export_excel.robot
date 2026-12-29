@@ -25,8 +25,10 @@ TC_32 เลขบัญชีเกิน 15 หลักและค่า NUL
     กด Export Excel
     รอจนรันเสร็จ
     ค่าใน Sheet ต้องเป็น    BIG_NUMBERS    A2    1234567890123456789    text
-    ค่าใน Sheet ต้องเป็น    BIG_NUMBERS    B2    10.5    number
-    ค่าใน Sheet ต้องเป็น    BIG_NUMBERS    C2    [NULL]
+    ค่าใน Sheet ต้องเป็น    BIG_NUMBERS    B2    10.5    text
+    # B10: NULL เป็นช่องว่าง และทุกเซลล์เป็น Text
+    ค่าใน Sheet ต้องเป็น    BIG_NUMBERS    C2    ${None}
+    ทุกเซลล์ของตารางใน Sheet ต้องเป็น Text    BIG_NUMBERS    A1:C2
 
 TC_33 Export หลัง Run All เลือกใช้ผลเดิมได้ ไม่ต้องรันซ้ำ
     [Tags]    Medium    Export Excel    Export Jobs

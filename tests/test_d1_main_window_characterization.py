@@ -446,7 +446,6 @@ ATTRIBUTES = {
     "_stop_lines": "list",
     "_ui_progress": "dict",
     "_update_jobs_scroll_state": "function",
-    "auto_sync_enabled": "BooleanVar",
     "canvas": "Tk",
     "config_file": "str",
     "connect_btn": "TButton '🔌  Connect'",
@@ -480,7 +479,6 @@ ATTRIBUTES = {
     "open_result_popups": "BooleanVar",
     "password_visible": "bool",
     "profile_combo": "TCombobox",
-    "query_templates": "dict",
     "reset_sql_template_btn": "TButton '↩  Reset template'",
     "results_notebook": "TNotebook",
     "results_text": "Text",
@@ -490,7 +488,6 @@ ATTRIBUTES = {
     "save_job_btn": "TButton '💾  Save as Job'",
     "saved_jobs": "list",
     "saved_profiles": "dict",
-    "saved_table_mappings": "dict",
     "select_all_jobs_var": "BooleanVar",
     "selected_jobs_label": "Label",
     "sql_context": "Text",
@@ -498,8 +495,6 @@ ATTRIBUTES = {
     "status_label": "Label '❌ Not Connected'",
     "stop_btn": "TButton '⏹  Stop'",
     "style": "Style",
-    "sync_interval_seconds": "int",
-    "sync_timer_id": "NoneType",
     "table_data_file": "str",
     "toggle_password_btn": "Label '\\ue890'",
     "update_job_status": "function",
@@ -1023,7 +1018,6 @@ class LiveUiTests(unittest.TestCase):
 STARTUP_STEPS = (
     "load_profiles",
     "load_jobs",
-    "load_table_mappings",
     "update_profile_list",
     "update_jobs_list",
     "_init_run_log",
@@ -1041,7 +1035,6 @@ NEEDS = (
     ("update_profile_list", "update_jobs_list"),  # jobs of the shown profile
     ("load_profiles", "_flush_startup_logs"),
     ("load_jobs", "_flush_startup_logs"),
-    ("load_table_mappings", "_flush_startup_logs"),
     ("_init_run_log", "_flush_startup_logs"),
     ("_flush_startup_logs", "auto_load_last_profile"),
     ("update_jobs_list", "auto_load_last_profile"),
@@ -1119,7 +1112,7 @@ class StartupTests(unittest.TestCase):
         for before, after in NEEDS:
             with self.subTest(first=before, then=after):
                 self.assertLess(calls.index(before), calls.index(after))
-        for name in ("load_profiles", "load_jobs", "load_table_mappings", "_init_run_log"):
+        for name in ("load_profiles", "load_jobs", "_init_run_log"):
             self.assertEqual(calls.count(name), 1, name)
         # the window alone neither listens nor connects: main() starts the listener after it
         self.assertNotIn("start_handoff_listener", calls)
@@ -1154,13 +1147,12 @@ class StartupTests(unittest.TestCase):
             {
                 "db_profiles.json": "{broken",
                 "saved_jobs.json": "{broken",
-                "table_mappings.json": "{broken",
             }
         )
         log = self.window.log()
         places = [
             log.find(text)
-            for text in ("Error loading profiles", "Error loading jobs", "table_mappings.json")
+            for text in ("Error loading profiles", "Error loading jobs")
         ]
         self.assertNotIn(-1, places, log)
         self.assertEqual(places, sorted(places), log)

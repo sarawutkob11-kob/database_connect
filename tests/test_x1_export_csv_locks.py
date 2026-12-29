@@ -44,7 +44,7 @@ class RealLockTests(x1._Case):
 
     def lock_during_the_write(self, release_after=None):
         """The target gets locked after the writer has started."""
-        original = app.format_db_value
+        original = app.export_db_text
         # built before any patching; started from the writer thread
         timer = threading.Timer(release_after or 0, self.release)
 
@@ -57,7 +57,7 @@ class RealLockTests(x1._Case):
             return original(value)
 
         locked = []
-        patcher = mock.patch.object(app, "format_db_value", locking)
+        patcher = mock.patch.object(app, "export_db_text", locking)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -121,7 +121,7 @@ class MidWayErrorTests(x1._Case):
         self.assert_idle_buttons()
 
     def test_a_failed_export_can_be_run_again(self):
-        with mock.patch.object(app, "format_db_value", side_effect=ValueError("boom")):
+        with mock.patch.object(app, "export_db_text", side_effect=ValueError("boom")):
             self.export(x1._mixed(3))
         self.messagebox.reset_mock()
         self.export(x1._mixed(3))

@@ -882,7 +882,7 @@ class LockedTargetTests(_R10Case):
             self.assertEqual(dst, self.export_path)
         self.assertEqual(sheet_names(temp_path), ["Job A", "Job B"])
         kept = workbook_cells(temp_path)
-        self.assertIn(("A2", 1, "n"), kept[0][1])
+        self.assertIn(("A2", "1", "s"), kept[0][1])
         self.assert_one_error(self.export_path, temp_path, *cause)
 
     @unittest.skipUnless(sys.platform == "win32", "CreateFileW lock needs Windows")

@@ -50,6 +50,16 @@ METHODS = (
     "_handoff_log",
 )
 HOOKS = ("_native_dialog_open", "_handoff_usable_groups")
+# State the mixin keeps on its host; D4 may give it defaults (AC-39)
+STATE = (
+    "_handoff_close_pending",
+    "_handoff_commit",
+    "_handoff_connection_closed",
+    "_handoff_dispatcher",
+    "_handoff_note",
+    "_handoff_server",
+    "_handoff_switching",
+)
 
 
 class TestAc1Structure(unittest.TestCase):
@@ -92,6 +102,7 @@ class TestAc1Structure(unittest.TestCase):
             }
             - set(CONSTANTS)
             - set(METHODS)
+            - set(STATE)
         )
         self.assertEqual(extra, set())
 

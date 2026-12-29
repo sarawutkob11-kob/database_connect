@@ -13,6 +13,11 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
+from test_x4_x5_value_dialogs_characterization import (  # noqa: E402
+    LOAD_CONFIRM,
+    RESET_CONFIRM,
+)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_r2_reset_parameter import _dialog_reset_column  # noqa: E402
@@ -444,31 +449,59 @@ class RenderTemplateTests(unittest.TestCase):
         )
         stub.root = mock.Mock()
         stub.sql_context = mock.Mock()
+        stub.sql_context.get.return_value = stub._excel_parameterized_sql = "as loaded"
         stub.debug_mode = mock.Mock(get=lambda: False)
         with mock.patch.object(app, "messagebox") as mb:
-            _dialog_reset_column(stub, "WHERE A")
+            _dialog_reset_column(self, stub, "WHERE A")
         mb.showerror.assert_called_once()
         stub.sql_context.delete.assert_not_called()
         self.assertIn("WHERE A", stub._excel_parameter_values)
 
     def test_callers_catch_value_error(self):
-        import inspect
+        """Load Excel and Reset: a render error shows in the preview, Confirm
+        refuses, and nothing that was there before changes."""
+        screen = ValueDialogs.of(self)
+        template = "SELECT * FROM t"
+        broken = mock.patch.object(GUI, "_render_sql_template", side_effect=ValueError("boom"))
 
-        src = inspect.getsource(GUI)
-        # Excel Import Apply restores previous values and warns
-        self.assertRegex(
-            src, r"rendered_sql = self\._render_sql_template\(\)\s*\n\s*except ValueError"
-        )
-        self.assertIn("self._excel_parameter_values.update(previous_values)", src)
-        # preview of Excel Import and of Reset, and Reset Apply
-        self.assertRegex(
-            src,
-            r"preview_sql = self\._render_sql_template\(preview_values\)\s*\n\s*except ValueError",
-        )
-        self.assertRegex(
-            src, r"preview_sql = render_sql\(build_reset_values\(\)\)\s*\n\s*except ValueError"
-        )
-        self.assertRegex(src, r"rendered_sql = render_sql\(new_values\)\s*\n\s*except ValueError")
+        def loaded(values="'1'"):
+            stub = GUI.__new__(GUI)
+            stub.sql_template = template
+            stub._excel_parameter_values = {"WHERE b": (GUI.AUTO_WHERE_PARAMETER, values)}
+            text = stub._render_sql_template()
+            stub._excel_parameterized_sql = text
+            stub.debug_mode = mock.Mock(get=lambda: False)
+            stub.sql_context = mock.Mock()
+            stub.sql_context.get.return_value = text
+            return stub, dict(stub._excel_parameter_values)
+
+        with mock.patch.object(app, "messagebox") as mb:
+            # Load Excel
+            stub, before = loaded()
+            dialog = screen.open_load_excel(stub, {"a": ["x"]})
+            with broken:
+                dialog.tick("x")
+                self.assertIn("-- boom", dialog.preview())
+                dialog.press(LOAD_CONFIRM)
+            mb.showwarning.assert_called_once()
+            self.assertEqual(mb.showwarning.call_args.args[0], "SQL Parameter Not Found")
+            self.assertEqual(stub._excel_parameter_values, before)
+            stub.sql_context.insert.assert_not_called()
+            self.assertTrue(dialog.is_open)
+            dialog.window.destroy()
+
+            # Reset
+            stub, before = loaded("'1', '2'")
+            dialog = screen.open_reset(stub)
+            with broken:
+                dialog.tick("1")
+                self.assertIn("-- boom", dialog.preview())
+                dialog.press(RESET_CONFIRM)
+            mb.showerror.assert_called_once()
+            self.assertEqual(mb.showerror.call_args.args[:2], ("Reset Error", "boom"))
+            self.assertEqual(stub._excel_parameter_values, before)
+            stub.sql_context.insert.assert_not_called()
+            self.assertTrue(dialog.is_open)
 
 
 if __name__ == "__main__":

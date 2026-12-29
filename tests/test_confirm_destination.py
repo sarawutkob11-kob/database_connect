@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import database_connect_gui as app  # noqa: E402
+import test_r10_export_atomic_write as r10  # noqa: E402  (module only: no re-run)
 from _connect import connect_and_wait  # noqa: E402
 from test_run_target import (  # noqa: E402
     capture_confirm_dialog,
@@ -241,8 +242,33 @@ class CallersPassTargetTests(unittest.TestCase):
         "execute_query": ("_confirm_data_change", "_start_stoppable_run"),
         "run_job": ("_confirm_data_change", "_start_stoppable_run"),
         "run_selected_job": ("_confirm_data_change", "_start_stoppable_run"),
-        "export_jobs_to_excel": ("_start_stoppable_run",),
-    }
+    }  # export_jobs_to_excel: by behaviour, below
+
+    def test_export_passes_the_captured_target(self):
+        class Export(r10._R10Case):
+            def runTest(self):
+                pass
+
+        case = Export()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        captured = []
+        original = case.make_stub
+
+        def make_stub():
+            stub = original()
+
+            def capture():  # a new object each time: only the first is the run's
+                captured.append(app.RunTarget(mock.Mock(), None))
+                return captured[-1]
+
+            stub._capture_run_target = capture
+            return stub
+
+        case.make_stub = make_stub
+        case.run_export([{"name": "J", "query": "SELECT 1"}])
+        case.stub._start_stoppable_run.assert_called_once()
+        self.assertIs(case.stub._start_stoppable_run.call_args.kwargs["target"], captured[0])
 
     def test_target_keyword_passed(self):
         for method, callees in self.EXPECTED.items():

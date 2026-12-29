@@ -46,30 +46,34 @@ class FileErrorTextTests(unittest.TestCase):
 
 
 class RefusalNotesTests(unittest.TestCase):
-    def test_unreadable_mappings_note_in_results_text_not_stdout(self):
+    def test_unreadable_settings_note_in_results_text_not_stdout(self):
         stub = GUI.__new__(GUI)
         stub.results_text = _Text()
-        stub._table_mappings_unreadable = True
-        with mock.patch("builtins.print") as printed:
-            self.assertFalse(stub.save_table_mappings())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app_settings.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("[1]")
+            stub._app_settings_path = lambda: path
+            with mock.patch("builtins.print") as printed:
+                stub._save_app_setting("k", 1)
         printed.assert_not_called()
-        self.assertEqual(
-            stub.results_text.inserted, ["table_mappings.json is unreadable: not overwriting it\n"]
+        self.assertEqual(len(stub.results_text.inserted), 1)
+        self.assertTrue(
+            stub.results_text.inserted[0].startswith(
+                "app_settings.json is unreadable, not overwriting it: "
+            ),
+            stub.results_text.inserted,
         )
 
     def test_startup_note_without_results_text_goes_to_logging(self):
         stub = GUI.__new__(GUI)  # no results_text yet, as during __init__
-        with tempfile.TemporaryDirectory() as tmp:
-            stub.config_file = os.path.join(tmp, "db_profiles.json")
-            with open(os.path.join(tmp, "table_mappings.json"), "w", encoding="utf-8") as handle:
-                handle.write("[1]")
-            with self.assertLogs(LOGGER, level="WARNING") as logs, mock.patch(
-                "builtins.print"
-            ) as printed:
-                stub.load_table_mappings()
+        with self.assertLogs(LOGGER, level="WARNING") as logs, mock.patch(
+            "builtins.print"
+        ) as printed:
+            stub._log_line("Error loading jobs: boom")
         printed.assert_not_called()
-        self.assertTrue(any("Cannot load table_mappings.json" in line for line in logs.output))
-        self.assertTrue(stub._table_mappings_unreadable)
+        self.assertTrue(any("Error loading jobs: boom" in line for line in logs.output))
+        self.assertEqual(stub._startup_log_buffer, ["Error loading jobs: boom"])
 
     def test_backup_failure_names_base_name_not_full_path(self):
         with tempfile.TemporaryDirectory() as tmp:

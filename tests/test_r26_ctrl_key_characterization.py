@@ -573,6 +573,9 @@ class ThaiLayoutBindingTests(unittest.TestCase):
 # T21: Ctrl+Alt / AltGr must not trigger a shortcut.
 # The app handler ignores any event whose state has the Alt bit.
 # ---------------------------------------------------------------------------
+_added_layouts = []  # HKLs that were not loaded before the tests asked for them
+
+
 def _activate_layout(lang_id):
     """Make ``lang_id`` the calling thread's keyboard layout (Windows only).
 
@@ -593,9 +596,13 @@ def _activate_layout(lang_id):
         previous = user32.GetKeyboardLayout(0) or 0
         if previous & 0xFFFF == lang_id:
             return 0
+        loaded = (ctypes.c_void_p * 64)()
+        count = user32.GetKeyboardLayoutList(len(loaded), loaded)
         target = user32.LoadKeyboardLayoutW(f"{lang_id:08X}", 1)
         if not target:
             return 0
+        if target not in loaded[:count]:
+            _added_layouts.append(target)
         user32.ActivateKeyboardLayout(target, 0)
         return previous
     except (AttributeError, OSError):
@@ -611,6 +618,9 @@ def _restore_layout(hkl):
     user32 = ctypes.windll.user32
     user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     user32.ActivateKeyboardLayout(hkl, 0)
+    user32.UnloadKeyboardLayout.argtypes = [ctypes.c_void_p]
+    while _added_layouts:
+        user32.UnloadKeyboardLayout(_added_layouts.pop())
 
 
 def dispatch_alt(widget, keycode):

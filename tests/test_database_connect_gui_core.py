@@ -320,46 +320,6 @@ class PrepareRunSqlTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
-class QueryTemplateValidationTests(unittest.TestCase):
-    def test_valid_file(self):
-        data = {
-            "Lookup": {"query": "SELECT 1", "created": "2026-01-01"},
-            "Reset": {"query": "UPDATE t SET a=1"},
-        }
-        templates, error = app.validate_query_templates(data)
-        self.assertIsNone(error)
-        self.assertEqual(templates, data)
-
-    def test_rejects_whole_file_on_one_bad_entry(self):
-        for bad in (
-            [],
-            {"": {"query": "SELECT 1"}},
-            {"x" * 101: {"query": "SELECT 1"}},
-            {"a": "SELECT 1"},
-            {"a": {"query": ""}},
-            {"a": {"query": 5}},
-            {"a": {"query": "SELECT 1", "created": 5}},
-            {"ok": {"query": "SELECT 1"}, "bad": {}},
-            {"a": {"query": "x" * (app.MAX_TEMPLATE_SQL_LENGTH + 1)}},
-            {f"t{i}": {"query": "SELECT 1"} for i in range(app.MAX_TEMPLATE_COUNT + 1)},
-        ):
-            templates, error = app.validate_query_templates(bad)
-            self.assertIsNone(templates)
-            self.assertTrue(error)
-
-    def test_label_shows_category_without_changing_name(self):
-        self.assertEqual(app.query_template_label("Customer", "SELECT 1"), "[READ ONLY] Customer")
-        self.assertEqual(
-            app.query_template_label("Reset", "UPDATE t SET a=1"), "[DATA CHANGE] Reset"
-        )
-        self.assertEqual(
-            app.query_template_label("Stg", "CREATE TABLE s (a INT)"), "[SCHEMA CHANGE] Stg"
-        )
-        self.assertEqual(
-            app.query_template_label("Two", "SELECT 1; SELECT 2"), "[MULTI-STATEMENT] Two"
-        )
-
-
 class SqlServerDriverTests(unittest.TestCase):
     def test_driver_18_preferred(self):
         installed = ["SQL Server", "ODBC Driver 17 for SQL Server", "ODBC Driver 18 for SQL Server"]

@@ -129,7 +129,7 @@ class StyleHelperTests(unittest.TestCase):
         cells = [Cell(1, "n"), Cell(2, "n"), Cell("=1", "f")]
         app.style_export_cells([cells], "border")
 
-        self.assertEqual([c.number_format for c in cells], ["0", "0", "@"])
+        self.assertEqual([c.number_format for c in cells], ["@", "@", "@"])
         self.assertEqual([c.border for c in cells], ["border"] * 3)
         self.assertEqual(cells[2].data_type, "s")
 
@@ -151,7 +151,7 @@ class StyleHelperTests(unittest.TestCase):
         with mock.patch.object(StyleDescriptor, "__set__", counting):
             app.style_export_cells(ws.iter_rows(), Border())
 
-        self.assertEqual(len(calls), 2)  # one border assignment per number format
+        self.assertEqual(len(calls), 1)  # one border assignment per number format
 
     def test_cached_cells_own_their_style(self):
         from openpyxl import Workbook
@@ -160,9 +160,9 @@ class StyleHelperTests(unittest.TestCase):
         ws = Workbook().active
         ws.append([1, 2])
         app.style_export_cells(ws.iter_rows(), Border(left=Side(border_style="thin")))
-        ws["A1"].number_format = "@"
+        ws["A1"].number_format = "0.00"
 
-        self.assertEqual(ws["B1"].number_format, "0")
+        self.assertEqual(ws["B1"].number_format, "@")
         self.assertEqual(ws["B1"].border.left.style, "thin")
 
 

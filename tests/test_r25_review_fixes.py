@@ -1,7 +1,6 @@
 """R25 review fixes R1-R4 (docs/review.md "Code Review — Round 25", Warning 1-4)."""
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -345,82 +344,6 @@ class FailedProfileLoadTests(unittest.TestCase):
             self._select(stub, "A")
             self.assertFalse(GUI.load_profile_data(stub, "missing"))
         self.assertEqual(stub._active_profile, "A")  # nothing was changed
-
-
-# ----------------------------------------------------------------------
-# R4: Save Template checks the same rules as loading before writing
-# ----------------------------------------------------------------------
-def _make_template_gui(folder):
-    gui = GUI.__new__(GUI)
-    gui.config_file = os.path.join(folder, "db_profiles.json")
-    gui.query_templates = {}
-    return gui
-
-
-def _templates_path(folder):
-    return os.path.join(folder, "query_templates.json")
-
-
-class TemplateRulesOnSaveTests(unittest.TestCase):
-    def _assert_rejected(self, folder, name, sql, before):
-        gui = _make_template_gui(folder)
-        with mock.patch.object(app, "messagebox") as mb:
-            self.assertFalse(gui._store_query_template(name, sql))
-        mb.showerror.assert_called_once()
-        mb.showinfo.assert_not_called()
-        path = _templates_path(folder)
-        if before is None:
-            self.assertFalse(os.path.exists(path))
-        else:
-            with open(path, encoding="utf-8") as f:
-                self.assertEqual(f.read(), before)
-        return mb.showerror.call_args
-
-    def test_long_name_rejected_without_writing(self):
-        with tempfile.TemporaryDirectory() as d:
-            call = self._assert_rejected(d, "n" * 101, "select 1", None)
-            self.assertIn("100", call.args[1])
-
-    def test_long_sql_rejected_without_writing(self):
-        with tempfile.TemporaryDirectory() as d:
-            self._assert_rejected(d, "big", "x" * (app.MAX_TEMPLATE_SQL_LENGTH + 1), None)
-
-    def test_too_many_templates_rejected_without_writing(self):
-        with tempfile.TemporaryDirectory() as d:
-            data = {f"t{i}": {"query": "select 1"} for i in range(app.MAX_TEMPLATE_COUNT)}
-            before = json.dumps(data)
-            with open(_templates_path(d), "w", encoding="utf-8") as f:
-                f.write(before)
-            self._assert_rejected(d, "one_more", "select 2", before)
-
-    def test_limits_themselves_are_allowed(self):
-        with tempfile.TemporaryDirectory() as d:
-            data = {f"t{i}": {"query": "select 1"} for i in range(app.MAX_TEMPLATE_COUNT)}
-            with open(_templates_path(d), "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            gui = _make_template_gui(d)
-            with mock.patch.object(app, "messagebox"):
-                # overwrite an existing name: count stays at the limit
-                self.assertTrue(gui._store_query_template("t0", "select 9"))
-        with tempfile.TemporaryDirectory() as d:
-            gui = _make_template_gui(d)
-            with mock.patch.object(app, "messagebox"):
-                self.assertTrue(gui._store_query_template("n" * 100, "select 1"))
-            with open(_templates_path(d), encoding="utf-8") as f:
-                saved, error = app.validate_query_templates(json.load(f))
-            self.assertIsNone(error)
-            self.assertIn("n" * 100, saved)
-
-    def test_saved_file_always_loads_again(self):
-        with tempfile.TemporaryDirectory() as d:
-            gui = _make_template_gui(d)
-            with mock.patch.object(app, "messagebox"):
-                gui._store_query_template("n" * 101, "select 1")
-                self.assertTrue(gui._store_query_template("ok", "select 1"))
-            with open(_templates_path(d), encoding="utf-8") as f:
-                saved, error = app.validate_query_templates(json.load(f))
-            self.assertIsNone(error)
-            self.assertEqual(set(saved), {"ok"})
 
 
 if __name__ == "__main__":

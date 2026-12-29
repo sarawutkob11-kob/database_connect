@@ -5,19 +5,18 @@ _reset_sql_in_lists on real SQLite, plus the dialog's nested functions
 source with fakes. The popup itself is Manual/GUI.
 """
 
-import ast
-import inspect
 import os
 import re
 import sqlite3
 import sys
-import textwrap
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _value_dialogs import ValueDialogs  # noqa: E402
+from test_x4_x5_value_dialogs_characterization import RESET_CONFIRM  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -645,15 +644,15 @@ class TrackedModeResetTests(unittest.TestCase):
         stub.sql_template = template
         stub._excel_parameter_values = {self.KEY: (GUI.AUTO_WHERE_PARAMETER, sql_values)}
         stub._excel_parameter_values.update(extra or {})
-        stub._excel_parameterized_sql = None
         stub.root = mock.Mock()
         stub.sql_context = _Text(stub._render_sql_template())
+        stub._excel_parameterized_sql = stub.sql_context.content  # as after Load Excel
         return stub
 
     def _reset(self, stub):
         stub.debug_mode = mock.Mock(get=lambda: False)
         with mock.patch.object(app, "messagebox") as mb:
-            _dialog_reset_column(stub, self.KEY)
+            _dialog_reset_column(self, stub, self.KEY)
         mb.showerror.assert_not_called()
         return stub.sql_context.content
 
@@ -732,85 +731,35 @@ class TrackedModeResetTests(unittest.TestCase):
         self.assertEqual(acct_db(self).execute(out).rowcount, 2)
 
     def test_dialog_build_reset_values_keeps_empty_auto_where(self):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
-        func = next(
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "build_reset_values"
-        )
-        factory = ast.parse(
-            "def _factory(self, column_selected, column_tokens):\n"
-            "    return build_reset_values\n"
-        )
-        factory.body[0].body.insert(0, func)
-        ast.fix_missing_locations(factory)
-        ns: dict = {}
-        exec(compile(factory, "<build_reset_values>", "exec"), vars(app).copy(), ns)
         for template, expected in (
             ("DELETE FROM acct WHERE status='A'", ""),
             ("SELECT * FROM acct", None),
         ):
             with self.subTest(template=template):
                 stub = self._stub(template)
-                build = ns["_factory"](stub, {self.KEY: {"'1001'"}}, {self.KEY: ["'1001'"]})
-                values = build()
+                self._reset_real(stub)
+                values = stub._excel_parameter_values
                 if expected is None:
                     self.assertEqual(values, {})
                 else:
                     self.assertEqual(values, {self.KEY: (GUI.AUTO_WHERE_PARAMETER, expected)})
                     out = stub._render_sql_template(values)
+                    self.assertEqual(stub.sql_context.content, out)
                     self.assertEqual(acct_db(self).execute(out).rowcount, 0)
 
-
-def _dialog_reset_column(stub, key):
-    """Tick every value of `key` and press Confirm in the real Reset dialog code."""
-    tokens = {k: GUI._split_sql_values(v[1]) for k, v in stub._excel_parameter_values.items()}
-    env = {
-        "self": stub,
-        "detected_mode": False,
-        "column_selected": {key: set(tokens[key])},
-        "column_tokens": tokens,
-        "column_var": mock.Mock(get=lambda: key),
-        "dialog": mock.Mock(name="dialog"),
-        "close_after_selected": False,
-        "load_tokens": mock.Mock(),
-        "render_column_list": mock.Mock(),
-        "render_values": mock.Mock(),
-    }
-    wanted = ("selected_of", "build_reset_values", "render_sql", "write_sql", "reset_selected")
-    tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
-    funcs = {
-        n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in wanted
-    }
-    assert set(funcs) == set(wanted), funcs.keys()
-    names = sorted(env)
-    factory = ast.parse(f"def _factory({', '.join(names)}):\n    return reset_selected\n")
-    for name in reversed(wanted):
-        factory.body[0].body.insert(0, funcs[name])
-    ast.fix_missing_locations(factory)
-    ns: dict = {}
-    exec(compile(factory, "<reset_dialog>", "exec"), vars(app).copy(), ns)
-    ns["_factory"](**env)()
+    def _reset_real(self, stub):
+        stub.debug_mode = mock.Mock(get=lambda: False)
+        with mock.patch.object(app, "messagebox") as mb:
+            _dialog_reset_column(self, stub, self.KEY)
+        mb.showerror.assert_not_called()
 
 
-def _compile_dialog_functions(env):
-    """build_detected_sql / refresh_sql_preview / reset_selected from the real dialog."""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(GUI.show_reset_parameter_dialog)))
-    wanted = ("build_detected_sql", "refresh_sql_preview", "reset_selected")
-    funcs = {
-        n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in wanted
-    }
-    assert set(funcs) == set(wanted), funcs.keys()
-    names = sorted(env)
-    factory = ast.parse(
-        f"def _factory({', '.join(names)}):\n    return build_detected_sql, refresh_sql_preview, reset_selected\n"
-    )
-    for name in reversed(wanted):
-        factory.body[0].body.insert(0, funcs[name])
-    ast.fix_missing_locations(factory)
-    ns: dict = {}
-    exec(compile(factory, "<reset_dialog>", "exec"), vars(app).copy(), ns)
-    return ns["_factory"](**{n: env[n] for n in names})
+def _dialog_reset_column(test, stub, key):
+    """Tick every value of `key` and press Confirm in the real Reset dialog."""
+    dialog = ValueDialogs.of(test).open_reset(stub)
+    dialog.pick(key[len("WHERE ") :])
+    dialog.tick_all()
+    dialog.press(RESET_CONFIRM)
 
 
 class _Text:
@@ -836,71 +785,51 @@ class _Text:
 class DialogTests(unittest.TestCase):
     """R2-T4 / R2-AC-22 (logic)."""
 
-    def _env(self, sql, chosen_tokens):
+    def _open(self, sql, chosen_tokens):
+        """Detected-mode Reset window with `chosen_tokens` ticked."""
         stub = GUI.__new__(GUI)
         stub.sql_context = _Text(sql)
         stub._excel_parameter_values = {}
-        detected = GUI._detect_sql_in_lists(sql)
-        column_selected = {"0": set(chosen_tokens)}
-        env = {
-            "self": stub,
-            "source_sql": sql,
-            "detected": detected,
-            "detected_mode": True,
-            "column_selected": column_selected,
-            "column_tokens": {"0": detected[0]["tokens"]},
-            "selected_of": lambda key: column_selected.get(key, set()),
-            "sql_preview": _Text(),
-            "dialog": mock.Mock(name="dialog"),
-            "render_sql": mock.Mock(name="render_sql"),
-            "build_reset_values": mock.Mock(name="build_reset_values"),
-            "write_sql": mock.Mock(name="write_sql"),
-            "close_after_selected": False,
-        }
-        return stub, env
+        dialog = ValueDialogs.of(self).open_reset(stub)
+        self.assertIsNotNone(dialog)
+        dialog.tick(*(GUI._sql_token_display(token) for token in sorted(chosen_tokens)))
+        return stub, dialog
 
     def test_empty_in_preview_equals_applied_sql(self):
         sql = "DELETE FROM acct WHERE acc_no IN ('1001')"
-        stub, env = self._env(sql, {"'1001'"})
         with mock.patch.object(app, "messagebox") as mb:
-            # compile inside the patch: the functions see module globals at compile time
-            _build, refresh, apply = _compile_dialog_functions(env)
-            refresh()
-            preview = env["sql_preview"].content
-            apply()
+            stub, dialog = self._open(sql, {"'1001'"})
+            preview = dialog.preview()
+            dialog.press(RESET_CONFIRM)
         mb.showerror.assert_not_called()
         self.assertEqual(norm(preview), "DELETE FROM acct WHERE 1=0")
         self.assertEqual(stub.sql_context.content, preview)
-        env["dialog"].destroy.assert_called_once_with()
+        self.assertFalse(dialog.is_open)
         self.assertIn("WHERE", stub.sql_context.content)
 
     def test_not_in_rejected_in_preview_and_apply(self):
         sql = "DELETE FROM acct WHERE acc_no NOT IN ('1001')"
-        stub, env = self._env(sql, {"'1001'"})
         with mock.patch.object(app, "messagebox") as mb:
-            # compile inside the patch: the functions see module globals at compile time
-            _build, refresh, apply = _compile_dialog_functions(env)
-            refresh()
-            preview = env["sql_preview"].content
-            apply()
+            stub, dialog = self._open(sql, {"'1001'"})
+            preview = dialog.preview()
+            dialog.press(RESET_CONFIRM)
         self.assertTrue(preview.startswith(sql + "\n\n-- "))
         self.assertIn("every row", preview)
         mb.showerror.assert_called_once()
         self.assertEqual(mb.showerror.call_args.args[0], "Reset Error")
-        self.assertIs(mb.showerror.call_args.kwargs.get("parent"), env["dialog"])
+        self.assertIs(mb.showerror.call_args.kwargs.get("parent"), dialog.window)
         self.assertEqual(stub.sql_context.content, sql)  # Editor unchanged
         self.assertEqual(stub.sql_context.calls, [])
-        env["dialog"].destroy.assert_not_called()
+        self.assertTrue(dialog.is_open)
 
     def test_apply_computes_sql_once(self):
         sql = "SELECT * FROM acct WHERE acc_no IN ('1001','1002')"
-        stub, env = self._env(sql, {"'1002'"})
-        with mock.patch.object(
-            GUI, "_reset_sql_in_lists", side_effect=GUI._reset_sql_in_lists
-        ) as rs:
-            with mock.patch.object(app, "messagebox"):
-                _b, _r, apply = _compile_dialog_functions(env)
-                apply()
+        with mock.patch.object(app, "messagebox"):
+            stub, dialog = self._open(sql, {"'1002'"})
+            with mock.patch.object(
+                GUI, "_reset_sql_in_lists", side_effect=GUI._reset_sql_in_lists
+            ) as rs:
+                dialog.press(RESET_CONFIRM)
         self.assertEqual(rs.call_count, 1)
         self.assertEqual(stub.sql_context.content, "SELECT * FROM acct WHERE acc_no IN ('1001')")
 

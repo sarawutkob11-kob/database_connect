@@ -83,20 +83,15 @@ class FetchTablesSuppressedTests(_TablesBase):
         self.assertEqual([(r["Schema"], r["Table"]) for r in rows], [("GOOD_USER", "t1")])
 
     def test_no_bare_except_in_worker(self):
+        """Checked on the whole file: it holds wherever the worker code lives."""
         import ast
 
         with open(app.__file__, encoding="utf-8") as fh:
-            src = fh.read()
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "fetch_tables_in_background":
-                bare = [
-                    h for h in ast.walk(node) if isinstance(h, ast.ExceptHandler) and h.type is None
-                ]
-                self.assertEqual(bare, [])
-                break
-        else:
-            self.fail("fetch_tables_in_background not found")
+            tree = ast.parse(fh.read())
+        bare = [
+            h.lineno for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler) and h.type is None
+        ]
+        self.assertEqual(bare, [])
 
 
 if __name__ == "__main__":

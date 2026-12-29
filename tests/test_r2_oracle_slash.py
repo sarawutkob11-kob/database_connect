@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+import test_x2_export_excel_characterization as x2  # noqa: E402  (module only)
 from database_connect_gui import SqlRisk, assess_sql, split_sql_statements  # noqa: E402
 
 MARK = "\x1e"
@@ -261,21 +262,24 @@ class PrepareRunSqlSlashTests(unittest.TestCase):
 
 class ExportSkipsMultiStatementTests(unittest.TestCase):
     def test_export_worker_checks_statement_count(self):
-        src = textwrap.dedent(inspect.getsource(app.DatabaseConnectorGUI.export_jobs_to_excel))
-        tree = ast.parse(src)
-        found = False
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Compare)
-                and isinstance(node.left, ast.Attribute)
-                and node.left.attr == "statement_count"
-                and isinstance(node.ops[0], ast.Gt)
-                and getattr(node.comparators[0], "value", None) == 1
-            ):
-                found = True
-        self.assertTrue(found, "export must skip SQL with statement_count > 1")
-        self.assertIn("ALLOW_MULTI_STATEMENT_SQL", src)
+        """A real export: SQL with more than one statement is skipped, never sent."""
+
+        class Export(x2._X2Case):
+            def runTest(self):
+                pass
+
+        case = Export()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        jobs = [{"name": "J", "query": "SELECT 1 FROM dual\n/\nSELECT 2 FROM dual"}]
+        case.results = {"SELECT": x2.table(["c"], [(1,)])}
+        case.export(jobs).close()
+        case.assert_counts(skipped=1)
+        self.assertEqual(case.engine.calls, [])
         self.assertIs(app.ALLOW_MULTI_STATEMENT_SQL, False)
+        with mock.patch.object(app, "ALLOW_MULTI_STATEMENT_SQL", True):
+            case.export(jobs).close()
+        self.assertNotEqual(case.engine.calls, [])  # the switch is what skips it
 
     def test_export_skip_condition_true_for_slash_sql(self):
         stub = app.DatabaseConnectorGUI.__new__(app.DatabaseConnectorGUI)

@@ -1,65 +1,13 @@
 """R26-T3 (AC-13): narrowed bare excepts outside the context menu. No Tk window needed."""
 
-import ast
 import os
 import sys
-import textwrap
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
-
-_TREE = ast.parse(open(app.__file__, encoding="utf-8").read())
-_SOURCE = open(app.__file__, encoding="utf-8").read()
-
-
-def _find_function(name: str) -> ast.FunctionDef:
-    for node in ast.walk(_TREE):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError(name)
-
-
-class _Var:
-    def __init__(self, value):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-
-class UpdateSyncIntervalTests(unittest.TestCase):
-    def _build(self, interval, auto_sync):
-        """Compile the nested closure with fake interval_var / self."""
-        node = _find_function("update_sync_interval")
-        code = ast.get_source_segment(_SOURCE, node)
-        gui = mock.Mock()
-        gui.sync_interval_seconds = 300
-        gui.auto_sync_enabled = _Var(auto_sync)
-        namespace = {"self": gui, "interval_var": _Var(interval), "tk": app.tk}
-        exec(textwrap.dedent("    " * 0 + code), namespace)
-        return namespace["update_sync_interval"], gui
-
-    def test_not_a_number_keeps_value(self):
-        func, gui = self._build("abc", True)
-        func()
-        self.assertEqual(gui.sync_interval_seconds, 300)
-        gui.schedule_next_sync_check.assert_not_called()
-
-    def test_number_updates_and_schedules(self):
-        func, gui = self._build("60", True)
-        func()
-        self.assertEqual(gui.sync_interval_seconds, 60)
-        gui.schedule_next_sync_check.assert_called_once()
-
-    def test_number_without_auto_sync_does_not_schedule(self):
-        func, gui = self._build("60", False)
-        func()
-        self.assertEqual(gui.sync_interval_seconds, 60)
-        gui.schedule_next_sync_check.assert_not_called()
-
 
 class DestroyDialogTests(unittest.TestCase):
     def _stub(self):

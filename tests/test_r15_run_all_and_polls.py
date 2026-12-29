@@ -9,11 +9,8 @@ are collected and run in order, like the Tk main loop would.
 
 from __future__ import annotations
 
-import ast
-import inspect as pyinspect
 import os
 import sys
-import textwrap
 import threading
 import time
 import tkinter as tk
@@ -26,6 +23,8 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+import test_d1_main_window_characterization as d1  # noqa: E402  (module only: no re-run)
+from _live_window import LiveWindow, TargetPoll  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -345,8 +344,11 @@ class PollRootTests(unittest.TestCase):
         self.assertIs(stub._poll_root(), stub.root)
 
     def test_init_stores_main_root(self):
-        src = pyinspect.getsource(GUI.__init__)
-        self.assertRegex(src, r"self\._main_root\s*=\s*root\b")
+        """The window the program started with, kept while self.root is a dialog."""
+        live = LiveWindow(self)
+        live.gui.root = tk.Toplevel(live.root)
+        live.gui.root.withdraw()
+        self.assertIs(live.gui._poll_root(), live.root)
 
 
 class RefreshStopButtonsMainRootTests(unittest.TestCase):
@@ -410,62 +412,39 @@ class RefreshStopButtonsMainRootTests(unittest.TestCase):
         stub2.root.after.assert_called_once_with(300, stub2._refresh_stop_buttons)
 
 
-def _build_refresh_target_summary(stub, target_main, target_sub):
-    """The real closure from GUI.__init__ (same approach as
-    tests/test_r11_connection_target_snapshot.py)."""
-    tree = ast.parse(textwrap.dedent(pyinspect.getsource(GUI.__init__)))
-    found = [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef) and n.name == "_refresh_target_summary"
-    ]
-    assert len(found) == 1
-    factory = ast.parse(
-        "def _factory(self, target_main, target_sub):\n    return _refresh_target_summary\n"
-    )
-    factory.body[0].body.insert(0, found[0])
-    ast.fix_missing_locations(factory)
-    namespace: dict = {}
-    exec(compile(factory, "<_refresh_target_summary>", "exec"), vars(app).copy(), namespace)
-    return namespace["_factory"](stub, target_main, target_sub)
-
-
 class RefreshTargetSummaryMainRootTests(unittest.TestCase):
-    """R15-AC-37."""
+    """R15-AC-37: the header poll of the real window."""
 
-    def _stub(self, *, keep: bool, with_main: bool = True):
-        stub = GUI.__new__(GUI)
-        stub.root = mock.Mock(name="dialog")
-        if with_main:
-            stub._main_root = mock.Mock(name="main")
-        stub._update_target_summary = mock.Mock(return_value=keep)
-        return stub
+    def _window(self, *, keep: bool = True, with_main: bool = True):
+        options = {} if keep else {"side_effect": None, "return_value": False}
+        poll = TargetPoll(self, **options)
+        live = LiveWindow(self)
+        dialog = tk.Toplevel(live.root)
+        dialog.withdraw()
+        live.gui.root = dialog  # Edit Job swapped self.root
+        if not with_main:
+            del live.gui._main_root
+        return live, poll, dialog
 
     def test_reschedules_on_main_root(self):
-        stub = self._stub(keep=True)
-        tm, ts = object(), object()
-        refresh = _build_refresh_target_summary(stub, tm, ts)
-        refresh()
-        stub._update_target_summary.assert_called_once_with(tm, ts)
-        stub._main_root.after.assert_called_once_with(500, refresh)
-        stub.root.after.assert_not_called()
+        live, poll, _dialog = self._window()
+        started = poll.fire(live.clock)
+        self.assertEqual(started, [(live.root, 500)])
+        main, sub = poll.labels()
+        self.assertIn(main.cget("text"), live.texts())
+        self.assertIsNot(main, sub)
 
     def test_false_does_not_reschedule(self):
-        stub = self._stub(keep=False)
-        refresh = _build_refresh_target_summary(stub, object(), object())
-        refresh()
-        stub._update_target_summary.assert_called_once()
-        stub._main_root.after.assert_not_called()
-        stub.root.after.assert_not_called()
+        poll = TargetPoll(self, side_effect=None, return_value=False)
+        live = LiveWindow(self)
+        self.assertEqual(poll.spy.call_count, 1)  # the first look, at start-up
+        self.assertIsNone(poll.fire(live.clock))
 
     def test_stub_without_main_root_keeps_old_behaviour(self):
-        stub = self._stub(keep=True, with_main=False)
-        refresh = _build_refresh_target_summary(stub, object(), object())
-        refresh()
-        stub.root.after.assert_called_once_with(500, refresh)
-        stub2 = self._stub(keep=False, with_main=False)
-        _build_refresh_target_summary(stub2, object(), object())()
-        stub2.root.after.assert_not_called()
+        live, poll, dialog = self._window(with_main=False)
+        self.assertEqual(poll.fire(live.clock), [(dialog, 500)])
+        poll.spy.side_effect, poll.spy.return_value = None, False
+        self.assertEqual(poll.fire(live.clock), [])
 
 
 # ---------------------------------------------------------------- real Tk
@@ -524,27 +503,27 @@ class RealTkPollSurvivesDialogTests(unittest.TestCase):
         self.assertEqual(self.bg_errors, [])
 
     def test_target_summary_poll_survives_dialog_destroy(self):
-        stub = GUI.__new__(GUI)
-        stub._main_root = self.main
-        stub.root = self.dialog
-        results = iter([True, True, True, False])
-        seen: List[int] = []
+        poll = TargetPoll(self)
+        window = d1.MainWindow(self)  # real timers
+        gui, root = window.gui, window.root
+        errors: List[str] = []
+        root.tk.createcommand("bgerror", lambda *a: errors.append(" ".join(map(str, a))))
+        dialog = tk.Toplevel(root)
+        dialog.withdraw()
+        gui.root = dialog
 
-        def update(_m, _s):
-            seen.append(1)
-            return next(results)
+        def wait_calls(total: int) -> None:
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end and poll.spy.call_count < total:
+                root.update()
+                time.sleep(0.01)
+            self.assertGreaterEqual(poll.spy.call_count, total, f"poll died; {errors}")
 
-        stub._update_target_summary = update
-        refresh = _build_refresh_target_summary(stub, None, None)
-        refresh()
-        self.dialog.destroy()
-        stub.root = self.main
-        self._pump(4.0, lambda: len(seen) >= 4)
-        self.assertEqual(len(seen), 4, f"poll died; bgerrors={self.bg_errors}")
-        # False stops the poll: no 5th call
-        self._pump(0.8, lambda: False)
-        self.assertEqual(len(seen), 4)
-        self.assertEqual(self.bg_errors, [])
+        wait_calls(poll.spy.call_count + 1)  # rescheduled while self.root is the dialog
+        dialog.destroy()
+        gui.root = root
+        wait_calls(poll.spy.call_count + 2)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

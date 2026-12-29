@@ -11,7 +11,6 @@ The run-log hook is the real _install_run_log_hook with _write_run_log mocked
 
 from __future__ import annotations
 
-import inspect as pyinspect
 import os
 import sys
 import tempfile
@@ -26,6 +25,7 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database_connect_gui as app  # noqa: E402
+from _live_window import LiveWindow  # noqa: E402
 
 GUI = app.DatabaseConnectorGUI
 
@@ -816,13 +816,18 @@ class BatchUnchangedTests(_Base):
 # =================================================================== R16-D2 details
 class HelperAndStubSafetyTests(_Base):
     def test_init_wires_state_and_hook(self):
-        src = pyinspect.getsource(GUI.__init__)
-        self.assertIn("self._stop_lines", src)
-        self.assertIn("self._install_run_log_hook()", src)
-        self.assertNotIn("_insert_and_log", src)  # wrapper moved to the method
-        self.assertLess(
-            src.index("self._init_run_log()"), src.index("self._install_run_log_hook()")
-        )
+        live = LiveWindow(self)
+        gui = live.gui
+        self.assertEqual(gui._stop_lines, [])
+        gui.results_text.insert(tk.END, "through the hook\n")
+        gui._results_text_raw_insert(tk.END, "raw only\n")
+        pane = live.window.log()
+        self.assertIn("through the hook", pane)
+        self.assertIn("raw only", pane)
+        with open(gui._run_log_path(), encoding="utf-8") as handle:
+            run_log = handle.read()
+        self.assertEqual(run_log.count("through the hook"), 1)
+        self.assertNotIn("raw only", run_log)
 
     def test_hook_keeps_raw_insert_and_logs_strings_only(self):
         stub = make_stub()

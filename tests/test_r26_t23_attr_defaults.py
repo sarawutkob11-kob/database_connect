@@ -65,11 +65,9 @@ FOUND_OUTSIDE_INIT = {
     "_script_groups_save_blocked",
     "_script_groups_select",
     "_script_groups_window",
-    "_table_mappings_unreadable",
     "current_widget",
     "script_groups",
     "sqlserver_odbc_driver",
-    "sync_status_label",
 }
 
 # Defaults = the fallbacks the code uses today (getattr(self, X, <default>)).
@@ -94,7 +92,6 @@ EXPECTED_DEFAULTS = {
     "_script_groups_save_blocked": False,
     "_script_groups_select": None,
     "_script_groups_window": None,
-    "_table_mappings_unreadable": False,
     "sqlserver_odbc_driver": "",
 }
 
@@ -144,11 +141,34 @@ def _class_level_defaults(cls):
     return out
 
 
+def _construction_methods(cls):
+    """__init__ and every self._build_*() it calls, directly or through another one."""
+    found, waiting = {}, ["__init__"]
+    while waiting:
+        name = waiting.pop()
+        func = _method(cls, name)
+        if func is None or name in found:
+            continue
+        found[name] = func
+        for n in ast.walk(func):
+            if (
+                isinstance(n, ast.Attribute)
+                and n.attr.startswith("_build_")
+                and isinstance(n.value, ast.Name)
+                and n.value.id == "self"
+            ):
+                waiting.append(n.attr)
+    return found
+
+
 def _first_assigned_outside_init(cls):
-    init_names = set(_self_assigns(_method(cls, "__init__")))
+    construction = _construction_methods(cls)
+    init_names = set()
+    for func in construction.values():
+        init_names |= set(_self_assigns(func))
     found = {}
     for f in cls.body:
-        if isinstance(f, ast.FunctionDef) and f.name not in ("__init__", "_init_runtime_state"):
+        if isinstance(f, ast.FunctionDef) and f.name not in (*construction, "_init_runtime_state"):
             for k in _self_assigns(f):
                 found.setdefault(k, f.name)
     return {k: v for k, v in found.items() if k not in init_names}
