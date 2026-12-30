@@ -3,14 +3,26 @@
 > ข้อที่ปิดแล้วถูกลบออก: B3–B12, R1–R3, S3, S4, D1–D4: `git show 28ad6f2:docs/<file>`; X1–X5, B1, B2, S2: `git show 5f2df13:docs/review.md`; Round 27: `git show dd313f3:docs/review.md`; Round 26: `git show 6edc0d8:docs/review.md`; T37–T39: `git show fe64c17:docs/review.md`
 > เลขบรรทัดในข้อเก่าอาจคลาดจากโค้ดปัจจุบัน
 
-## 🟠 High (อยู่ในงาน B13)
-- B11 [database_connect_gui.py:328-353, 10293-10303, 1340-1369] Oracle ไม่ได้เก็บรูปข้อความของฐานข้อมูล ไฟล์ Export จึงได้รูปของ Python (ทดลอง `export_db_text` กับ object ที่ driver คืน): INTERVAL DAY TO SECOND ลบ 23 ชม. → `-1 day, 1:00:00` (อ่านผิดเป็น 1 วัน 1 ชม. ได้ง่าย), INTERVAL YEAR TO MONTH → `IntervalYM(years=1, months=-2)`, คอลัมน์ชนิด JSON (Oracle 21c+) → `{'a': 1.0, 'b': None}` ซึ่งไม่ใช่ JSON. TIMESTAMP WITH TIME ZONE น่าจะไม่มี timezone ในไฟล์ เพราะ driver คืน datetime ที่ไม่มี timezone (จากเอกสาร driver ไม่ได้ทดลองกับ Oracle จริง). B11 สั่งให้รายงานส่วนที่กู้ไม่ได้ แต่ docs/tasks.md ยังไม่มีบันทึกนี้ — JSON ใช้ `json.dumps(..., ensure_ascii=False)`, interval จัดรูปจากค่า (`+DD HH:MM:SS.ffffff`, `+YY-MM`), timezone ให้บันทึกเป็นข้อจำกัด. ทางเลี่ยง: ใช้ `TO_CHAR(...)` / `JSON_SERIALIZE(...)` ใน SQL
-- B10/B11 [database_connect_gui.py:338-340] PostgreSQL ชนิดที่ยังไม่เก็บข้อความเดิม: `inet` ที่มี mask ได้**ค่าผิด** `10.0.0.1/8` → `10.0.0.0/8` (pg8000 ตัด host ทิ้ง; ตารางผลบนหน้าจอก็ผิดเหมือนกัน), composite `(1,abc)` → `('1', 'abc')`, `point` → `(1.5, 2.0)`, multirange → `[<Range [1,3)>, ...]`, `int2vector` → `[1, 2, 3]`, `bytea` → `00FF` แทน `\x00ff` (ทดลองกับตัวแปลงของ pg8000 แล้ว; มีอยู่ก่อนรอบนี้แต่ไม่ตรงคำสั่ง "ต้องตรงกับข้อมูลจากฐานข้อมูล") — เพิ่ม type เหล่านี้ใน `type_codes` (ต้องให้ `_with_db_text` รองรับ tuple / IPv4Network / Range / bytes ด้วย). ทางเลี่ยง: `คอลัมน์::text` ใน SQL
+## สรุป (B13, 2026-12-30)
+ตัวโค้ดของ B13 ผ่าน ไม่มี 🔴/🟠 ที่เกิดจาก B13. ข้อที่เปิดทั้งไฟล์: 🟠 1, 🟡 4, 🟢 24 (🔴 เรื่อง connection เหลื่อมแก้แล้วใน B14)
+
+## 🟠 High (มีอยู่ก่อน B13)
+- B13 [database_connect_gui.py:383-390] PostgreSQL `timestamp` ก่อนคริสตกาลได้**ค่าผิด**โดยไม่เตือน: `0044-03-15 00:00:00 BC` → ปี ค.ศ. 44 ทั้งบนหน้าจอและไฟล์ Export เพราะ pg8000 ทิ้ง `BC` (ทดลองกับตัวแปลงจริง; `date` และ `timestamptz` ไม่เป็น) โอกาสพบต่ำมาก — คืนข้อความเดิมเมื่อค่าลงท้ายด้วย ` BC`. ทางเลี่ยง: `คอลัมน์::text`
 
 ## 🟡 Medium
+- (มีมาก่อน B14) PostgreSQL: ปุ่ม Tables อ่านชื่อ database / schema / table (`database_names`, `read_database`, `read_schemas`, `schema_tables`, `read_connected_database`) ไม่ได้ทิ้ง connection ที่เหลื่อม เกิดเมื่อ pg8000 decode ชื่อไม่ได้ (เช่น ฐาน `SQL_ASCII`) จำลองแล้ว ยังไม่ยืนยันกับ server จริง แก้ด้วย event `handle_error` บน engine
+- B13 (ข้อจำกัด) [database_connect_gui.py:489-525] Oracle TIMESTAMP WITH TIME ZONE ไม่มี offset ในไฟล์ Export เพราะ driver ทิ้งก่อนถึงโปรแกรม (จากเอกสาร driver ไม่ได้ทดลองกับ Oracle จริง) — กู้ในโปรแกรมไม่ได้. ทางเลี่ยง: `TO_CHAR(คอลัมน์, 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM')`
+- B13 [database_connect_gui.py:383-386] `tsrange` / `tstzrange` ค่าเดี่ยวไม่ตรงรูป server: `["2026-01-02 03:04:05","2026-01-03 00:00:00")` → `[2026-01-02 03:04:05,2026-01-03 00:00:00)` (ทดลองแล้ว; array และ multirange เก็บข้อความเดิมถูกแล้ว) — เพิ่ม type `*RANGE` ใน `type_codes` และให้ `_with_db_text` รองรับ `Range`. ทางเลี่ยง: `::text`
 - B3/B4 (ค้างจากรอบก่อน) [sql_reset.py:253; database_connect_gui.py:1988, 10478] บรรทัดยาวเกิน 100; `sql_classify.py` และ `sql_reset.py` ผ่าน black ที่ HEAD แต่ตอนนี้ไม่ผ่าน (รวม docstring ที่ขึ้นต้น `""""` ที่ sql_classify.py:806, database_connect_gui.py:1937); test ใหม่ `test_r1_r3_review_fixes.py` และ `test_b10_b11_export_text.py` ก็ไม่ผ่าน — จัดด้วย black (`-l 100`)
 
 ## 🟢 Low (ทางเลือก)
+- B13 [database_connect_gui.py:267-275] float ค่าใหญ่ได้รูปเต็ม เช่น `1000000000000000000000000000000` แทน `1e+30` ของ server — ค่าเท่ากัน ต่างแค่รูป
+- B13 [database_connect_gui.py:489-525] Oracle `RAW`/`BLOB` ที่เป็น IS JSON และ `VECTOR` ยังไม่เก็บรูปของฐานข้อมูล — ทางเลี่ยง: `JSON_SERIALIZE` / `VECTOR_SERIALIZE`
+- B13 [database_connect_gui.py:528-545] ค่าข้างในออบเจกต์และ collection ของ Oracle ยังได้รูปของ Python
+- B13 [database_connect_gui.py:346-358, 393-400] `bytea` เก็บทั้ง bytes และข้อความ hex จึงใช้หน่วยความจำมากขึ้น (ข้อความยาวราว 2 เท่าของข้อมูล) เห็นผลเมื่อดึงไฟล์ใหญ่หลายแถว
+- B13 [database_connect_gui.py:407-423] INTERVAL ของ Oracle จัดเป็นวัน/ปี 2 หลักและเศษวินาที 6 หลักเสมอ ไม่ตามความละเอียดที่ประกาศ: `DAY(9)` ไม่มีศูนย์นำครบ และ `SECOND(7-9)` หลักที่ 7-9 หาย เพราะ timedelta เก็บได้แค่ไมโครวินาที (วิเคราะห์จากโค้ด) — ทางเลี่ยง: `TO_CHAR`
+- B13 [database_connect_gui.py:543] คอลัมน์ JSON ของ Oracle ที่ทั้งค่าเป็น JSON `null` ได้เซลล์ว่างเหมือน SQL NULL เพราะ driver คืน None ทั้งคู่ (IS JSON และ PostgreSQL ได้ `null` ถูกแล้ว)
+- B13 [database_connect_gui.py:440-443] จัดบรรทัดไม่ตรง black (`-l 100`) 1 จุด
 - B12 [database_connect_gui.py:673-690, requirements.txt] `_reuse_sheet_data` แทน method ภายในของ pandas (`_reader.get_sheet_data`) ถ้าชื่อหายไป โปรแกรมแค่กลับไปอ่านสองรอบ ค่ายังถูก แต่ถ้า pandas รุ่นใหม่เรียกด้วย keyword argument `read_once` จะ error และ Load Excel ขึ้น "Excel Import Error" ทุกไฟล์ (วิเคราะห์จากโค้ด; 3.0.6 เรียกแบบ positional ใช้ได้) — requirements.txt ยังไม่ระบุช่วง pandas และยังไม่มี test ทาง fallback — ระบุ `pandas>=3.0,<3.1` พร้อมเหตุผลแบบเดียวกับ openpyxl หรือให้ `read_once` รับ `**kwargs`
 - B6 [sql_classify.py:733-737, 773-802] IN list เกิน 1,000 ค่ายังได้ ORA-01795 เหมือนเดิมเมื่อด้านซ้ายเป็น `a || b`, `-x`, `CASE ... END` หรือค่าเป็น `TO_DATE(...)` (ทดลองแล้ว SQL ไม่ถูกแบ่ง) — ตั้งใจไม่แตะเมื่อไม่แน่ใจ; ยอมรับได้
 - B4 [database_connect_gui.py:1952-1963, 14274-14276] ค่าจาก Excel ที่เป็นข้อความ `{TABLE_...}` จำไว้ในหน่วยความจำเท่านั้น ถ้าแก้ SQL แล้วบันทึกเป็น Job และเปิดโปรแกรมใหม่ จะถูกแทนเป็นตัวแปรอีก (วิเคราะห์จากโค้ด; โอกาสต่ำมาก)

@@ -4,7 +4,12 @@
 
 ## งานเปิด
 
-- [ ] B13: Export จาก Oracle (INTERVAL, JSON, TIMESTAMP WITH TIME ZONE) และ PostgreSQL (inet ที่มี mask ได้ค่าผิด, composite, point, multirange, int2vector, bytea) ตรงรูปของฐานข้อมูล (🟠 ใน `docs/review.md`)
+- [x] B13: Export จาก Oracle (INTERVAL, JSON, TIMESTAMP WITH TIME ZONE) และ PostgreSQL (inet ที่มี mask ได้ค่าผิด, composite, point, multirange, int2vector, bytea) ตรงรูปของฐานข้อมูล (🟠 ใน `docs/review.md`)
+  - รอตรวจมือ: B13 Export จาก Oracle / PostgreSQL จริง (test ใช้ driver จำลอง); TIMESTAMP WITH TIME ZONE ของ Oracle ไม่ได้แก้ใน B13 และไม่มี test (ดู review B11: ทางเลี่ยงคือ `TO_CHAR(...)`)
+
+- [x] B14: PostgreSQL อ่านค่าที่ pg8000 แปลงไม่ได้ (time 24:00:00, interval ใหญ่เกิน, jsonb ซ้อนลึก) แล้วคำสั่งถัดไปต้องได้ผลของตัวเอง (🔴 ใน `docs/review.md`) เกณฑ์ผ่าน: หลัง error ดังกล่าว connection เดิมไม่ถูกใช้ซ้ำ ทั้งเส้นทาง SELECT และ modification; ข้อความ error ที่ผู้ใช้เห็นเท่าเดิม
+  - Test: `tests/test_b14_pg_unread_reply.py`
+  - รอตรวจมือ: B14 บน PostgreSQL จริง (test ใช้ server จำลอง): รัน `SELECT TIME '24:00:00'` ต้องได้ error แล้วรัน `SELECT 'next'` ต้องได้ `next`
 
 ## ตัดสินแล้วว่าไม่แก้ (2026-12-29)
 
@@ -12,6 +17,8 @@
 - Tables โหมดฐานเดียวบน Oracle เทียบชื่อ schema ระบบ (`SYSTEM`, `XDB`, `MDSYS`) แบบตัวใหญ่ ถ้า inspector คืนตัวเล็กจะยังแสดง (อนุมานจากโค้ด)
 - เซลล์ TRUE/FALSE ในคอลัมน์ที่มีเซลล์ว่าง, NA หรือตัวเลข ได้ `1`/`0` ใน Load Excel
 - เวลาในไฟล์ Export ที่เติม `.000` ผู้ใช้รับรูปนี้
+
+- Oracle TIMESTAMP WITH TIME ZONE ไม่มี offset ในไฟล์ Export ผู้ใช้รับเป็นข้อจำกัด (2026-12-30) ใช้ `TO_CHAR` ถ้าต้องการ
 
 ## ข้อเปิดอื่น
 

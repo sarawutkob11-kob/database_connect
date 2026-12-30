@@ -7,7 +7,9 @@ import copy
 import ctypes
 import datetime as _dt
 import decimal
+import functools
 import io
+import ipaddress
 import json
 import logging
 import math as _math
@@ -275,8 +277,9 @@ def format_db_value(value, null_text=DB_NULL_TEXT):
 
 
 # Values the driver turns into Python objects that print differently from the
-# database (JSON, PostgreSQL arrays, interval, MySQL TIME) also keep the text
-# the server sent, for the export. They look and behave as before elsewhere.
+# database (JSON, interval, MySQL TIME, PostgreSQL arrays, composites, point,
+# multirange, int2vector, bytea) also keep the database's text for the export.
+# They look and behave as before elsewhere.
 class _DbDict(dict):
     pass
 
@@ -301,6 +304,18 @@ class _DbTimedelta(_dt.timedelta):
     pass
 
 
+class _DbDecimal(decimal.Decimal):
+    pass
+
+
+class _DbBytes(bytes):
+    pass
+
+
+class _DbTuple(tuple):
+    pass
+
+
 class _DbJsonNull:
     """A JSON `null` read by pg8000: a value in the database, unlike SQL NULL,
     but Python only has None for both. Shown like None; exported as "null"."""
@@ -309,7 +324,23 @@ class _DbJsonNull:
         return "None"
 
 
-_DB_TEXT_TYPES = {dict: _DbDict, list: _DbList, str: _DbStr, int: _DbInt, float: _DbFloat}
+_DB_TEXT_TYPES = {
+    dict: _DbDict,
+    list: _DbList,
+    str: _DbStr,
+    int: _DbInt,
+    float: _DbFloat,
+    decimal.Decimal: _DbDecimal,
+    bytes: _DbBytes,
+    tuple: _DbTuple,
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _db_interval_ym(base: type) -> type:
+    """Subclass of oracledb.IntervalYM that has a __dict__. It keeps the name,
+    so its repr (the text in the grid) is the same."""
+    return type(base.__name__, (base,), {})
 
 
 def _with_db_text(value: Any, text: str) -> Any:
@@ -318,11 +349,23 @@ def _with_db_text(value: Any, text: str) -> Any:
         value = _DbJsonNull()
     if type(value) is _dt.timedelta:
         value = _DbTimedelta(value.days, value.seconds, value.microseconds)
+    elif type(value).__name__ == "IntervalYM":
+        value = _db_interval_ym(type(value))(*value)
     elif type(value) in _DB_TEXT_TYPES:
         value = _DB_TEXT_TYPES[type(value)](value)
     if hasattr(value, "__dict__"):  # not bool: it stays as it is
         value._db_text = text
     return value
+
+
+def _pg_inet(value: Any) -> Any:
+    """inet (or inet[]) from the server's text. An address with a mask stays that
+    text: pg8000 would turn 10.0.0.1/8 into the network 10.0.0.0/8."""
+    if isinstance(value, list):
+        return [_pg_inet(item) for item in value]
+    if value is None or "/" in value:
+        return value
+    return ipaddress.ip_address(value)
 
 
 @contextlib.contextmanager
@@ -331,13 +374,20 @@ def _keeping_db_text(engine: Any, dbapi_connection: Any) -> Iterator[None]:
     _with_db_text(); its own converters are put back afterwards."""
     converters: Any = None
     type_codes: Sequence[int] = ()
+    replaced: Dict[int, Callable[[str], Any]] = {}
     if _is_pg8000(engine):
         from pg8000 import converters as pg
 
         converters = getattr(dbapi_connection, "pg_types", None)
-        type_codes = [pg.JSON, pg.JSONB, pg.INTERVAL] + [
-            getattr(pg, name) for name in dir(pg) if name.endswith("_ARRAY")
+        type_codes = [pg.JSON, pg.JSONB, pg.INTERVAL, pg.INET, pg.BYTES]
+        type_codes += [pg.RECORD, pg.POINT, pg.INT2VECTOR]
+        type_codes += [
+            getattr(pg, name) for name in dir(pg) if name.endswith(("_ARRAY", "MULTIRANGE"))
         ]
+        replaced = {
+            pg.INET: _pg_inet,
+            pg.INET_ARRAY: lambda text: _pg_inet(pg.string_array_in(text)),
+        }
     elif getattr(engine.dialect, "driver", None) == "pymysql":
         from pymysql.constants import FIELD_TYPE
 
@@ -346,11 +396,153 @@ def _keeping_db_text(engine: Any, dbapi_connection: Any) -> Iterator[None]:
     saved = {code: converters[code] for code in type_codes if code in (converters or ())}
     try:
         for code, convert in saved.items():
-            converters[code] = lambda text, convert=convert: _with_db_text(convert(text), text)
+            read = replaced.get(code, convert)
+            converters[code] = lambda text, read=read: _with_db_text(read(text), text)
         yield
     finally:
         for code, convert in saved.items():
             converters[code] = convert
+
+
+def _oracle_interval_ds_text(value: _dt.timedelta) -> str:
+    """INTERVAL DAY TO SECOND as "+DD HH:MM:SS.ffffff"."""
+    sign = "-" if value < _dt.timedelta(0) else "+"
+    value = abs(value)
+    hours, rest = divmod(value.seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return (
+        f"{sign}{value.days:02d} {hours:02d}:{minutes:02d}:{seconds:02d}"
+        f".{value.microseconds:06d}"
+    )
+
+
+def _oracle_interval_ym_text(value: Any) -> str:
+    """INTERVAL YEAR TO MONTH (oracledb.IntervalYM) as "+YY-MM"."""
+    total = value.years * 12 + value.months
+    years, months = divmod(abs(total), 12)
+    return f"{'-' if total < 0 else '+'}{years:02d}-{months:02d}"
+
+
+def _oracle_json_text(value: Any) -> str:
+    """A native Oracle JSON value, as oracledb decodes it, written as JSON.
+    NUMBER arrives as Decimal and keeps its digits (json.dumps cannot do that).
+    A stack, not recursion: a deeply nested value must not fail the query."""
+    parts: List[str] = []
+    todo: list = [(False, value)]  # (is finished text, item); the last is next
+    while todo:
+        is_text, item = todo.pop()
+        if is_text:
+            parts.append(item)
+            continue
+        if isinstance(item, dict):
+            opening, closing = "{", "}"
+            children = [
+                (f"{json.dumps(key, ensure_ascii=False)}: ", child)
+                for key, child in item.items()
+            ]
+        elif isinstance(item, (list, array.array)):  # array.array: a VECTOR inside JSON
+            opening, closing = "[", "]"
+            children = [("", child) for child in item]
+        else:
+            parts.append(_oracle_json_scalar_text(item))
+            continue
+        parts.append(opening)
+        todo.append((True, closing))
+        for index in range(len(children) - 1, -1, -1):  # pushed last to first
+            label, child = children[index]
+            todo.append((False, child))
+            todo.append((True, (", " if index else "") + label))
+    return "".join(parts)
+
+
+def _oracle_json_scalar_text(value: Any) -> str:
+    """One value of _oracle_json_text() that holds no other values."""
+    if isinstance(value, decimal.Decimal):
+        return format(value, "f")
+    # What JSON has no type for is written as a string, like JSON_SERIALIZE
+    if isinstance(value, float) and not _math.isfinite(value):
+        value = str(decimal.Decimal(value))  # "NaN", "Infinity", "-Infinity"
+    elif isinstance(value, _dt.datetime):
+        value = value.isoformat()
+    elif isinstance(value, _dt.timedelta):
+        sign = "-" if value < _dt.timedelta(0) else ""
+        value = abs(value)
+        hours, rest = divmod(value.seconds, 3600)
+        minutes, seconds = divmod(rest, 60)
+        fraction = f".{value.microseconds:06d}".rstrip("0").rstrip(".")
+        value = f"{sign}P{value.days}DT{hours}H{minutes}M{seconds}{fraction}S"
+    elif isinstance(value, bytes):
+        value = value.hex().upper()
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _oracle_is_json_value(text: str) -> Any:
+    """Text of an "IS JSON" column: the same object oracledb would build, with
+    the stored text kept. Text json cannot parse stays as it is."""
+    try:
+        value = json.loads(text)
+    except ValueError:  # Oracle's lax JSON syntax
+        return text
+    return _with_db_text(value, text)
+
+
+def _oracle_output_type_handler(cur: Any, metadata: Any) -> Any:
+    """How read_sql_dataframe() fetches an Oracle column; None = the default."""
+    import oracledb
+
+    type_code = metadata.type_code
+    if type_code is oracledb.DB_TYPE_NUMBER:
+        return cur.var(decimal.Decimal, arraysize=cur.arraysize)
+    if type_code is oracledb.DB_TYPE_CLOB:
+        return cur.var(oracledb.DB_TYPE_LONG, arraysize=cur.arraysize)
+    if type_code is oracledb.DB_TYPE_NCLOB:
+        return cur.var(oracledb.DB_TYPE_LONG_NVARCHAR, arraysize=cur.arraysize)
+    if type_code is oracledb.DB_TYPE_BLOB:
+        return cur.var(oracledb.DB_TYPE_LONG_RAW, arraysize=cur.arraysize)
+    for interval_type, to_text in (
+        (oracledb.DB_TYPE_INTERVAL_DS, _oracle_interval_ds_text),
+        (oracledb.DB_TYPE_INTERVAL_YM, _oracle_interval_ym_text),
+    ):
+        if type_code is interval_type:
+            return cur.var(
+                type_code,
+                arraysize=cur.arraysize,
+                outconverter=lambda v, to_text=to_text: _with_db_text(v, to_text(v)),
+            )
+    text_types = (
+        oracledb.DB_TYPE_VARCHAR,
+        oracledb.DB_TYPE_NVARCHAR,
+        oracledb.DB_TYPE_CHAR,
+        oracledb.DB_TYPE_NCHAR,
+    )
+    if type_code in text_types and getattr(metadata, "is_json", False):
+        return cur.var(
+            type_code,
+            size=metadata.internal_size,
+            arraysize=cur.arraysize,
+            outconverter=_oracle_is_json_value,
+        )
+    return None
+
+
+def _keep_oracle_json_text(description: Sequence[Any], rows: list) -> list:
+    """`rows` with the values of native JSON columns also keeping their JSON text.
+    Not an outconverter: oracledb would call it on each item of a JSON array."""
+    import oracledb
+
+    json_columns = [
+        index
+        for index, column in enumerate(description)
+        if len(column) > 1 and column[1] is oracledb.DB_TYPE_JSON
+    ]
+    if not json_columns:
+        return rows
+    rows = [list(row) for row in rows]
+    for row in rows:
+        for index in json_columns:
+            if row[index] is not None:  # SQL NULL (and a top-level JSON null)
+                row[index] = _with_db_text(row[index], _oracle_json_text(row[index]))
+    return rows
 
 
 def write_json_atomic(path, data, indent=2):
@@ -538,6 +730,37 @@ def _with_stop_event(
             _run_stop_event.reset(token)
 
     return run
+
+
+def _pg_reply_fully_read(error: BaseException) -> bool:
+    """False: pg8000 may have given up partway through a reply, leaving the rest
+    in the socket. It raises DatabaseError (an error from the server) only after
+    the whole reply; a converter's own error, COPY, or a lost network is not one.
+    """
+    from pg8000.exceptions import DatabaseError
+
+    if isinstance(error, StoppedBeforeSend):
+        if error.__cause__ is None:  # nothing was sent
+            return True
+        error = error.__cause__
+    # SQLAlchemy keeps the driver's error in .orig
+    return isinstance(getattr(error, "orig", error), DatabaseError)
+
+
+@contextlib.contextmanager
+def _discarding_unread_connection(engine: Any, connection: Any) -> Iterator[None]:
+    """Run the user's statement inside this: a pg8000 connection that still holds
+    part of a reply is closed instead of pooled, or the next statement would get
+    that reply as its own. It has to happen before any rollback reads from it."""
+    try:
+        yield
+    except BaseException as error:
+        if _is_pg8000(engine) and not _pg_reply_fully_read(error):
+            try:
+                connection.invalidate()
+            except Exception as failed:  # the statement's own error must be the one shown
+                log_suppressed("Could not discard a broken PostgreSQL connection", failed)
+        raise
 
 
 def probe_connection(engine: Any, db_type: str) -> None:
@@ -10352,44 +10575,25 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
             cursor = raw_connection.cursor()
             try:
                 if engine.dialect.name == "oracle":
-                    import oracledb
-
-                    def _output_type_handler(cur, metadata):
-                        type_code = metadata.type_code
-                        if type_code is oracledb.DB_TYPE_NUMBER:
-                            return cur.var(decimal.Decimal, arraysize=cur.arraysize)
-                        if type_code is oracledb.DB_TYPE_CLOB:
-                            return cur.var(oracledb.DB_TYPE_LONG, arraysize=cur.arraysize)
-                        if type_code is oracledb.DB_TYPE_NCLOB:
-                            return cur.var(oracledb.DB_TYPE_LONG_NVARCHAR, arraysize=cur.arraysize)
-                        if type_code is oracledb.DB_TYPE_BLOB:
-                            return cur.var(oracledb.DB_TYPE_LONG_RAW, arraysize=cur.arraysize)
-                        return None
-
                     driver_cursor = getattr(cursor, "cursor", cursor)
                     try:
-                        driver_cursor.outputtypehandler = _output_type_handler
+                        driver_cursor.outputtypehandler = _oracle_output_type_handler
                     except AttributeError:
-                        dbapi_connection.outputtypehandler = _output_type_handler
+                        dbapi_connection.outputtypehandler = _oracle_output_type_handler
                     driver_cursor.arraysize = 1000
 
                 with _keeping_db_text(engine, dbapi_connection), (
                     self._hold_when_stopped(dbapi_connection)
                     if _is_pg8000(engine)
                     else contextlib.nullcontext()
-                ):
-                    try:
-                        cursor.execute(sql)
-                    except Exception as error:
-                        # A lost connection, e.g. while "begin" waited: rollback()
-                        # does nothing then, so it would go back to the pool
-                        if _is_pg8000(engine) and str(error) == "network error":
-                            raw_connection.invalidate()
-                        raise
+                ), _discarding_unread_connection(engine, raw_connection):
+                    cursor.execute(sql)
                 if cursor.description is None:
                     return pd.DataFrame()
                 columns = [str(column[0]) for column in cursor.description]
                 rows = cursor.fetchall()
+                if engine.dialect.name == "oracle":
+                    rows = _keep_oracle_json_text(cursor.description, rows)
             finally:
                 cursor.close()
         finally:
@@ -10424,7 +10628,7 @@ class DatabaseConnectorGUI(HandoffGlueMixin, SqlInListResetMixin):
                     self._hold_when_stopped(conn.connection.dbapi_connection)
                     if _is_pg8000(engine)
                     else contextlib.nullcontext()
-                ):
+                ), _discarding_unread_connection(engine, conn):
                     result = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
                 rows_affected = result.rowcount
                 conn.commit()
