@@ -1,10 +1,7 @@
 # Code Review — ข้อที่ยังเปิด
 
-> ข้อที่ปิดแล้วถูกลบออก: B3–B12, R1–R3, S3, S4, D1–D4: `git show 28ad6f2:docs/<file>`; X1–X5, B1, B2, S2: `git show 5f2df13:docs/review.md`; Round 27: `git show dd313f3:docs/review.md`; Round 26: `git show 6edc0d8:docs/review.md`; T37–T39: `git show fe64c17:docs/review.md`
+> ข้อที่ปิดแล้วถูกลบออก: B3–B12, R1–R3, S3, S4, D1–D4: `git show 28ad6f2:docs/<file>`; B13, B14: `git show faac127:docs/<file>`; X1–X5, B1, B2, S2: `git show 5f2df13:docs/review.md`; Round 27: `git show dd313f3:docs/review.md`; Round 26: `git show 6edc0d8:docs/review.md`; T37–T39: `git show fe64c17:docs/review.md`
 > เลขบรรทัดในข้อเก่าอาจคลาดจากโค้ดปัจจุบัน
-
-## สรุป (B13, 2026-12-30)
-ตัวโค้ดของ B13 ผ่าน ไม่มี 🔴/🟠 ที่เกิดจาก B13. ข้อที่เปิดทั้งไฟล์: 🟠 1, 🟡 4, 🟢 24 (🔴 เรื่อง connection เหลื่อมแก้แล้วใน B14)
 
 ## 🟠 High (มีอยู่ก่อน B13)
 - B13 [database_connect_gui.py:383-390] PostgreSQL `timestamp` ก่อนคริสตกาลได้**ค่าผิด**โดยไม่เตือน: `0044-03-15 00:00:00 BC` → ปี ค.ศ. 44 ทั้งบนหน้าจอและไฟล์ Export เพราะ pg8000 ทิ้ง `BC` (ทดลองกับตัวแปลงจริง; `date` และ `timestamptz` ไม่เป็น) โอกาสพบต่ำมาก — คืนข้อความเดิมเมื่อค่าลงท้ายด้วย ` BC`. ทางเลี่ยง: `คอลัมน์::text`
